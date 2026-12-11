@@ -1,12 +1,18 @@
 package com.circuitlab.app
 
+import android.content.Context
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,19 +20,29 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.key
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.consume
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.circuitlab.app.ai.AIService
 import com.circuitlab.app.common.CrashLog
 import com.circuitlab.app.data.CircuitJson
@@ -35,11 +51,11 @@ import com.circuitlab.app.data.db.ExperimentEntity
 import com.circuitlab.app.data.db.ProblemEntity
 import com.circuitlab.app.data.db.StudyRecordEntity
 import com.circuitlab.app.domain.model.Circuit
-import com.circuitlab.app.ui.aisettings.AiSettingsScreen
 import com.circuitlab.app.ui.analysis.AnalysisScreen
 import com.circuitlab.app.ui.editor.EditorState
 import com.circuitlab.app.ui.glass.AppSettings
 import com.circuitlab.app.ui.glass.GlassBottomBar
+import com.circuitlab.app.ui.glass.ThemeAccent
 import com.circuitlab.app.ui.home.HomeEntry
 import com.circuitlab.app.ui.home.HomeScreen
 import com.circuitlab.app.ui.lab.LabScreen
@@ -48,9 +64,11 @@ import com.circuitlab.app.ui.settings.SettingsScreen
 import com.circuitlab.app.ui.theme.CircuitLabTheme
 import com.circuitlab.app.ui.theme.LabColors
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlin.math.floor
 
 /**
  * 单 Activity + Compose；底部导航为英语助手移植的玻璃连体胶囊
@@ -61,12 +79,25 @@ import kotlinx.coroutines.launch
  * CrashLog），DB Flow 异常降级为空列表，所有 DB 写入协程统一捕获，
  * 不让初始化或存储问题闪退整 App。
  *
- * 页面动画（V3）：底部胶囊五页 + 记录页统一走 [AnimatedPage] 方向感知
- * 滑入淡入（入场 300ms / FastOutSlowIn，与设置二级页的 300/240ms 同曲线
- * 同时长基准）。只组合最新一页、不保留退场页：胶囊滑动实时切页时若用
- * AnimatedContent 双页同存，连滑会叠加实验室/分析/AI设置等重页面与
- * AndroidView 玻璃控件，既卡又易串页；单页入场动画快速连滑以最新为准、
- * 旧动画直接丢弃，松手立即响应与滑动实时切页语义不变。
+ * 页面切换（V4，照搬英语助手 MainActivity 的 scrub/showPage 手感）：
+ * - 滑动擦洗：胶囊 onDragScrub 连续位置同步驱动相邻两页交叉过渡
+ *   （左页 alpha=1-f 左移 28dp、右页 alpha=f 自右 28dp 入、微缩放、
+ *   运动方向前页抬升），滑到哪过渡到哪；松手立即按手指区域确认，
+ *   透镜弹簧继续 scrub 收尾到目标页（位置钳制在起始与目标之间，
+ *   过冲不闪下一页）；滑出/取消回退拖动前页；收尾被新按下打断时
+ *   保留当前过渡画面由新触摸/点按接管。擦洗期不叠加整页动画。
+ * - 点按 fade-through（英语助手 V7.0）：旧页 90ms 淡出、新页延迟
+ *   60ms 后 160ms 淡入 + 方向位移 10dp，PathInterpolator(0.2,0,0,1)
+ *   等价 CubicBezier；省电/移除动画降级 50/30/70ms 线性无位移。
+ *   点按当前段只确认不重复过渡；快速连点以最后一次为准、旧过渡
+ *   代次过期不改写新页。
+ * - 帧率：擦洗位置/点按进度只在 graphicsLayer 绘制期读取，逐帧
+ *   不重组页面内容；页对变化才重组宿主（derivedStateOf）；已访问
+ *   页面保活（隐藏 alpha=0 + 触摸拦截），切回不重建。例外：实验室
+ *   页不保活——其电流动画相位在组合期读取，隐藏保活会逐帧重组
+ *   拖慢整机，离开页对即释放（与旧版行为一致）；分析页以
+ *   analysisSeed 为 key，记录页打开新题时强制刷新初始电路。
+ * - 记录页仍走 [AnimatedPage] 单页入场，叠在标签页之上。
  */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -77,8 +108,47 @@ class MainActivity : ComponentActivity() {
             .onFailure { CrashLog.record(this, "AppSettings.init", it) }
         runCatching { AIService.init(this) }
             .onFailure { CrashLog.record(this, "AIService.init", it) }
-        setContent { CircuitLabTheme { AppRoot() } }
+        setContent { CircuitLabTheme { DynamicAccentTheme { AppRoot() } } }
     }
+}
+
+/**
+ * 主题色实时驱动 Compose 主题（V4 修复「调色没效果」）：
+ * 旧版 CircuitLabTheme 是静态色板、ThemeAccent.current 是普通
+ * getter 不是快照状态，改色只落盘不触发任何重组。现在订阅
+ * [AppSettings.accentColors] 单独成流，改色即以新强调色重建
+ * MaterialTheme colorScheme（primary/tertiary/容器/色调全随），
+ * 读 colorScheme 的 Material 组件（主按钮/开关/滑杆/芯片等）
+ * 与胶囊 accent（GlassWidgets 同步订阅）即时刷新不重启。
+ * 只订阅强调色流：玻璃参数滑动等无关设置变化不重组主题树；
+ * content lambda 稳定，非 colorScheme 读者不被连带重组。
+ * 注：各页面写死的 LabColors.Primary/Accent 不经 colorScheme，
+ * 需页面侧改读 MaterialTheme.colorScheme.primary 才跟随。
+ */
+@Composable
+private fun DynamicAccentTheme(content: @Composable () -> Unit) {
+    val accentColor by AppSettings.accentColors.collectAsState()
+    val palette = remember(accentColor) { ThemeAccent.paletteFor(accentColor) }
+    val base = MaterialTheme.colorScheme
+    val scheme = remember(palette, base) {
+        base.copy(
+            primary = Color(palette.accent),
+            onPrimary = Color(palette.onAccent),
+            primaryContainer = Color(palette.soft),
+            onPrimaryContainer = LabColors.TextPrimary,
+            secondary = Color(palette.pressed),
+            onSecondary = Color(palette.onAccent),
+            secondaryContainer = Color(palette.soft),
+            onSecondaryContainer = LabColors.TextPrimary,
+            tertiary = Color(palette.accent),
+            onTertiary = Color(palette.onAccent),
+            tertiaryContainer = Color(palette.soft),
+            onTertiaryContainer = LabColors.TextPrimary,
+            surfaceTint = Color(palette.accent),
+            inversePrimary = Color(palette.pressed)
+        )
+    }
+    MaterialTheme(colorScheme = scheme, content = content)
 }
 
 @Composable
@@ -131,13 +201,38 @@ private fun AppRoot() {
     val studyRecords by studyRecordsFlow.collectAsState(initial = emptyList())
     val experiments by experimentsFlow.collectAsState(initial = emptyList())
 
-    var tab by remember { mutableIntStateOf(0) } // 0首页 1实验室 2分析 3AI设置 4设置
+    var tab by remember { mutableIntStateOf(0) } // V5四项：0首页 1实验室 2分析 3我的(AI在我的内折叠)
     var recordTab by remember { mutableIntStateOf(-1) }
+    // 胶囊选中段（与 tab 分离：擦洗中 tab 跟最近段走，胶囊选中段
+    // 只在点按/松手确认/落定时更新，避免 update 抢透镜取消 scrub）
+    var capsuleSelected by remember { mutableIntStateOf(0) }
     // 页面动画方向：+1 向右推进（新页自右侧滑入）/ -1 返回（新页自左侧滑入）
     var pageDirection by remember { mutableIntStateOf(1) }
     var labInitialJson by remember { mutableStateOf<String?>(null) }
     var analysisCircuit by remember { mutableStateOf<Circuit?>(null) }
     var analysisText by remember { mutableStateOf("") }
+    // ---- V4 scrub / 点按过渡状态（英语助手 dragStartPage 等对应物）----
+    val motion = remember { NavMotion() }
+    /** 擦洗连续位置（段单位）；只在 graphicsLayer 绘制期读，逐帧不重组。 */
+    val scrubPos = remember { mutableFloatStateOf(0f) }
+    var scrubActive by remember { mutableStateOf(false) }
+    /** 擦洗方向（+1 右滑右页在上 / -1 左滑左页在上），变化才重组宿主。 */
+    var scrubDir by remember { mutableIntStateOf(1) }
+    var tapFrom by remember { mutableIntStateOf(-1) }
+    var tapTo by remember { mutableIntStateOf(-1) }
+    var tapDirection by remember { mutableIntStateOf(1) }
+    var tapDegraded by remember { mutableStateOf(false) }
+    /** 点按进度 0..1；只在 graphicsLayer 绘制期读，同步归零防首帧闪。 */
+    val tapProgress = remember { mutableFloatStateOf(0f) }
+    /** 已访问页位掩码（保活集合；实验室页除外，见类注释）。 */
+    var visitedMask by remember { mutableIntStateOf(1) }
+    /** 分析页刷新代次：记录页打开新题时递增，强制以新初始电路重建。 */
+    var analysisSeed by remember { mutableIntStateOf(0) }
+    val capsuleLabels = remember { listOf("首页", "实验室", "分析", "我的") }
+    // 实验列表映射只在数据变化时算，不随切页重组反复 take/map
+    val experimentPairs = remember(experiments) {
+        experiments.take(1000).map { it.name to it.stateJson }
+    }
 
     /** DB 写入统一入口：异常只记录不闪退；取消异常照常上抛。 */
     fun launchDb(tag: String, block: suspend (AppDatabase) -> Unit) {
@@ -178,17 +273,194 @@ private fun AppRoot() {
         }
     }
 
-    /** 切底部五页：先定动画方向再切页，同一帧生效；胶囊滑动/松手均立即调用。 */
-    fun goTab(newTab: Int) {
-        val target = newTab.coerceIn(0, 4)
-        pageDirection = when {
-            target > tab -> 1
-            target < tab -> -1
-            recordTab in 0..2 -> -1 // 记录页上点回当前段 = 关闭记录页返回
+    fun markVisited(index: Int) {
+        if (index in 0..4) visitedMask = visitedMask or (1 shl index)
+    }
+
+    /** 省电/移除动画降级判定（英语助手 degradedPageTransition 同）。 */
+    fun degradedTransition(): Boolean = runCatching {
+        val powerSave = (context.getSystemService(Context.POWER_SERVICE)
+            as? PowerManager)?.isPowerSaveMode == true
+        val reducedMotion = Settings.Global.getFloat(
+            context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f
+        ) == 0f
+        powerSave || reducedMotion
+    }.getOrDefault(false)
+
+    /** 当前画面中某页的 alpha（打断接管时作点按过渡起点，不跳变）。 */
+    fun currentPageAlpha(index: Int): Float {
+        if (scrubActive) {
+            val pos = scrubPos.floatValue.coerceIn(0f, 3f)
+            val low = floor(pos).toInt().coerceIn(0, 3)
+            val high = minOf(low + 1, 3)
+            val f = if (high == low) 0f else pos - low
+            return when (index) {
+                low -> 1f - f
+                high -> f
+                else -> 0f
+            }
+        }
+        if (tapFrom >= 0) {
+            tapAlphas(tapProgress.floatValue, tapDegraded, motion.tapAlphaTmp)
+            return when (index) {
+                tapFrom -> motion.tapFromAlpha * motion.tapAlphaTmp[0]
+                tapTo -> motion.tapToAlpha +
+                    (1f - motion.tapToAlpha) * motion.tapAlphaTmp[1]
+                else -> 0f
+            }
+        }
+        return if (index == tab) 1f else 0f
+    }
+
+    /**
+     * 点按/程序化切换（英语助手 showPage）：fade-through 过渡，
+     * 最后一次为准（代次过期旧动画不落定改写），打断擦洗/上一
+     * 过渡时以当前 alpha 为起点接管不跳变。
+     */
+    fun startTapTransition(to: Int, directionOverride: Int = 0) {
+        val target = to.coerceIn(0, 3)
+        val from = tab
+        motion.tapFromAlpha = currentPageAlpha(from)
+        motion.tapToAlpha = currentPageAlpha(target)
+        motion.dragStart = -1
+        motion.settleTarget = -1
+        scrubActive = false
+        tapDirection = when {
+            directionOverride != 0 -> directionOverride
+            target > from -> 1
+            target < from -> -1
             else -> pageDirection
         }
+        pageDirection = tapDirection
+        tapDegraded = degradedTransition()
+        tapProgress.floatValue = 0f // 先归零再挂过渡，首帧不闪旧进度
+        tapFrom = from
+        tapTo = target
         tab = target
+        capsuleSelected = target
         recordTab = -1
+        markVisited(target)
+        val generation = ++motion.tapGeneration
+        motion.tapJob?.cancel()
+        val totalMs = if (tapDegraded) TAP_DEGRADED_TOTAL_MS else TAP_TOTAL_MS
+        motion.tapJob = scope.launch {
+            // 手写帧循环推进线性进度（缓动在 tapAlphas 内），
+            // 与胶囊 Choreographer 同 vsync 节奏，取消即停。
+            var startMs = -1L
+            while (true) {
+                val nowMs = withFrameMillis { it }
+                if (startMs < 0L) startMs = nowMs
+                val p = (nowMs - startMs).toFloat() / totalMs
+                if (p >= 1f) {
+                    tapProgress.floatValue = 1f
+                    break
+                }
+                tapProgress.floatValue = p
+            }
+            if (generation == motion.tapGeneration) {
+                tapFrom = -1
+                tapTo = -1
+            }
+        }
+    }
+
+    /** 切底部五页（点按/程序化）：同页只确认不重复过渡。 */
+    fun goTab(newTab: Int, directionOverride: Int = 0) {
+        val target = newTab.coerceIn(0, 3)
+        if (target == tab && !scrubActive && tapFrom < 0) {
+            // 点按当前段/记录页上点回当前段：只确认、关记录页
+            capsuleSelected = target
+            if (recordTab in 0..2) pageDirection = -1
+            recordTab = -1
+            return
+        }
+        if (target == tab && scrubActive && motion.dragStart < 0) {
+            // 擦洗收尾被打断后点回最近段：精确落定，不重启过渡
+            scrubActive = false
+            scrubPos.floatValue = target.toFloat()
+            motion.lastPos = target.toFloat()
+            capsuleSelected = target
+            recordTab = -1
+            return
+        }
+        startTapTransition(target, directionOverride)
+    }
+
+    /**
+     * 胶囊触发（点按松手/滑动松手 performClick，松手立即调用不等弹簧）：
+     * 滑动中松手 = 确认收尾目标，页面由透镜弹簧继续 scrub 补完，
+     * 不重启整页动画；其余走点按过渡。
+     */
+    fun onCapsuleSelect(index: Int) {
+        val target = index.coerceIn(0, 3)
+        if (motion.dragStart >= 0) {
+            motion.settleTarget = target
+            motion.settleFrom = motion.lastPos
+            tab = target
+            capsuleSelected = target
+            recordTab = -1
+            markVisited(target)
+            return
+        }
+        goTab(target)
+    }
+
+    /** 滑动擦洗（MOVE/收尾弹簧帧同步回调）：连续位置驱动页对交叉。 */
+    fun onScrub(position: Float) {
+        if (recordTab in 0..2) recordTab = -1
+        if (motion.dragStart < 0) {
+            motion.dragStart = tab
+            // 擦洗接管：在飞点按过渡作废，页面改由手指进度驱动
+            motion.tapGeneration++
+            motion.tapJob?.cancel()
+            tapFrom = -1
+            tapTo = -1
+        }
+        var pos = position.coerceIn(0f, 3f)
+        if (motion.settleTarget >= 0) {
+            // 收尾钳制在起始与目标之间，弹簧过冲不闪到下一页
+            val lo = minOf(motion.settleFrom, motion.settleTarget.toFloat())
+            val hi = maxOf(motion.settleFrom, motion.settleTarget.toFloat())
+            pos = pos.coerceIn(lo, hi)
+        }
+        scrubActive = true
+        if (pos > motion.lastPos + 0.001f && scrubDir != 1) scrubDir = 1
+        if (pos < motion.lastPos - 0.001f && scrubDir != -1) scrubDir = -1
+        motion.lastPos = pos
+        // 位置只写 float 状态：同值自动去重，绘制期读取逐帧不重组；
+        // 最近段/页对变化才触发宿主重组（进出页对、导航确认）。
+        scrubPos.floatValue = pos
+        val nearest = (pos + 0.5f).toInt().coerceIn(0, 3)
+        if (nearest != tab) tab = nearest
+        val low = floor(pos).toInt().coerceIn(0, 3)
+        markVisited(low)
+        markVisited(minOf(low + 1, 3))
+    }
+
+    /** 滑出松手/取消：收尾目标回拖动前页，弹簧 scrub 平滑回退。 */
+    fun onDragReverted() {
+        if (motion.dragStart < 0) return
+        motion.settleTarget = motion.dragStart
+        motion.settleFrom = motion.lastPos
+    }
+
+    /** scrub 收尾落定：精确单页，清擦洗状态。 */
+    fun onSettleFinished(index: Int) {
+        val target = index.coerceIn(0, 3)
+        motion.dragStart = -1
+        motion.settleTarget = -1
+        scrubActive = false
+        tab = target
+        capsuleSelected = target
+        scrubPos.floatValue = target.toFloat()
+        motion.lastPos = target.toFloat()
+        markVisited(target)
+    }
+
+    /** 收尾被新按下打断：清收尾状态，保留当前过渡画面待接管。 */
+    fun onScrubInterrupted() {
+        motion.dragStart = -1
+        motion.settleTarget = -1
     }
 
     /** 进记录页（二级页）：自右侧滑入。 */
@@ -197,103 +469,144 @@ private fun AppRoot() {
         recordTab = which.coerceIn(0, 2)
     }
 
-    // 页面标识：记录页与五页互斥，key 变化即新页（旧页立即释放，不串页）
-    val pageKey = if (recordTab in 0..2) 100 + recordTab else tab
+    // 系统返回/侧边滑动返回拦截：记录页先关、非首页标签先回首页，
+    // 只有首页且无记录页时才放行退出（enabled=false）。
+    // 设置页内部子页（应用外观/玻璃效果）由其自身 BackHandler 优先
+    // 接管（后组合者优先），此处只管标签/记录层级，与擦洗切页不冲突：
+    // 回首页走 goTab 点按过渡，擦洗收尾中也会被 startTapTransition 清理。
+    BackHandler(enabled = recordTab in 0..2 || tab != 0) {
+        when {
+            recordTab in 0..2 -> {
+                pageDirection = -1
+                recordTab = -1
+            }
+            else -> goTab(0, directionOverride = -1)
+        }
+    }
 
     Box(Modifier.fillMaxSize().background(LabColors.Background)) {
-        Box(Modifier.fillMaxSize().padding(bottom = 92.dp)) {
-          AnimatedPage(pageKey = pageKey, direction = pageDirection) {
-            when {
-                recordTab in 0..2 -> RecordsScreen(
-                    history = history,
-                    favorites = favorites,
-                    studyRecords = studyRecords,
-                    initialTab = recordTab.coerceIn(0, 2),
-                    onProblemClick = { problem ->
-                        analysisCircuit = runCatching {
-                            CircuitJson.decode(problem.circuitJson)
-                        }.getOrNull()
-                        analysisText = problem.problemText.take(20_000)
-                        pageDirection = 1 // 记录页进分析页为向前推进
-                        goTab(2)
-                        launchDb("reviewRecord") { database ->
-                            database.studyRecordDao().insert(
-                                StudyRecordEntity(
-                                    knowledgePoint = "复习讲解",
-                                    action = "回看题目：${problem.title.take(100)}"
-                                )
-                            )
+        Box(Modifier.fillMaxSize().padding(bottom = if (tab == 1 && !scrubActive) 0.dp else 92.dp)) {
+            // 五页宿主：擦洗页对交叉 / 点按 fade-through / 保活隐藏
+            PageHost(
+                tab = tab,
+                scrubActive = scrubActive,
+                scrubPos = scrubPos,
+                scrubDir = scrubDir,
+                tapFrom = tapFrom,
+                tapTo = tapTo,
+                tapDirection = tapDirection,
+                tapDegraded = tapDegraded,
+                tapFromAlpha = motion.tapFromAlpha,
+                tapToAlpha = motion.tapToAlpha,
+                tapProgress = tapProgress,
+                visitedMask = visitedMask
+            ) { index, pageVisible ->
+                when (index) {
+                    0 -> HomeScreen { entry ->
+                        when (entry) {
+                            HomeEntry.LAB -> goTab(1)
+                            HomeEntry.CAMERA, HomeEntry.ALBUM -> goTab(2)
+                            HomeEntry.HISTORY -> openRecords(0)
+                            HomeEntry.FAVORITES -> openRecords(1)
+                            HomeEntry.RECORDS -> openRecords(2)
                         }
-                    },
-                    onToggleFavorite = { problem ->
-                        launchDb("toggleFavorite") { database ->
-                            database.problemDao().setFavorite(problem.id, !problem.favorite)
-                        }
-                    },
-                    onDeleteProblem = { problem ->
-                        launchDb("deleteProblem") { database ->
-                            database.problemDao().delete(problem)
-                        }
-                    },
-                    onBack = { pageDirection = -1; recordTab = -1 }
-                )
-                tab == 0 -> HomeScreen { entry ->
-                    when (entry) {
-                        HomeEntry.LAB -> goTab(1)
-                        HomeEntry.CAMERA, HomeEntry.ALBUM -> goTab(2)
-                        HomeEntry.HISTORY -> openRecords(0)
-                        HomeEntry.FAVORITES -> openRecords(1)
-                        HomeEntry.RECORDS -> openRecords(2)
                     }
+                    1 -> LabScreen(
+                        onSaveExperiment = { name, json ->
+                            if (json.length <= 1_000_000) {
+                                launchDb("saveExperiment") { database ->
+                                    val safeName = name.ifBlank { "我的实验" }.take(50)
+                                    database.experimentDao().insert(
+                                        ExperimentEntity(name = safeName, stateJson = json)
+                                    )
+                                    database.studyRecordDao().insert(
+                                        StudyRecordEntity(
+                                            knowledgePoint = "电路实验室",
+                                            action = "保存实验：$safeName"
+                                        )
+                                    )
+                                }
+                            }
+                        },
+                        experiments = experimentPairs,
+                        initialEditorJson = labInitialJson
+                    )
+                    2 -> key(analysisSeed) {
+                        AnalysisScreen(
+                            initialCircuit = analysisCircuit,
+                            initialProblemText = analysisText,
+                            onEditCircuit = { circuit ->
+                                // 转换失败仍进实验室（示例电路），不闪退
+                                labInitialJson = runCatching {
+                                    EditorState.fromCircuit(circuit).encode()
+                                }.getOrNull()
+                                goTab(1)
+                            },
+                            onSaveHistory = { title, text, circuit, steps ->
+                                saveProblem(title, text, circuit, steps, favorite = false)
+                            },
+                            onFavorite = { title, text, circuit, steps ->
+                                saveProblem(title, text, circuit, steps, favorite = true)
+                            }
+                        )
+                    }
+                    else -> SettingsScreen(
+                        visible = pageVisible,
+                        onOpenRecords = { openRecords(it) }
+                    )
                 }
-                tab == 1 -> LabScreen(
-                    onSaveExperiment = { name, json ->
-                        if (json.length <= 1_000_000) {
-                            launchDb("saveExperiment") { database ->
-                                val safeName = name.ifBlank { "我的实验" }.take(50)
-                                database.experimentDao().insert(
-                                    ExperimentEntity(name = safeName, stateJson = json)
-                                )
+            }
+            // 记录页叠在标签页之上（单页入场，标签页保活不释放）
+            if (recordTab in 0..2) {
+                AnimatedPage(pageKey = 100 + recordTab, direction = pageDirection) {
+                    RecordsScreen(
+                        history = history,
+                        favorites = favorites,
+                        studyRecords = studyRecords,
+                        initialTab = recordTab.coerceIn(0, 2),
+                        onProblemClick = { problem ->
+                            analysisCircuit = runCatching {
+                                CircuitJson.decode(problem.circuitJson)
+                            }.getOrNull()
+                            analysisText = problem.problemText.take(20_000)
+                            analysisSeed++ // 新题强制刷新分析页初始电路
+                            goTab(2, directionOverride = 1)
+                            launchDb("reviewRecord") { database ->
                                 database.studyRecordDao().insert(
                                     StudyRecordEntity(
-                                        knowledgePoint = "电路实验室",
-                                        action = "保存实验：$safeName"
+                                        knowledgePoint = "复习讲解",
+                                        action = "回看题目：${problem.title.take(100)}"
                                     )
                                 )
                             }
-                        }
-                    },
-                    experiments = experiments.take(1000).map { it.name to it.stateJson },
-                    initialEditorJson = labInitialJson
-                )
-                tab == 2 -> AnalysisScreen(
-                    initialCircuit = analysisCircuit,
-                    initialProblemText = analysisText,
-                    onEditCircuit = { circuit ->
-                        // 转换失败仍进实验室（示例电路），不闪退
-                        labInitialJson = runCatching {
-                            EditorState.fromCircuit(circuit).encode()
-                        }.getOrNull()
-                        goTab(1)
-                    },
-                    onSaveHistory = { title, text, circuit, steps ->
-                        saveProblem(title, text, circuit, steps, favorite = false)
-                    },
-                    onFavorite = { title, text, circuit, steps ->
-                        saveProblem(title, text, circuit, steps, favorite = true)
-                    }
-                )
-                tab == 3 -> AiSettingsScreen()
-                else -> SettingsScreen()
+                        },
+                        onToggleFavorite = { problem ->
+                            launchDb("toggleFavorite") { database ->
+                                database.problemDao().setFavorite(problem.id, !problem.favorite)
+                            }
+                        },
+                        onDeleteProblem = { problem ->
+                            launchDb("deleteProblem") { database ->
+                                database.problemDao().delete(problem)
+                            }
+                        },
+                        onBack = { pageDirection = -1; recordTab = -1 },
+                        onEmptyAction = { goTab(2, directionOverride = 1) }
+                    )
+                }
             }
-          }
         }
-        GlassBottomBar(
-            labels = listOf("首页", "实验室", "分析", "AI设置", "设置"),
-            selectedIndex = tab.coerceIn(0, 4),
-            onSelect = { goTab(it) },
+        // V5实验室沉浸：落定实验室页隐藏底栏（系统返回回首页），擦洗中保留
+        if (!(tab == 1 && !scrubActive)) GlassBottomBar(
+            labels = capsuleLabels,
+            selectedIndex = capsuleSelected.coerceIn(0, 3),
+            onSelect = { onCapsuleSelect(it) },
             modifier = Modifier.align(Alignment.BottomCenter)
-                .fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp).height(64.dp)
+                .fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp).height(64.dp),
+            onScrub = { onScrub(it) },
+            onDragReverted = { onDragReverted() },
+            onSettleFinished = { onSettleFinished(it) },
+            onScrubInterrupted = { onScrubInterrupted() }
         )
     }
 }
@@ -329,5 +642,198 @@ private fun AnimatedPage(pageKey: Int, direction: Int, content: @Composable () -
         }
     ) {
         key(pageKey) { content() }
+    }
+}
+
+/** 点按 fade-through 总时长（ms）：旧出 90 / 新延迟 60 后入 160。 */
+private const val TAP_TOTAL_MS = 220
+
+/** 降级（省电/移除动画）总时长（ms）：旧出 50 / 新延迟 30 后入 70。 */
+private const val TAP_DEGRADED_TOTAL_MS = 120
+
+/** 英语助手 PathInterpolator(0.2,0,0,1) 的 Compose 等价曲线。 */
+private val TapEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+
+/**
+ * 导航运动状态（非 Compose 状态，帧内读写不触发重组）：
+ * 对应英语助手 dragStartPage/scrubSettleTarget/scrubSettleFromPos/
+ * lastScrubPos/pageTransitionGeneration。
+ */
+private class NavMotion {
+    /** 擦洗开始前页面；-1 不在擦洗/收尾中。 */
+    var dragStart = -1
+    /** 收尾目标段；-1 未在收尾。 */
+    var settleTarget = -1
+    /** 收尾起始连续位置（钳制用）。 */
+    var settleFrom = 0f
+    /** 上一帧擦洗连续位置（方向判定/收尾起始）。 */
+    var lastPos = 0f
+    /** 点按过渡代次：旧动画落定回调凭此过期。 */
+    var tapGeneration = 0
+    var tapJob: Job? = null
+    /** 点按过渡起点 alpha（打断接管不跳变）。 */
+    var tapFromAlpha = 1f
+    var tapToAlpha = 0f
+    /** tapAlphas 输出复用数组（绘制帧零分配）。 */
+    val tapAlphaTmp = FloatArray(2)
+}
+
+/**
+ * 点按 fade-through 的旧/新 alpha 因子（进度 [p] 0..1）：
+ * 正常旧页前 90/220 淡出、新页 60/220 后 160/220 淡入，
+ * 两页不同时 >30% 不透明（文字不叠影）；降级 50/30/70 线性。
+ */
+private fun tapAlphas(p: Float, degraded: Boolean, out: FloatArray) {
+    val progress = p.coerceIn(0f, 1f)
+    if (degraded) {
+        out[0] = 1f - (progress / (50f / 120f)).coerceIn(0f, 1f)
+        out[1] = ((progress - 30f / 120f) / (70f / 120f)).coerceIn(0f, 1f)
+    } else {
+        val outP = TapEasing.transform((progress / (90f / 220f)).coerceIn(0f, 1f))
+        val inP = TapEasing.transform(
+            ((progress - 60f / 220f) / (160f / 220f)).coerceIn(0f, 1f)
+        )
+        out[0] = 1f - outP
+        out[1] = inP
+    }
+}
+
+/**
+ * 五页宿主（英语助手 pageViews 数组的 Compose 对应物）：
+ * - 擦洗期只显示相邻页对，transform 由连续位置在绘制期算，
+ *   逐帧零重组；页对变化（derivedStateOf）才重组宿主进出页面；
+ * - 点按期显示 from/to 两页 fade-through，进度同样绘制期读；
+ * - 静止只显示当前页；已访问页保活隐藏（alpha=0、触摸拦截、
+ *   zIndex 最低），切回不重建；实验室页（1）不保活，离开
+ *   页对/过渡即释放，避免隐藏电流动画逐帧重组；
+ * - 非静止当前页一律拦截触摸，隐藏/退场页不误触。
+ */
+@Composable
+private fun PageHost(
+    tab: Int,
+    scrubActive: Boolean,
+    scrubPos: State<Float>,
+    scrubDir: Int,
+    tapFrom: Int,
+    tapTo: Int,
+    tapDirection: Int,
+    tapDegraded: Boolean,
+    tapFromAlpha: Float,
+    tapToAlpha: Float,
+    tapProgress: State<Float>,
+    visitedMask: Int,
+    content: @Composable (Int, Boolean) -> Unit
+) {
+    val density = LocalDensity.current.density
+    val tapAlphaTmp = remember { FloatArray(2) }
+    val shiftPx = 28f * density // 英语助手 pageShiftPx
+    val tapInShiftPx = 10f * density
+    val tapOutShiftPx = 8f * density
+    // 页对（low*10+high，-1 无擦洗）：位置逐帧变、页对不变时不重组
+    val pairCode by remember(scrubActive) {
+        derivedStateOf {
+            if (!scrubActive) -1 else {
+                val pos = scrubPos.value.coerceIn(0f, 3f)
+                val low = floor(pos).toInt().coerceIn(0, 3)
+                low * 10 + minOf(low + 1, 3)
+            }
+        }
+    }
+    val pairLow = if (pairCode >= 0) pairCode / 10 else -1
+    val pairHigh = if (pairCode >= 0) pairCode % 10 else -1
+    Box(Modifier.fillMaxSize()) {
+        for (index in 0..3) {
+            key(index) {
+                val inPair = index == pairLow || index == pairHigh
+                val inTap = index == tapFrom || index == tapTo
+                val idle = !scrubActive && tapFrom < 0 && index == tab
+                val visible = inPair || inTap || idle
+                val keepAlive = index != 1 && (visitedMask shr index) and 1 == 1
+                if (visible || keepAlive) {
+                    val top = when {
+                        tapTo == index && tapFrom >= 0 -> true
+                        inPair -> index == if (scrubDir >= 0) pairHigh else pairLow
+                        else -> idle
+                    }
+                    Box(
+                        Modifier.fillMaxSize()
+                            .zIndex(if (top) 2f else if (visible) 1f else 0f)
+                            .graphicsLayer {
+                                // 绘制期读位置/进度：逐帧只重绘不重组
+                                when {
+                                    scrubActive -> {
+                                        val pos = scrubPos.value.coerceIn(0f, 3f)
+                                        val low = floor(pos).toInt().coerceIn(0, 3)
+                                        val high = minOf(low + 1, 3)
+                                        val f = if (high == low) 0f else pos - low
+                                        when (index) {
+                                            low -> {
+                                                alpha = 1f - f
+                                                translationX = -f * shiftPx
+                                                val scale = 1f - 0.004f * f
+                                                scaleX = scale; scaleY = scale
+                                            }
+                                            high -> {
+                                                alpha = f
+                                                translationX = (1f - f) * shiftPx
+                                                val scale = 0.992f + 0.008f * f
+                                                scaleX = scale; scaleY = scale
+                                            }
+                                            else -> alpha = 0f
+                                        }
+                                    }
+                                    tapFrom >= 0 -> {
+                                        tapAlphas(
+                                            tapProgress.value, tapDegraded, tapAlphaTmp
+                                        )
+                                        val outAlpha = tapAlphaTmp[0]
+                                        val inAlpha = tapAlphaTmp[1]
+                                        when (index) {
+                                            tapFrom -> {
+                                                alpha = tapFromAlpha * outAlpha
+                                                translationX = if (tapDegraded) 0f
+                                                    else -tapDirection * tapOutShiftPx *
+                                                        (1f - outAlpha)
+                                                val scale = if (tapDegraded) 1f
+                                                    else 0.996f + 0.004f * outAlpha
+                                                scaleX = scale; scaleY = scale
+                                            }
+                                            tapTo -> {
+                                                alpha = tapToAlpha +
+                                                    (1f - tapToAlpha) * inAlpha
+                                                translationX = if (tapDegraded) 0f
+                                                    else tapDirection * tapInShiftPx *
+                                                        (1f - inAlpha)
+                                                val scale = if (tapDegraded) 1f
+                                                    else 0.992f + 0.008f * inAlpha
+                                                scaleX = scale; scaleY = scale
+                                            }
+                                            else -> alpha = 0f
+                                        }
+                                    }
+                                    else -> {
+                                        alpha = if (index == tab) 1f else 0f
+                                        translationX = 0f
+                                        scaleX = 1f; scaleY = 1f
+                                    }
+                                }
+                            }
+                            .pointerInput(idle) {
+                                // 只有静止当前页可触摸；隐藏/退场/擦洗页拦截
+                                if (!idle) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            awaitPointerEvent(PointerEventPass.Initial)
+                                                .changes.forEach { it.consume() }
+                                        }
+                                    }
+                                }
+                            }
+                    ) {
+                        content(index, visible)
+                    }
+                }
+            }
+        }
     }
 }

@@ -5,6 +5,8 @@ import com.circuitlab.app.domain.model.CircuitFault
 import com.circuitlab.app.domain.model.CircuitSolution
 import com.circuitlab.app.domain.model.ComponentType
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import org.json.JSONArray
 import org.json.JSONObject
@@ -27,21 +29,28 @@ class AiTutorImpl : AiTutor {
         circuit: Circuit,
         solution: CircuitSolution
     ): List<TeachingStep> {
-        val local = localExplain(problemText, circuit, solution)
-        val config = runCatching { AIService.config() }.getOrNull() ?: return local
+        // 本地模板拼装/JSON 解析是纯 CPU 活，移 Default 不占主线程
+        val local = withContext(Dispatchers.Default) {
+            localExplain(problemText, circuit, solution)
+        }
+        val config = withContext(Dispatchers.Default) {
+            runCatching { AIService.config() }.getOrNull()
+        } ?: return local
         if (!config.enabled || config.apiKey.isBlank()) return local
         val response = runCatching {
             AIService.chat(
                 AIRequest(
                     systemPrompt = SYSTEM_PROMPT,
-                    userPrompt = buildUserPrompt(problemText, circuit, solution),
+                    userPrompt = withContext(Dispatchers.Default) {
+                        buildUserPrompt(problemText, circuit, solution)
+                    },
                     jsonMode = true,
                     imageBase64 = null
                 )
             )
         }.getOrNull() ?: return local
         val content = response.getOrNull()?.text ?: return local
-        return parseAiSteps(content, circuit) ?: local
+        return withContext(Dispatchers.Default) { parseAiSteps(content, circuit) } ?: local
     }
 
     // ---------- 本地模板六步（离线保底，数值全部来自引擎） ----------

@@ -5,7 +5,11 @@ import android.content.SharedPreferences
 import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
@@ -57,6 +61,16 @@ data class AIConfig(
 class AIConfigStore(context: Context) {
 
     private val appContext: Context = context.applicationContext
+
+    /** 只看进程内缓存、不触发解密/读盘：UI 组合期可安全调用。未缓存返回 null。 */
+    fun peekCached(): AIConfig? = cachedConfig
+
+    /** 后台加载（首次含加密存储初始化+解密，禁止在主线程同步 load）。 */
+    suspend fun loadAsync(): AIConfig = withContext(Dispatchers.IO) { load() }
+
+    /** 后台保存（加密写盘移 IO）；结果语义与 [save] 一致。 */
+    suspend fun saveAsync(config: AIConfig): Boolean =
+        withContext(Dispatchers.IO) { save(config) }
 
     fun load(): AIConfig {
         cachedConfig?.let { return it }

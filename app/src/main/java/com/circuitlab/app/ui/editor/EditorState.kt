@@ -605,3 +605,61 @@ private class JsonParser(private val text: String) {
             ?: throw IllegalArgumentException("实验数据格式不正确：数值非法")
     }
 }
+
+/** 端子三态（V5 画布契约）：空闲 / 已连接 / 连线中（待连起点或拖拽吸附目标）。 */
+enum class TerminalState { IDLE, CONNECTED, WIRING }
+
+/** 某端子当前三态；[pending] 为点选连线的起始端子（连线中优先于已连接显示）。 */
+fun EditorState.terminalState(
+    componentId: String,
+    isA: Boolean,
+    pending: Pair<String, Boolean>? = null
+): TerminalState = when {
+    pending != null && pending.first == componentId && pending.second == isA ->
+        TerminalState.WIRING
+    "$componentId#${if (isA) "A" else "B"}" in connectedTerminalKeys() ->
+        TerminalState.CONNECTED
+    else -> TerminalState.IDLE
+}
+
+/** 两端子之间是否已有导线（任一方向）。 */
+fun EditorState.hasWireBetween(
+    fromId: String, fromA: Boolean, toId: String, toA: Boolean
+): Boolean = wires.any {
+    (it.fromComponent == fromId && it.fromTerminalA == fromA &&
+        it.toComponent == toId && it.toTerminalA == toA) ||
+        (it.fromComponent == toId && it.fromTerminalA == toA &&
+            it.toComponent == fromId && it.toTerminalA == fromA)
+}
+
+/**
+ * 非法/危险连接检查（V5：只警告、不阻止，学生可故意搭错看后果）。
+ * 返回警告文案；null 表示无明显问题。连接逻辑本身不变，调用方照常建线。
+ * 只做能由这一对端子直接判定的检查，不臆测整图拓扑（整图短路仍由引擎判定）。
+ */
+fun EditorState.connectionWarning(
+    fromId: String, fromA: Boolean, toId: String, toA: Boolean
+): String? {
+    val from = component(fromId) ?: return null
+    val to = component(toId) ?: return null
+    if (fromId == toId) {
+        return if (from.type == ComponentType.POWER_SOURCE) {
+            "警告：导线直接短接电源正负极，会短路（已连接，可撤销）。"
+        } else {
+            "警告：导线短接了 ${from.label} 两端，该元件被旁路（已连接，可撤销）。"
+        }
+    }
+    val types = setOf(from.type, to.type)
+    return when {
+        types == setOf(ComponentType.POWER_SOURCE, ComponentType.AMMETER) ->
+            "警告：电流表电阻近似为 0，不能直接并联在电源两端（已连接，可撤销）。"
+        types == setOf(ComponentType.POWER_SOURCE, ComponentType.WIRE) ->
+            "警告：导线元件直接接电源一端时注意另一端不要短接电源（已连接，可撤销）。"
+        from.type == ComponentType.POWER_SOURCE &&
+            to.type == ComponentType.POWER_SOURCE ->
+            "警告：两个电源直接相连，电压不一致时会互相充放电（已连接，可撤销）。"
+        from.type == ComponentType.VOLTMETER && to.type == ComponentType.AMMETER ->
+            "提醒：电压表应并联在被测元件两端，电流表应串联在支路中（已连接）。"
+        else -> null
+    }
+}

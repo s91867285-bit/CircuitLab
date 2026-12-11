@@ -217,6 +217,20 @@ class GlassCapsuleBar @JvmOverloads constructor(
     /** 背景位图已失效，下次透镜绘制前重新采样一帧。 */
     private var backdropDirty = true
 
+    /**
+     * 背景采样节流（V4 帧率）：动画帧内重采最多每 32ms 一次，
+     * 其间复用缓存快照（透镜/页面都在动，32ms 内快照滞后被
+     * suppress 对比压制+深色层盖住，不成字）；被节流跳过的采样
+     * 记 [backdropStale]，帧循环停止/弹簧落定时尾帧强制重采一帧
+     * （防印字残留，与英语助手 markBackdropDirty 尾帧补刷同义）。
+     * 内容不变（静止）不采样：静止帧循环本就不跑。
+     */
+    private var lastBackdropCaptureMs = 0L
+    private var backdropStale = false
+
+    /** 背景快照代次：每次重采/程序化位图重建递增，简化档级联缓存凭此失效。 */
+    private var backdropVersion = 0
+
     /** 通知背景内容已变化（如切页落定），下帧透镜重新采样背景。 */
     fun invalidateBackdrop() {
         backdropDirty = true
@@ -245,6 +259,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
     companion object {
         /** 自动降档提示全进程只弹一次（多栏实例共用）。 */
         private var downgradeToastShown = false
+
+        /** 动画帧内背景重采最小间隔（ms），尾帧补采保证落定精确。 */
+        private const val BACKDROP_CAPTURE_INTERVAL_MS = 32L
     }
 
     /** 上次绘制所用设置快照，变化时背景快照失效重采。 */
@@ -469,6 +486,12 @@ class GlassCapsuleBar @JvmOverloads constructor(
         frameLoopRunning = false
         frameCallbackPosted = false
         Choreographer.getInstance().removeFrameCallback(frameCallback)
+        // 尾帧刷新：采样节流期跳过的背景在停帧时补采一帧，
+        // 静止画面快照与最终页面一致，不留旧文字印字。
+        if (backdropStale && isAttachedToWindow) {
+            backdropDirty = true
+            invalidate()
+        }
     }
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -503,7 +526,6 @@ class GlassCapsuleBar @JvmOverloads constructor(
     private val backdropPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         isFilterBitmap = true
     }
-    private val saturationMatrix = ColorMatrix()
     private val segFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val segStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeWidth = dpF(1f)
@@ -521,6 +543,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
     private val baseTintPaint = Paint().apply {
         colorFilter = PorterDuffColorFilter(0xB8FFFFFF.toInt(), PorterDuff.Mode.SRC_IN)
     }
+    /** 底层未选中色滤镜缓存（常驻模式每帧复用，不逐帧新建）。 */
+    private val baseTintFilter =
+        PorterDuffColorFilter(0xB8FFFFFF.toInt(), PorterDuff.Mode.SRC_IN)
     private val selectedTintPaint = Paint()
     /** V8.5 双层裁切挖空画笔：透镜内先擦除底层副本，只留点亮层，杜绝重影。 */
     private val lensClearPaint = Paint().apply {
@@ -536,10 +561,54 @@ class GlassCapsuleBar @JvmOverloads constructor(
     private val pressRect = RectF()
     private val backdropSrcRect = Rect()
     private val backdropDstRect = RectF()
+    /** saveLayer 有界区域复用（脏区/透镜区，离屏层不按整栏分配）。 */
+    private val layerBoundsRect = RectF()
+    private val clipBoundsRect = Rect()
+    /** 玻璃绘制参数复用实例（栏/透镜逐帧改写，零分配）。 */
+    private val glassParams = GlassDrawParams(
+        refractionPx = 0f, edgeBandPx = 1f, blurPx = 0f, dispersionPx = 0f,
+        fillWhite = 0f, rimWidthPx = 1f, rimStrength = 1f, magnify = 1f
+    )
+    /** 简化档饱和度/亮度滤镜缓存（栏 1.6/+10、透镜 1.25/+5，参数恒定）。 */
+    private val barSaturationFilter: ColorMatrixColorFilter by lazy {
+        ColorMatrixColorFilter(saturationBrightnessMatrix(1.6f, 10f))
+    }
+    private val lensSaturationFilter: ColorMatrixColorFilter by lazy {
+        ColorMatrixColorFilter(saturationBrightnessMatrix(1.25f, 5f))
+    }
+    /** 简化档级联缓存：同快照代次内栏/透镜共用已算级联层，不重复降采样。 */
+    private var cascadeVersion = -1
+    private var cascadeComputedDivisor = 1
+    /** 松手投影选段的段中心数组复用（尺寸变化才重建）。 */
+    private var segmentCentersCache = FloatArray(0)
+    /** 触点光上一帧脏区（有界 invalidate 并集用）。 */
+    private var lastTouchLightLeft = -1f
+    private var lastTouchLightTop = -1f
+    private var lastTouchLightRight = -1f
+    private var lastTouchLightBottom = -1f
     /** 简化档降采样模糊位图（栏 1/4、滑块 1/2 分开复用防互相重建）。 */
     /** V7.1 级联降采样中间位图（1/2、1/4、1/8 逐级减半平均）。 */
     private val blurCascade = arrayOfNulls<Bitmap>(3)
     private val blurCanvas = Canvas()
+
+    /** 饱和度+亮度偏移合成矩阵（简化档滤镜缓存构造用，非绘制帧）。 */
+    private fun saturationBrightnessMatrix(saturation: Float, bright: Float): ColorMatrix {
+        val matrix = ColorMatrix()
+        matrix.setSaturation(saturation)
+        matrix.postConcat(
+            ColorMatrix(floatArrayOf(
+                1f, 0f, 0f, 0f, bright,
+                0f, 1f, 0f, 0f, bright,
+                0f, 0f, 1f, 0f, bright,
+                0f, 0f, 0f, 1f, 0f
+            ))
+        )
+        return matrix
+    }
+
+    /** 运动期（滑动跟手/弹簧收尾）：玻璃降档绘制，静止恢复完整效果。 */
+    private val motionDegraded: Boolean
+        get() = (touching && sliding) || springActive
 
     init {
         refreshEnvironment()
@@ -605,6 +674,8 @@ class GlassCapsuleBar @JvmOverloads constructor(
         backdropDirty = true
         proceduralBitmap = null
         blurCascade.fill(null)
+        cascadeVersion = -1
+        cascadeComputedDivisor = 1
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
@@ -755,6 +826,37 @@ class GlassCapsuleBar @JvmOverloads constructor(
         )
     }
 
+    /**
+     * 只脏触点光圆新旧位置并集（V4：旧版触点光变化整栏 invalidate，
+     * 把 invalidateLens 的局部脏区完全抵消，滑动每帧整栏重绘 shader）。
+     */
+    private fun invalidateTouchLight() {
+        if (width == 0 || height == 0) {
+            invalidate()
+            return
+        }
+        val radius = dpF(56f)
+        var left = touchLightX - radius
+        var top = touchLightY - radius
+        var right = touchLightX + radius
+        var bottom = touchLightY + radius
+        if (lastTouchLightLeft >= 0f) {
+            if (lastTouchLightLeft < left) left = lastTouchLightLeft
+            if (lastTouchLightTop < top) top = lastTouchLightTop
+            if (lastTouchLightRight > right) right = lastTouchLightRight
+            if (lastTouchLightBottom > bottom) bottom = lastTouchLightBottom
+        }
+        lastTouchLightLeft = touchLightX - radius
+        lastTouchLightTop = touchLightY - radius
+        lastTouchLightRight = touchLightX + radius
+        lastTouchLightBottom = touchLightY + radius
+        invalidate(
+            left.toInt().coerceAtLeast(0), top.toInt().coerceAtLeast(0),
+            right.toInt().coerceAtMost(width) + 1,
+            bottom.toInt().coerceAtMost(height) + 1
+        )
+    }
+
     /** 只脏某一段区域（按压/点按反馈用）。 */
     private fun invalidateSegment(index: Int) {
         val v = segmentViews.getOrNull(index)
@@ -869,6 +971,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
             if (bitmap == null || bitmap.width != bmpW || bitmap.height != bmpH) {
                 bitmap = LiquidGlassRefraction.createProceduralBackdrop(bmpW, bmpH)
                 proceduralBitmap = bitmap
+                backdropVersion++
             }
             return bitmap
         }
@@ -880,7 +983,14 @@ class GlassCapsuleBar @JvmOverloads constructor(
             backdropBitmap = bitmap
             backdropDirty = true
         }
-        if (frameLoopRunning || backdropDirty) {
+        // 采样降频：失效（backdropDirty）立即采；动画帧内最多 32ms
+        // 一次，其间复用缓存快照并记 stale，停帧/落定时尾帧补采。
+        val nowMs = SystemClock.elapsedRealtime()
+        val throttled = frameLoopRunning && !backdropDirty &&
+            nowMs - lastBackdropCaptureMs < BACKDROP_CAPTURE_INTERVAL_MS
+        if (throttled) {
+            backdropStale = true
+        } else if (frameLoopRunning || backdropDirty) {
             backdropCanvas.setBitmap(bitmap)
             val saved = backdropCanvas.save()
             // 预平移余量：回调按胶囊坐标系 clip/绘制，落到位图余量内
@@ -891,6 +1001,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
             backdropCanvas.restoreToCount(saved)
             backdropCanvas.setBitmap(null)
             backdropDirty = false
+            backdropStale = false
+            lastBackdropCaptureMs = nowMs
+            backdropVersion++
         }
         return bitmap
     }
@@ -910,8 +1023,13 @@ class GlassCapsuleBar @JvmOverloads constructor(
         isLens: Boolean, settings: Settings, tier: GlassTier, backdrop: Bitmap?
     ) {
         val lift = if (isLens) (pressScale - 1f).coerceIn(0f, 0.14f) / 0.14f else 0f
+        // V4 运动期降档：滑动/弹簧帧折射×0.65、色散关（省两路模糊
+        // 采样）、模糊半径×0.6 且走 9 tap 快速模糊；suppress 对比
+        // 压制与深色层不降（印字不退化），透镜模糊下限保留。
+        // 静止帧 motionDegraded=false，完整效果原样恢复。
+        val degraded = motionDegraded
         val refractionDp = settings.glassRefractionDp * (if (isLens) 1.5f else 1f) *
-            (1f + 0.3f * lift)
+            (1f + 0.3f * lift) * (if (degraded) 0.65f else 1f)
         val edgeBandDp = if (isLens) maxOf(settings.glassEdgeBandDp, 20f)
             else settings.glassEdgeBandDp
         val blurDp = if (isLens) {
@@ -919,34 +1037,42 @@ class GlassCapsuleBar @JvmOverloads constructor(
             // 滑块下整字锐利印入；抬起时仍按规格归 0 变清澈。
             // V8.7 印字回归：透镜模糊下限抬到 1.6dp、抬起也不归零
             // （保留 0.8dp），挖空露底后采样文字不得锐利成字。
-            maxOf((settings.glassBlurDp * 0.2f).coerceIn(0f, 2f), 1.6f) *
-                (1f - 0.5f * lift)
+            // 运动期降档不破此下限（max 在降档之后取）。
+            maxOf(
+                (settings.glassBlurDp * 0.2f).coerceIn(0f, 2f) *
+                    (if (degraded) 0.6f else 1f),
+                1.6f
+            ) * (1f - 0.5f * lift)
+        } else if (degraded) {
+            maxOf(settings.glassBlurDp * 0.6f, 4f)
         } else settings.glassBlurDp
         val rimWidthDp = if (isLens) LiquidGlassTuning.LENS_RIM_WIDTH_DP
             else LiquidGlassTuning.RIM_WIDTH_DP
         val rimStrength = settings.glassRimStrength * (if (isLens) 1.25f else 1f)
         if (tier == GlassTier.FULL && backdrop != null) {
+            // 参数复用实例逐帧改写，绘制路径零分配
+            val params = glassParams
+            params.refractionPx = dpF(refractionDp)
+            params.edgeBandPx = dpF(edgeBandDp)
+            params.blurPx = dpF(blurDp)
+            params.dispersionPx = if (degraded) 0f else
+                dpF(settings.glassDispersionDp) * (if (isLens) 1.5f else 1f)
+            params.fillWhite = if (isLens) 0.10f else settings.glassTintOpacity
+            params.rimWidthPx = dpF(rimWidthDp)
+            params.rimStrength = rimStrength
+            params.magnify = if (isLens) settings.glassMagnify else 1f
+            params.saturation = if (isLens) 1.25f else 1.6f
+            params.brightness = if (isLens) 0.02f else 0.04f
+            // V7.1 防印字对比度压制：栏 0.45、滑块 0.28，
+            // 随色调设置微调（色调越大压制越强）。
+            // V8.7 压制加强：栏 0.62、透镜 0.45（V7.1 为
+            // 0.45/0.28，V8.5 挖空后透镜内采样全露须更强）。
+            // 运动期降档不降 suppress，印字压制不退化。
+            params.suppress = (if (isLens) 0.45f else 0.62f) +
+                settings.glassTintOpacity * 0.5f
+            params.fastBlur = degraded
             val drawn = refraction.drawGlass(
-                canvas, rect, corner, alpha,
-                GlassDrawParams(
-                    refractionPx = dpF(refractionDp),
-                    edgeBandPx = dpF(edgeBandDp),
-                    blurPx = dpF(blurDp),
-                    dispersionPx = dpF(settings.glassDispersionDp) *
-                        (if (isLens) 1.5f else 1f),
-                    fillWhite = if (isLens) 0.10f else settings.glassTintOpacity,
-                    rimWidthPx = dpF(rimWidthDp),
-                    rimStrength = rimStrength,
-                    magnify = if (isLens) settings.glassMagnify else 1f,
-                    saturation = if (isLens) 1.25f else 1.6f,
-                    brightness = if (isLens) 0.02f else 0.04f,
-                    // V7.1 防印字对比度压制：栏 0.45、滑块 0.28，
-                    // 随色调设置微调（色调越大压制越强）。
-                    // V8.7 压制加强：栏 0.62、透镜 0.45（V7.1 为
-                    // 0.45/0.28，V8.5 挖空后透镜内采样全露须更强）。
-                    suppress = (if (isLens) 0.45f else 0.62f) +
-                        settings.glassTintOpacity * 0.5f
-                ),
+                canvas, rect, corner, alpha, params,
                 backdrop, backdropMarginPx(settings)
             )
             if (drawn) return
@@ -986,26 +1112,25 @@ class GlassCapsuleBar @JvmOverloads constructor(
         }
         val smallW = (backdrop.width / divisor).coerceAtLeast(1)
         val smallH = (backdrop.height / divisor).coerceAtLeast(1)
-        saturationMatrix.setSaturation(if (isLens) 1.25f else 1.6f)
-        val bright = if (isLens) 5f else 10f // 约 +2% / +4%（0–255 偏移）
-        saturationMatrix.postConcat(
-            ColorMatrix(floatArrayOf(
-                1f, 0f, 0f, 0f, bright,
-                0f, 1f, 0f, 0f, bright,
-                0f, 0f, 1f, 0f, bright,
-                0f, 0f, 0f, 1f, 0f
-            ))
-        )
-        backdropPaint.colorFilter = ColorMatrixColorFilter(saturationMatrix)
         backdropPaint.alpha = (alpha * 255f).toInt().coerceIn(0, 255)
+        // V4 级联缓存：同一快照代次内栏先算到 1/8、透镜要 1/4 时
+        // 直接复用已算层（旧版栏/透镜每帧各重算一遍级联，采样节流
+        // 期快照不变更是纯浪费）。饱和度/亮度改在最终放大绘制时
+        // 用缓存滤镜应用（栏 1.6/+10、透镜 1.25/+5），级联层保持
+        // 纯面积平均，栏/透镜才能共用同一份缓存。
+        val cascadeIdx = when (divisor) { 2 -> 0; 4 -> 1; else -> 2 }
+        val cachedSmall = if (cascadeVersion == backdropVersion &&
+            cascadeComputedDivisor >= divisor
+        ) blurCascade[cascadeIdx] else null
         // V7.1 级联减半降采样：旧版单步 1/4 双线性只抽稀疏像素、
         // 不做面积平均，粗笔画文字混叠成锐利残影透过（印字主因）。
-        // 逐级 1/2->1/4->1/8 每级平均，笔画真正抹开；饱和度矩阵
-        // 只在第一级应用，避免逐级叠加过饱和。
+        // 逐级 1/2->1/4->1/8 每级平均，笔画真正抹开。
         var level: Bitmap? = backdrop
         var levelDivisor = 1
         var cascadeOk = true
-        while (levelDivisor < divisor) {
+        backdropPaint.colorFilter = null
+        backdropPaint.alpha = 255
+        while (cachedSmall == null && levelDivisor < divisor) {
             val nextDivisor = levelDivisor * 2
             val idx = when (nextDivisor) { 2 -> 0; 4 -> 1; else -> 2 }
             val tw = (backdrop.width / nextDivisor).coerceAtLeast(1)
@@ -1022,24 +1147,29 @@ class GlassCapsuleBar @JvmOverloads constructor(
             blurCanvas.setBitmap(target)
             backdropSrcRect.set(0, 0, src.width, src.height)
             backdropDstRect.set(0f, 0f, tw.toFloat(), th.toFloat())
-            if (levelDivisor > 1) backdropPaint.colorFilter = null
             blurCanvas.drawBitmap(src, backdropSrcRect, backdropDstRect, backdropPaint)
             blurCanvas.setBitmap(null)
             level = target
             levelDivisor = nextDivisor
         }
-        val small = if (cascadeOk) level else null
+        if (cachedSmall == null && cascadeOk) {
+            cascadeVersion = backdropVersion
+            cascadeComputedDivisor = divisor
+        }
+        val small = cachedSmall ?: if (cascadeOk) level else null
+        backdropPaint.alpha = (alpha * 255f).toInt().coerceIn(0, 255)
+        backdropPaint.colorFilter =
+            if (isLens) lensSaturationFilter else barSaturationFilter
         if (small != null && small !== backdrop) {
             backdropSrcRect.set(0, 0, smallW, smallH)
             backdropDstRect.set(-margin, -margin, width + margin, height + margin)
-            backdropPaint.colorFilter = null
             canvas.drawBitmap(small, backdropSrcRect, backdropDstRect, backdropPaint)
         } else {
             backdropSrcRect.set(0, 0, backdrop.width, backdrop.height)
             backdropDstRect.set(-margin, -margin, width + margin, height + margin)
             canvas.drawBitmap(backdrop, backdropSrcRect, backdropDstRect, backdropPaint)
-            backdropPaint.colorFilter = null
         }
+        backdropPaint.colorFilter = null
         // V7.1 深色压制层：旧版只有叠白 7%，白字对比度几乎不降、
         // 印字清晰；先压一层底色把背景文字对比打下来，再叠白提亮
         // 玻璃感（栏 0.40、滑块 0.24，随色调设置微调）。
@@ -1302,15 +1432,21 @@ class GlassCapsuleBar @JvmOverloads constructor(
         val settings = AppSettings.current
         // V7.5：悬浮窗（非常驻）底层保留各段语义色不失色，
         // 只有常驻导航底层才强制未选中白 72%。
-        baseTintPaint.colorFilter = if (persistentSelection) {
-            PorterDuffColorFilter(0xB8FFFFFF.toInt(), PorterDuff.Mode.SRC_IN)
-        } else null
+        baseTintPaint.colorFilter = if (persistentSelection) baseTintFilter else null
         // V8.5 子内容先合成到独立图层：透镜内挖空底层副本再画点亮层。
         // 旧版底层整幅保留、点亮层放大叠加，同一图标文字出现两份
         // 错位重影（透镜越大越明显）；挖空后透镜内只有一份放大内容，
         // 与底层同位置同尺寸、仅中心放大提亮，边缘连续不跳动。
-        val compositeLayer = canvas.saveLayer(null, null)
-        val baseLayer = canvas.saveLayer(null, baseTintPaint)
+        // V4 有界离屏层：旧版 saveLayer(null) 按整栏分配三层，
+        // 每帧合成成本随整栏面积走；改为只覆盖当前脏区 clip，
+        // 滑动期脏区只是透镜新旧位置并集，层面积随之缩小。
+        canvas.getClipBounds(clipBoundsRect)
+        layerBoundsRect.set(
+            clipBoundsRect.left.toFloat(), clipBoundsRect.top.toFloat(),
+            clipBoundsRect.right.toFloat(), clipBoundsRect.bottom.toFloat()
+        )
+        val compositeLayer = canvas.saveLayer(layerBoundsRect, null)
+        val baseLayer = canvas.saveLayer(layerBoundsRect, baseTintPaint)
         super.dispatchDraw(canvas)
         canvas.restoreToCount(baseLayer)
         if (!computeLensRect()) {
@@ -1354,7 +1490,8 @@ class GlassCapsuleBar @JvmOverloads constructor(
         // 锚点=透镜中心，内容绕中心连续放大不漂移。
         val iconScale = settings.glassMagnify
         canvas.scale(iconScale, iconScale, lensRect.centerX(), lensRect.centerY())
-        val selectedLayer = canvas.saveLayer(null, selectedTintPaint)
+        // 点亮层只覆盖透镜矩形（本地坐标，变换由 canvas 矩阵处理）
+        val selectedLayer = canvas.saveLayer(lensRect, selectedTintPaint)
         super.dispatchDraw(canvas)
         canvas.restoreToCount(selectedLayer)
         canvas.restoreToCount(saved)
@@ -1472,9 +1609,14 @@ class GlassCapsuleBar @JvmOverloads constructor(
         return rubber.coerceIn(dpF(8f), (width - dpF(8f)).coerceAtLeast(dpF(8f)))
     }
 
-    /** 各段中心数组（松手投影选段用，触摸路径低频分配可接受）。 */
-    private fun segmentCenters(): FloatArray =
-        FloatArray(segmentViews.size) { segmentCenter(it) }
+    /** 各段中心数组（松手投影选段用，复用缓存零分配）。 */
+    private fun segmentCenters(): FloatArray {
+        if (segmentCentersCache.size != segmentViews.size) {
+            segmentCentersCache = FloatArray(segmentViews.size)
+        }
+        for (i in segmentViews.indices) segmentCentersCache[i] = segmentCenter(i)
+        return segmentCentersCache
+    }
 
     /**
      * 滑块宽度随中心位置连续插值：在相邻段中心之间按位置比例
@@ -1552,9 +1694,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
 
     /** 拖动中按透镜实际位置推进跨段高亮与页面 scrub（不按手指跳变）。 */
     private fun updateDragPositionCallbacks() {
+        val position = fractionalSegmentPosition(lensCenterX)
         val index = LiquidGlassMath.hysteresisIndex(
-            fractionalSegmentPosition(lensCenterX), hoverIndex,
-            segmentViews.size
+            position, hoverIndex, segmentViews.size
         )
         if (index >= 0 && index != hoverIndex) {
             hoverIndex = index
@@ -1563,7 +1705,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
             }
             onDragSegmentChanged?.invoke(index)
         }
-        onDragScrub?.invoke(fractionalSegmentPosition(lensCenterX))
+        onDragScrub?.invoke(position)
     }
 
     /**
@@ -1614,7 +1756,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
         } else {
             (touchLightAlpha - dtSec / 0.35f).coerceAtLeast(0f)
         }
-        if (touchLightAlpha != prevTouchLight) invalidate()
+        if (touchLightAlpha != prevTouchLight) invalidateTouchLight()
 
         // 指数平滑系数（与帧率无关）：k 越大跟随越快
         fun smooth(current: Float, target: Float, k: Float): Float {
@@ -1919,6 +2061,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
             springVelocity = 0f
             lensVelocityX = 0f
             backdropDirty = true // 落定后背景采样刷新一帧（页面已切完）
+            // 尾帧整栏失效：只脏透镜区会让栏其余部分保留节流期
+            // 旧快照（印字残留），落定这一次整栏重采重绘。
+            invalidate()
             if (persistentSelection) {
                 fadeActive = false
                 lensAlpha = 1f

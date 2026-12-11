@@ -11,6 +11,8 @@ import com.circuitlab.app.domain.model.CircuitNode
 import com.circuitlab.app.domain.model.ComponentType
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -65,7 +67,10 @@ RHEOSTAT 滑动变阻器 / AMMETER 电流表 / VOLTMETER 电压表 / WIRE 导线
         // 任何漏网异常（编码 OOM、AIService 抛错、JSON 解析等）都转 Result.failure
         // 由 UI 提示，绝不冒泡到协程闪退；外部取消必须重抛。
         return try {
-            val config = runCatching { AIService.config() }.getOrNull()
+            // 配置读取（加密存储首次解密）移 Default，不占主线程
+            val config = withContext(Dispatchers.Default) {
+                runCatching { AIService.config() }.getOrNull()
+            }
                 ?: return Result.failure(IllegalStateException("AI 服务未初始化，无法解析电路结构"))
             if (!config.enabled) {
                 return Result.failure(IllegalStateException("AI 未启用：请先在 AI 设置中启用并配置 API Key，或手动搭建电路"))
@@ -73,7 +78,8 @@ RHEOSTAT 滑动变阻器 / AMMETER 电流表 / VOLTMETER 电压表 / WIRE 导线
             if (config.apiKey.isBlank()) {
                 return Result.failure(IllegalStateException("未配置 API Key：无法进行 AI 电路解析，不会编造识别结果"))
             }
-            val base64 = bitmapToBase64Jpeg(bitmap)
+            // 缩放+JPEG 压缩+base64 是重 CPU 活，移 Default（原在调用线程，UI 调用即卡主线程）
+            val base64 = withContext(Dispatchers.Default) { bitmapToBase64Jpeg(bitmap) }
                 ?: return Result.failure(IllegalStateException("图片编码失败，请换一张图片重试"))
             val userPrompt = buildString {
                 appendLine("请识别图片中的初中物理电路题结构，按系统要求只输出 JSON。")
@@ -93,7 +99,9 @@ RHEOSTAT 滑动变阻器 / AMMETER 电流表 / VOLTMETER 电压表 / WIRE 导线
                     imageMime = "image/jpeg"
                 )
             )
-            return response.mapCatching { parseJson(it.text, ocrText) }
+            return withContext(Dispatchers.Default) {
+                response.mapCatching { parseJson(it.text, ocrText) }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -104,13 +112,19 @@ RHEOSTAT 滑动变阻器 / AMMETER 电流表 / VOLTMETER 电压表 / WIRE 导线
     /** 实现既有 [CircuitRecognizer] 契约：bytes 解码 + 本地 OCR + AI 解析；无 AI 时抛错如实失败。 */
     suspend fun recognize(imageBytes: ByteArray): RecognitionResult {
         if (imageBytes.isEmpty()) throw IllegalArgumentException("图片数据为空，无法解码")
-        val bitmap = try {
-            BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
-        } catch (e: OutOfMemoryError) {
-            throw IllegalArgumentException("图片过大，解码内存不足，请换一张较小的图片")
-        } catch (e: Exception) {
-            throw IllegalArgumentException("图片数据无法解码：${e.message ?: e.javaClass.simpleName}")
-        } ?: throw IllegalArgumentException("图片数据无法解码")
+        // 采样解码（最长边 2048）在 Default：原全分辨率 decodeByteArray
+        // 在调用线程执行，大图既卡主线程又易 OOM。
+        val bitmap = withContext(Dispatchers.Default) {
+            try {
+                decodeSampled(imageBytes)
+            } catch (e: OutOfMemoryError) {
+                throw IllegalArgumentException("图片过大，解码内存不足，请换一张较小的图片")
+            } catch (e: IllegalArgumentException) {
+                throw e
+            } catch (e: Exception) {
+                throw IllegalArgumentException("图片数据无法解码：${e.message ?: e.javaClass.simpleName}")
+            } ?: throw IllegalArgumentException("图片数据无法解码")
+        }
         val ocr = try {
             OcrEngine.recognize(bitmap)
         } catch (e: CancellationException) {
@@ -211,7 +225,23 @@ RHEOSTAT 滑动变阻器 / AMMETER 电流表 / VOLTMETER 电压表 / WIRE 导线
         )
     }
 
-    /** 压缩到最长边 1600px 的 JPEG base64，控制请求体积。失败（含 OOM）返回 null 不闪退。 */
+    /** bytes 采样解码至最长边 2048（调用方须在后台线程）。 */
+    private fun decodeSampled(imageBytes: ByteArray): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2048 && sample < 64) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, opts)
+    }
+
+    /**
+     * 压缩到最长边 1600px 的 JPEG base64，控制请求体积。失败（含 OOM）返回 null 不闪退。
+     * 同步重 CPU 函数：只能在后台线程调用（[parse] 已用 Default 包裹）。
+     */
     fun bitmapToBase64Jpeg(bitmap: Bitmap, maxSide: Int = 1600, quality: Int = 85): String? {
         if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
         var scaled: Bitmap? = null

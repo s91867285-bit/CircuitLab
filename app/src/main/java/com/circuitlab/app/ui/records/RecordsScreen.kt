@@ -1,21 +1,33 @@
 package com.circuitlab.app.ui.records
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -23,17 +35,28 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.dp
 import com.circuitlab.app.data.CircuitJson
 import com.circuitlab.app.data.db.ProblemEntity
 import com.circuitlab.app.data.db.StudyRecordEntity
+import com.circuitlab.app.ui.common.AppTopBar
+import com.circuitlab.app.ui.common.CountBadge
 import com.circuitlab.app.ui.common.EmptyState
 import com.circuitlab.app.ui.common.GlassCard
+import com.circuitlab.app.ui.common.ScrollHighRefresh
 import com.circuitlab.app.ui.common.SectionTitle
+import com.circuitlab.app.ui.common.rememberAccentColor
 import com.circuitlab.app.ui.theme.LabColors
+import com.circuitlab.app.ui.theme.Tokens
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * 记录页：历史题目 / 错题收藏 / 学习记录三类列表。
@@ -52,10 +75,19 @@ fun RecordsScreen(
     onToggleFavorite: (ProblemEntity) -> Unit = {},
     onDeleteProblem: (ProblemEntity) -> Unit = {},
     onStudyRecordClick: (StudyRecordEntity) -> Unit = {},
-    onBack: (() -> Unit)? = null
+    onBack: (() -> Unit)? = null,
+    // 空状态行动（如去拍照分析）；未接线时回退到 onBack（返回），不留假按钮
+    onEmptyAction: (() -> Unit)? = null
 ) {
     var tab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
     var reviewing by remember { mutableStateOf<ProblemEntity?>(null) }
+    val accent = rememberAccentColor()
+    // 侧滑/系统返回：回看详情先回列表，列表回一级（onBack），不退出 App。
+    // 仅对应状态 enabled；与 MainActivity 全局拦截以本页优先（注册更晚）。
+    BackHandler(enabled = reviewing != null) { reviewing = null }
+    BackHandler(enabled = reviewing == null && onBack != null) {
+        runCatching { onBack?.invoke() }
+    }
 
     val current = reviewing
     if (current != null) {
@@ -68,30 +100,51 @@ fun RecordsScreen(
         return
     }
 
-    Column(
-        modifier.fillMaxSize().padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (onBack != null) {
-                TextButton(onClick = { runCatching { onBack() } }) {
-                    Text("‹ 返回", color = LabColors.Primary)
-                }
-            }
-            SectionTitle("学习记录", "历史题目、错题收藏与知识点记录")
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier.fillMaxSize().statusBarsPadding()) {
+        // 56dp 统一标题栏（AppTopBar，返回区 ≥44dp）
+        AppTopBar(
+            title = "记录",
+            subtitle = "历史题目、错题收藏与知识点记录",
+            onBack = onBack,
+            accent = accent,
+            modifier = Modifier.zIndex(2f)
+        )
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = Tokens.Spacing.page),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+        // 等宽 Tab：三项各占 1/3，选中胶囊 + 数量徽标（99+ 封顶）
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(Tokens.Radius.md))
+                .background(LabColors.Surface)
+                .border(Tokens.Stroke.hairline, LabColors.Outline, RoundedCornerShape(Tokens.Radius.md))
+                .padding(Tokens.Spacing.xs),
+            horizontalArrangement = Arrangement.spacedBy(Tokens.Spacing.xs)
+        ) {
             listOf(
-                "历史题目 (${history.size})",
-                "错题收藏 (${favorites.size})",
-                "学习记录 (${studyRecords.size})"
-            ).forEachIndexed { i, label ->
-                TextButton(onClick = { tab = i }) {
+                "历史" to history.size,
+                "收藏" to favorites.size,
+                "学习记录" to studyRecords.size
+            ).forEachIndexed { i, (label, count) ->
+                val selected = tab == i
+                Row(
+                    Modifier.weight(1f).heightIn(min = Tokens.Touch.min)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (selected) Tokens.Colors.SelectedContainer else androidx.compose.ui.graphics.Color.Transparent)
+                        .clickable(role = Role.Tab) { tab = i }
+                        .padding(horizontal = Tokens.Spacing.sm, vertical = Tokens.Spacing.sm),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
                         label,
-                        color = if (tab == i) LabColors.Primary else LabColors.TextSecondary,
-                        style = MaterialTheme.typography.titleMedium
+                        color = if (selected) accent else LabColors.TextSecondary,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                    Spacer(Modifier.width(6.dp))
+                    CountBadge(count, accent, selected = selected)
                 }
             }
         }
@@ -101,6 +154,8 @@ fun RecordsScreen(
                 problems = history,
                 emptyTitle = "暂无历史题目",
                 emptyDesc = "分析过的题目会出现在这里，可回看分步讲解。",
+                emptyActionLabel = if (onEmptyAction != null) "去拍照分析" else if (onBack != null) "返回" else null,
+                onEmptyAction = onEmptyAction ?: onBack,
                 onClick = { reviewing = it; onProblemClick(it) },
                 onToggleFavorite = onToggleFavorite,
                 onDelete = onDeleteProblem
@@ -109,18 +164,33 @@ fun RecordsScreen(
                 problems = favorites,
                 emptyTitle = "暂无错题收藏",
                 emptyDesc = "收藏的重点题会出现在这里，可反复回看。",
+                emptyActionLabel = if (history.isNotEmpty()) "查看历史题目"
+                    else if (onEmptyAction != null) "去拍照分析" else if (onBack != null) "返回" else null,
+                onEmptyAction = if (history.isNotEmpty()) ({ tab = 0 }) else (onEmptyAction ?: onBack),
                 onClick = { reviewing = it; onProblemClick(it) },
                 onToggleFavorite = onToggleFavorite,
                 onDelete = onDeleteProblem
             )
             else -> {
                 if (studyRecords.isEmpty()) {
-                    EmptyState("暂无学习记录", "知识点练习与复习动作会记录在这里。")
+                    EmptyState(
+                        "暂无学习记录", "知识点练习与复习动作会记录在这里。",
+                        actionLabel = if (onEmptyAction != null) "去拍照分析" else if (onBack != null) "返回" else null,
+                        onAction = onEmptyAction ?: onBack
+                    )
                 } else {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val studyState = rememberLazyListState()
+                    ScrollHighRefresh { studyState.isScrollInProgress }
+                    val shownStudy = remember(studyRecords) { studyRecords.take(1000) }
+                    LazyColumn(state = studyState, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         itemsIndexed(
-                            studyRecords.take(1000),
-                            key = { index, record -> "${record.id}_$index" }
+                            shownStudy,
+                            // 已落库 id 稳定作 key（新记录插入不整列重组）；
+                            // id=0 未落库才退回下标防重复 key 闪退
+                            key = { index, record ->
+                                if (record.id != 0L) "s${record.id}" else "s0_$index"
+                            },
+                            contentType = { _, _ -> "study" }
                         ) { _, record ->
                             GlassCard(
                                 Modifier.fillMaxWidth(),
@@ -141,6 +211,7 @@ fun RecordsScreen(
                 }
             }
         }
+        }
     }
 }
 
@@ -149,19 +220,27 @@ private fun ProblemList(
     problems: List<ProblemEntity>,
     emptyTitle: String,
     emptyDesc: String,
+    emptyActionLabel: String? = null,
+    onEmptyAction: (() -> Unit)? = null,
     onClick: (ProblemEntity) -> Unit,
     onToggleFavorite: (ProblemEntity) -> Unit,
     onDelete: (ProblemEntity) -> Unit
 ) {
     if (problems.isEmpty()) {
-        EmptyState(emptyTitle, emptyDesc)
+        EmptyState(emptyTitle, emptyDesc, actionLabel = emptyActionLabel, onAction = onEmptyAction)
         return
     }
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // key 带下标：未落库实体 id 可能同为 0，纯 id 作 key 会因重复 key 闪退
+    val listState = rememberLazyListState()
+    ScrollHighRefresh { listState.isScrollInProgress }
+    val shown = remember(problems) { problems.take(1000) }
+    LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         itemsIndexed(
-            problems.take(1000),
-            key = { index, problem -> "${problem.id}_$index" }
+            shown,
+            // 已落库 id 稳定作 key；未落库 id 同为 0 时退回下标防重复 key 闪退
+            key = { index, problem ->
+                if (problem.id != 0L) "p${problem.id}" else "p0_$index"
+            },
+            contentType = { _, _ -> "problem" }
         ) { _, problem ->
             GlassCard(
                 Modifier.fillMaxWidth(),
@@ -177,15 +256,17 @@ private fun ProblemList(
                             problem.title.ifBlank { "电路题" }.take(100),
                             style = MaterialTheme.typography.titleMedium,
                             color = LabColors.TextPrimary,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        TextButton(onClick = { runCatching { onToggleFavorite(problem) } }) {
+                        TextButton(onClick = { runCatching { onToggleFavorite(problem) } }, modifier = Modifier.heightIn(min = Tokens.Touch.min)) {
                             Text(
                                 if (problem.favorite) "已收藏" else "收藏",
-                                color = if (problem.favorite) LabColors.Accent else LabColors.TextSecondary
+                                color = if (problem.favorite) MaterialTheme.colorScheme.tertiary else LabColors.TextSecondary
                             )
                         }
-                        TextButton(onClick = { runCatching { onDelete(problem) } }) {
+                        TextButton(onClick = { runCatching { onDelete(problem) } }, modifier = Modifier.heightIn(min = Tokens.Touch.min)) {
                             Text("删除", color = LabColors.Danger)
                         }
                     }
@@ -194,7 +275,9 @@ private fun ProblemList(
                         Text(
                             problem.problemText.take(80),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = LabColors.TextSecondary
+                            color = LabColors.TextSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     Spacer(Modifier.height(4.dp))
@@ -217,22 +300,38 @@ private fun ProblemReview(
     onBack: () -> Unit,
     onToggleFavorite: () -> Unit
 ) {
-    val circuit = remember(problem.circuitJson) {
-        runCatching { CircuitJson.decode(problem.circuitJson) }.getOrNull()
+    // 电路/讲解 JSON 可能很大：Default 解码，UI 先出题干不卡帧
+    val circuit by produceState<com.circuitlab.app.domain.model.Circuit?>(
+        initialValue = null, problem.circuitJson
+    ) {
+        value = withContext(Dispatchers.Default) {
+            runCatching { CircuitJson.decode(problem.circuitJson) }.getOrNull()
+        }
     }
-    val steps = remember(problem.stepsJson) {
-        runCatching { CircuitJson.decodeSteps(problem.stepsJson) }
-            .getOrDefault(emptyList()).take(100)
+    val steps by produceState<List<com.circuitlab.app.ai.TeachingStep>?>(initialValue = null, problem.stepsJson) {
+        value = withContext(Dispatchers.Default) {
+            runCatching { CircuitJson.decodeSteps(problem.stepsJson) }
+                .getOrDefault(emptyList()).take(100)
+        }
     }
+    val reviewScroll = rememberScrollState()
+    ScrollHighRefresh { reviewScroll.isScrollInProgress }
+    val accent = rememberAccentColor()
     Column(
-        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+        modifier.fillMaxSize().statusBarsPadding().verticalScroll(reviewScroll).padding(Tokens.Spacing.page),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("‹ 返回列表", color = LabColors.Primary) }
-            TextButton(onClick = onToggleFavorite) {
+            Box(
+                Modifier.heightIn(min = Tokens.Touch.topBar).widthIn(min = 104.dp).zIndex(2f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { runCatching { onBack() } }
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.CenterStart
+            ) { Text("‹ 返回列表", color = accent, style = MaterialTheme.typography.titleMedium) }
+            TextButton(onClick = onToggleFavorite, modifier = Modifier.heightIn(min = Tokens.Touch.min)) {
                 Text(if (problem.favorite) "已收藏" else "收藏",
-                    color = if (problem.favorite) LabColors.Accent else LabColors.TextSecondary)
+                    color = if (problem.favorite) MaterialTheme.colorScheme.tertiary else LabColors.TextSecondary)
             }
         }
         SectionTitle(problem.title.ifBlank { "电路题" }.take(100), formatTime(problem.createdAt))
@@ -246,12 +345,13 @@ private fun ProblemReview(
                 }
             }
         }
-        if (circuit != null) {
+        val shownCircuit = circuit
+        if (shownCircuit != null) {
             GlassCard(Modifier.fillMaxWidth()) {
                 Column {
                     Text("电路元件", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
                     Spacer(Modifier.height(6.dp))
-                    circuit.components.take(200).forEach { c ->
+                    shownCircuit.components.take(200).forEach { c ->
                         Text(
                             "· ${c.label.ifBlank { c.id }.take(100)}（节点 ${c.nodeA.take(50)} - ${c.nodeB.take(50)}）",
                             style = MaterialTheme.typography.bodyMedium,
@@ -261,20 +361,21 @@ private fun ProblemReview(
                 }
             }
         }
-        if (steps.isEmpty()) {
+        val shownSteps = steps
+        if (shownSteps != null && shownSteps.isEmpty()) {
             EmptyState("暂无讲解记录", "这道题保存时还没有生成分步讲解。")
         } else {
             SectionTitle("分步讲解回看")
-            steps.forEach { step ->
+            shownSteps.orEmpty().forEach { step ->
                 GlassCard(Modifier.fillMaxWidth()) {
                     Column {
-                        Text(step.title.take(200), style = MaterialTheme.typography.titleMedium, color = LabColors.Primary)
+                        Text(step.title.take(200), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.height(6.dp))
                         Text(step.content.take(20_000), style = MaterialTheme.typography.bodyLarge,
                             color = LabColors.TextPrimary)
                         step.formula?.let {
                             Spacer(Modifier.height(6.dp))
-                            Text(it, style = MaterialTheme.typography.titleMedium, color = LabColors.Accent)
+                            Text(it, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.tertiary)
                         }
                     }
                 }
@@ -284,9 +385,14 @@ private fun ProblemReview(
     }
 }
 
+// SimpleDateFormat 非线程安全且构造昂贵：列表每项重组都新建是明显浪费，
+// ThreadLocal 复用（组合只在主线程，实际单实例）。
+private val timeFormat = ThreadLocal.withInitial {
+    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
+}
+
 private fun formatTime(millis: Long): String =
     // 极端时间戳（损坏数据）格式化可能抛错，降级为占位文案
     runCatching {
-        SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
-            .format(Date(millis.coerceIn(0L, 4_102_444_800_000L))) // 1970..2100
+        timeFormat.get()!!.format(Date(millis.coerceIn(0L, 4_102_444_800_000L))) // 1970..2100
     }.getOrDefault("时间未知")

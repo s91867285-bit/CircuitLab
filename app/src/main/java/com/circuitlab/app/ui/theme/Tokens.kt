@@ -1,0 +1,161 @@
+package com.circuitlab.app.ui.theme
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToLong
+
+/**
+ * V5 设计令牌：全应用唯一的颜色 / 间距 / 圆角 / 字号 / 触控 / 线宽来源。
+ *
+ * 约定（硬性下限，改令牌时不得突破）：
+ * - 字号一律 ≥12sp（[Type.caption] 为最小档）；
+ * - 可点击区域一律 ≥44dp（[Touch.min]），常用行高 [Touch.comfortable]；
+ * - 标题栏 56dp（[Touch.topBar]）；电路导线线宽 2dp（[Stroke.wire]），
+ *   供画布/图例统一取用，不在各页面写死。
+ * 玻璃与 28 主题色体系不在本令牌管辖内（ui/glass 原样保留），
+ * 这里只沉淀内容层的静态色板与度量；主题强调色仍走
+ * AppSettings.accentColor 订阅（rememberAccentColor）。
+ */
+object Tokens {
+
+    /** 内容层色板：深墨蓝底 + 青绿/冰蓝/黄铜点缀（与旧 LabColors 同值）。 */
+    object Colors {
+        val Background = Color(0xFF0A0F1E)
+        val Surface = Color(0xFF131A2C)
+        val SurfaceVariant = Color(0xFF1A2238)
+        val Outline = Color(0xFF2A3550)
+        val Primary = Color(0xFF4FD1A1)      // 电流青绿
+        val Secondary = Color(0xFF9CC3FF)    // 冰蓝
+        val Accent = Color(0xFFF5B94C)       // 黄铜（灯泡/强调）
+        val Danger = Color(0xFFFF7A7A)
+        val TextPrimary = Color(0xFFEEF1F8)
+        val TextSecondary = Color(0xFFA3ADC4)
+        val TextTertiary = Color(0xFF7B86A0)
+        /** 选中胶囊/徽标的半透明底（叠在 Surface 上）。 */
+        val SelectedContainer = Color(0xFF22304F)
+    }
+
+    /** 间距阶梯：只允许取这几档，页面边距统一 [page]。 */
+    object Spacing {
+        val xs = 4.dp
+        val sm = 8.dp
+        val md = 12.dp
+        val lg = 16.dp
+        val xl = 20.dp
+        val xxl = 24.dp
+        val page = 20.dp
+        /** 底部导航（64dp）+ 间距的页面底部留白，避免内容被导航遮挡。 */
+        val bottomClearance = 92.dp
+    }
+
+    object Radius {
+        val sm = 10.dp
+        val md = 14.dp
+        val lg = 20.dp
+        val pill = 999.dp
+    }
+
+    /** 字号阶梯：最小 12sp；正文 14sp 起，说明文字不得小于 caption。 */
+    object Type {
+        val caption = TextStyle(fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium)
+        val bodySmall = TextStyle(fontSize = 13.sp, lineHeight = 19.sp)
+        val body = TextStyle(fontSize = 14.sp, lineHeight = 21.sp)
+        val bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 24.sp)
+        val title = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
+        val titleLarge = TextStyle(fontSize = 20.sp, lineHeight = 27.sp, fontWeight = FontWeight.SemiBold)
+        val headline = TextStyle(fontSize = 26.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold)
+    }
+
+    object Touch {
+        /** 可点击区域最小边长（硬性下限）。 */
+        val min = 44.dp
+        /** 列表行/按钮的舒适高度。 */
+        val comfortable = 48.dp
+        /** 标题栏高度。 */
+        val topBar = 56.dp
+        /** 底部导航栏高度（不含 navigationBars 安全区）。 */
+        val bottomNav = 64.dp
+        val icon = 24.dp
+        val iconLarge = 28.dp
+    }
+
+    object Stroke {
+        val hairline = 1.dp
+        /** 电路导线/连接线统一线宽。 */
+        val wire = 2.dp
+        val emphasis = 2.dp
+        val selected = 3.dp
+    }
+}
+
+/**
+ * 文本格式工具：数值与单位之间统一用不换行空格（U+00A0）连接，
+ * 保证「3.0 V」永不被断行拆开；数值格式全应用一处定义。
+ */
+object LabTextFormat {
+
+    /** 不换行空格。 */
+    const val NBSP: String = "\u00A0"
+
+    /**
+     * 统一数值格式：非有限值显示「—」；整数不带小数；
+     * 其余最多保留 2 位小数并去掉尾随零（如 0.50 -> 0.5）。
+     * [decimals] 非空时固定保留该位数（如电流表读数固定 2 位）。
+     */
+    fun number(value: Double, decimals: Int? = null): String {
+        if (value.isNaN() || value.isInfinite()) return "—"
+        if (decimals != null) {
+            return String.format(Locale.US, "%.${decimals.coerceIn(0, 6)}f", value)
+        }
+        val rounded = value.roundToLong()
+        if (abs(value - rounded) < 1e-9 && abs(value) < 1e15) return rounded.toString()
+        val text = String.format(Locale.US, "%.2f", value)
+            .trimEnd('0').trimEnd('.')
+        return if (text.isEmpty() || text == "-0") "0" else text
+    }
+
+    fun number(value: Float, decimals: Int? = null): String = number(value.toDouble(), decimals)
+
+    /** 数值 + 不换行空格 + 单位，如 `3\u00A0V`、`0.5\u00A0A`、`10\u00A0Ω`。 */
+    fun valueUnit(value: Double, unit: String, decimals: Int? = null): String =
+        if (unit.isBlank()) number(value, decimals) else number(value, decimals) + NBSP + unit
+
+    fun valueUnit(value: Float, unit: String, decimals: Int? = null): String =
+        valueUnit(value.toDouble(), unit, decimals)
+
+    /** 已是文本的数值（如 AI 返回的读数）同样走不换行空格拼接。 */
+    fun valueUnit(value: String, unit: String): String {
+        val v = value.trim()
+        return if (v.isEmpty() || unit.isBlank()) v else v + NBSP + unit
+    }
+
+    // 初中电学常用量：单位符号只在这里写一遍，页面不得手拼。
+    fun volts(value: Double, decimals: Int? = null): String = valueUnit(value, "V", decimals)
+    fun amps(value: Double, decimals: Int? = null): String = valueUnit(value, "A", decimals)
+    fun ohms(value: Double, decimals: Int? = null): String = valueUnit(value, "Ω", decimals)
+    fun watts(value: Double, decimals: Int? = null): String = valueUnit(value, "W", decimals)
+    fun percent(ratio: Double): String = valueUnit(ratio * 100.0, "%", decimals = 0)
+
+    /** 数量徽标：0 不显示由调用方决定；超过 99 显示 99+。 */
+    fun countBadge(count: Int): String = when {
+        count <= 0 -> "0"
+        count > 99 -> "99+"
+        else -> count.toString()
+    }
+
+    /**
+     * 密钥掩码显示：只露首尾各至多 3 位，中间固定 6 个圆点，
+     * 不泄露真实长度；空密钥显示「未配置」。
+     */
+    fun maskSecret(secret: String): String {
+        val s = secret.trim()
+        if (s.isEmpty()) return "未配置"
+        if (s.length <= 6) return "••••••"
+        return s.take(3) + "••••••" + s.takeLast(3)
+    }
+}

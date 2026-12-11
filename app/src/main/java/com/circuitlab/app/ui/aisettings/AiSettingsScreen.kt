@@ -18,7 +18,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,16 +64,23 @@ import com.circuitlab.app.ai.AIService
 import com.circuitlab.app.ai.AIUsageStore
 import com.circuitlab.app.ai.QuotaResult
 import com.circuitlab.app.ai.validateBaseUrl
+import com.circuitlab.app.ui.common.ExpandableSection
 import com.circuitlab.app.ui.common.GlassCard
+import com.circuitlab.app.ui.common.ScrollHighRefresh
+import com.circuitlab.app.ui.common.rememberAccentColor
 import com.circuitlab.app.ui.common.SectionTitle
 import com.circuitlab.app.ui.glass.GlassSlider
 import com.circuitlab.app.ui.theme.LabColors
+import com.circuitlab.app.ui.theme.LabTextFormat
+import com.circuitlab.app.ui.theme.Tokens
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * AI 设置页（Compose 版，照搬英语助手 AiSettingsActivity 逻辑）：
@@ -88,10 +99,34 @@ fun AiSettingsScreen(
     onBack: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val store = remember { AIConfigStore(context) }
+    // 加密存储首次加载（MasterKey+解密）可能阻塞主线程数十至数百 ms：
+    // 缓存命中直接用（重进页零闪烁），未命中 IO 异步加载后才出表单。
+    var initial by remember { mutableStateOf(store.peekCached()) }
+    LaunchedEffect(store) {
+        if (initial == null) {
+            initial = runCatching { store.loadAsync() }.getOrDefault(AIConfig())
+        }
+    }
+    val loaded = initial
+    if (loaded == null) {
+        Column(modifier.fillMaxSize().padding(20.dp)) {
+            SectionTitle("AI 设置", "正在读取本机加密配置…")
+        }
+        return
+    }
+    AiSettingsForm(loaded, modifier, onBack)
+}
+
+@Composable
+private fun AiSettingsForm(
+    initial: AIConfig,
+    modifier: Modifier = Modifier,
+    onBack: (() -> Unit)? = null
+) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val store = remember { AIConfigStore(context) }
-    // 进页即读加密存储：失败只回退默认配置，绝不闪退（load 内部已兜底，此处双保险）。
-    val initial = remember { runCatching { store.load() }.getOrDefault(AIConfig()) }
 
     var provider by remember { mutableStateOf(initial.provider) }
     var enabled by remember { mutableStateOf(initial.enabled) }
@@ -104,6 +139,12 @@ fun AiSettingsScreen(
         mutableStateOf(((initial.temperature * 10).roundToInt().coerceIn(0, 20)) / 10.0)
     }
     var keyVisible by remember { mutableStateOf(false) }
+    var advancedExpanded by remember { mutableStateOf(false) } // 高级设置默认折叠
+    val accent = rememberAccentColor()
+    // 自定义服务商必须填 Base URL：切到自定义时自动展开高级设置
+    LaunchedEffect(provider) {
+        if (provider == AIProviderType.CUSTOM) advancedExpanded = true
+    }
     var showClearConfirm by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
     var resultMessage by remember { mutableStateOf("") }
@@ -164,25 +205,29 @@ fun AiSettingsScreen(
         )
     }
 
-    fun quotaConfig(): AIConfig = runCatching { store.load() }.getOrDefault(AIConfig()).copy(
+    // 只取缓存快照拼表单字段，不在主线程同步解密读盘
+    fun quotaConfig(): AIConfig = (store.peekCached() ?: initial).copy(
         provider = provider,
         baseUrl = baseUrl.trim().trimEnd('/'),
         apiKey = apiKey.trim()
     )
 
     fun updateQuotaUsage(config: AIConfig) {
-        // 本地用量统计读盘异常（类型损坏等）只隐藏用量行，不带崩额度卡/整页。
-        val stats = runCatching { AIUsageStore.stats(context, config.provider) }
-            .getOrElse { e ->
-                Log.e("AiSettings", "usage stats failed", e)
-                quotaUsage = ""
-                return
+        // 用量统计读 prefs 移 IO；异常只隐藏用量行，不带崩额度卡/整页。
+        scope.launch {
+            val stats = withContext(Dispatchers.IO) {
+                runCatching { AIUsageStore.stats(context, config.provider) }.getOrNull()
             }
-        quotaUsage =
+            if (stats == null) {
+                quotaUsage = ""
+                return@launch
+            }
+            quotaUsage =
             "本机用量（${config.provider.displayName}）：今日 ${stats.todayCalls} 次" +
                 "（成功 ${stats.todaySuccess} / 失败 ${stats.todayFailure}），估算 ${stats.todayEstTokens} token；" +
                 "本月 ${stats.monthCalls} 次（成功 ${stats.monthSuccess} / 失败 ${stats.monthFailure}），" +
                 "估算 ${stats.monthEstTokens} token"
+        }
     }
 
     /**
@@ -290,9 +335,10 @@ fun AiSettingsScreen(
 
     fun save() {
         val config = readForm() ?: return
-        if (!runCatching { store.save(config) }.getOrDefault(false)) {
+        scope.launch {
+        if (!runCatching { store.saveAsync(config) }.getOrDefault(false)) {
             setResult("保存失败：本机加密存储不可用，请重试。", error = true)
-            return
+            return@launch
         }
         // 让 AIService 立即读到新配置，无需重启 App。
         runCatching { AIService.init(context) }
@@ -307,20 +353,24 @@ fun AiSettingsScreen(
         )
         Toast.makeText(context, "AI设置已保存", Toast.LENGTH_SHORT).show()
         refreshQuotaSafely(manual = true)
+        }
     }
 
     fun clearKey() {
         apiKey = ""
-        val cleared = runCatching { store.load() }.getOrDefault(AIConfig()).copy(apiKey = "")
-        if (!runCatching { store.save(cleared) }.getOrDefault(false)) {
+        scope.launch {
+        val cleared = (store.peekCached() ?: runCatching { store.loadAsync() }
+            .getOrDefault(AIConfig())).copy(apiKey = "")
+        if (!runCatching { store.saveAsync(cleared) }.getOrDefault(false)) {
             setResult("清除失败：本机加密存储不可用，请重试。", error = true)
-            return
+            return@launch
         }
         runCatching { AIService.init(context) }
         savedSnapshot = snapshotOf(cleared)
         setResult("已清除本机保存的 API Key（其他设置保留）。如 Key 可能已泄露，请到服务商后台吊销。")
         Toast.makeText(context, "密钥已清除", Toast.LENGTH_SHORT).show()
         refreshQuotaSafely(manual = true)
+        }
     }
 
     fun testConnection() {
@@ -380,23 +430,25 @@ fun AiSettingsScreen(
         )
     }
 
+    val scrollState = rememberScrollState()
+    ScrollHighRefresh { scrollState.isScrollInProgress }
     Column(
-        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+        modifier.fillMaxSize().statusBarsPadding().verticalScroll(scrollState).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         if (onBack != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onBack) { Text("‹ 返回", color = LabColors.Primary) }
+                TextButton(onClick = onBack, modifier = Modifier.heightIn(min = 52.dp).widthIn(min = 88.dp)) { Text("‹ 返回", color = accent, style = MaterialTheme.typography.titleMedium) }
                 Text("AI 设置", style = MaterialTheme.typography.titleLarge, color = LabColors.TextPrimary)
             }
         } else {
-            SectionTitle("AI 设置", "服务商 · 模型 · 额度（直连服务商，Key 只存本机）")
+            SectionTitle("AI 设置", "服务商 · 模型 · 额度（直连服务商，Key 只存本机）", accent = accent)
         }
 
         // 状态徽章：未配置 Key 优先，其次启用/未启用（与英语助手一致）
         val (statusLabel, statusColor) = when {
-            apiKey.isBlank() -> "未配置 Key" to LabColors.Accent
-            enabled -> "已启用" to LabColors.Primary
+            apiKey.isBlank() -> "未配置 Key" to MaterialTheme.colorScheme.tertiary
+            enabled -> "已启用" to accent
             else -> "未启用" to LabColors.TextSecondary
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -431,7 +483,7 @@ fun AiSettingsScreen(
                     onCheckedChange = { enabled = it },
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = LabColors.Background,
-                        checkedTrackColor = LabColors.Primary,
+                        checkedTrackColor = accent,
                         uncheckedThumbColor = LabColors.TextSecondary,
                         uncheckedTrackColor = LabColors.SurfaceVariant
                     )
@@ -449,11 +501,11 @@ fun AiSettingsScreen(
                 AIProviderType.values().forEach { p ->
                     val selected = provider == p
                     Box(
-                        Modifier.clip(RoundedCornerShape(14.dp))
-                            .background(if (selected) LabColors.Primary else LabColors.SurfaceVariant)
+                        Modifier.heightIn(min = Tokens.Touch.min).clip(RoundedCornerShape(14.dp))
+                            .background(if (selected) accent else LabColors.SurfaceVariant)
                             .border(
                                 1.dp,
-                                if (selected) LabColors.Primary else LabColors.Outline,
+                                if (selected) accent else LabColors.Outline,
                                 RoundedCornerShape(14.dp)
                             )
                             .clickable {
@@ -474,16 +526,10 @@ fun AiSettingsScreen(
             }
         }
 
-        // 连接配置
+        // 连接配置（常用项）：API Key（掩码显示）+ 模型
         SectionTitle("连接配置")
         GlassCard(Modifier.fillMaxWidth()) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                AiTextField(
-                    label = "Base URL（https）",
-                    value = baseUrl,
-                    onValueChange = { baseUrl = it },
-                    keyboardType = KeyboardType.Uri
-                )
                 AiTextField(
                     label = "API Key",
                     value = apiKey,
@@ -495,15 +541,27 @@ fun AiSettingsScreen(
                         PasswordVisualTransformation()
                     },
                     trailing = {
-                        TextButton(onClick = { keyVisible = !keyVisible }) {
+                        TextButton(
+                            onClick = { keyVisible = !keyVisible },
+                            modifier = Modifier.heightIn(min = Tokens.Touch.min)
+                        ) {
                             Text(if (keyVisible) "隐藏" else "显示", color = LabColors.Secondary)
                         }
                     }
                 )
+                if (apiKey.isNotBlank() && !keyVisible) {
+                    Text(
+                        "当前 Key：${LabTextFormat.maskSecret(apiKey)}（掩码显示，只存本机）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LabColors.TextTertiary,
+                        maxLines = 1
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                     TextButton(
                         onClick = { showClearConfirm = true },
-                        enabled = apiKey.isNotBlank()
+                        enabled = apiKey.isNotBlank(),
+                        modifier = Modifier.heightIn(min = Tokens.Touch.min)
                     ) {
                         Text(
                             "清除密钥",
@@ -515,6 +573,24 @@ fun AiSettingsScreen(
                     label = if (provider == AIProviderType.DOUBAO) "模型（推理接入点 ID，形如 ep-xxxx）" else "模型",
                     value = model,
                     onValueChange = { model = it }
+                )
+            }
+        }
+
+        // 高级设置（默认折叠）：Base URL / 超时 / Max Tokens / 温度
+        ExpandableSection(
+            title = "高级设置",
+            summary = "Base URL · 超时 · Max Tokens · 温度",
+            expanded = advancedExpanded,
+            onToggle = { advancedExpanded = !advancedExpanded },
+            accent = accent
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                AiTextField(
+                    label = "Base URL（https）",
+                    value = baseUrl,
+                    onValueChange = { baseUrl = it },
+                    keyboardType = KeyboardType.Uri
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(Modifier.weight(1f)) {
@@ -542,7 +618,7 @@ fun AiSettingsScreen(
                         Text("温度", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
                         Text(
                             String.format(Locale.US, "%.1f", temperature),
-                            color = LabColors.Accent
+                            color = MaterialTheme.colorScheme.tertiary
                         )
                     }
                     GlassSlider(
@@ -567,15 +643,15 @@ fun AiSettingsScreen(
             OutlinedButton(
                 onClick = { testConnection() },
                 enabled = !testing,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).heightIn(min = Tokens.Touch.comfortable)
             ) {
                 Text(if (testing) "测试中…" else "测试连接", color = LabColors.Secondary)
             }
             Button(
                 onClick = { save() },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).heightIn(min = Tokens.Touch.comfortable),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = LabColors.Primary,
+                    containerColor = accent,
                     contentColor = LabColors.Background
                 )
             ) {
@@ -586,7 +662,7 @@ fun AiSettingsScreen(
             Text(
                 "有未保存的修改",
                 style = MaterialTheme.typography.labelMedium,
-                color = LabColors.Accent
+                color = MaterialTheme.colorScheme.tertiary
             )
         }
         if (resultMessage.isNotBlank()) {
@@ -596,7 +672,7 @@ fun AiSettingsScreen(
                         Modifier.size(8.dp).clip(CircleShape).background(
                             when {
                                 resultIsError -> LabColors.Danger
-                                resultIsSuccess -> LabColors.Primary
+                                resultIsSuccess -> MaterialTheme.colorScheme.primary
                                 else -> LabColors.Secondary
                             }
                         )
@@ -632,19 +708,23 @@ fun AiSettingsScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = { refreshQuotaSafely(manual = true) },
-                        enabled = !quotaLoading
+                        enabled = !quotaLoading,
+                        modifier = Modifier.heightIn(min = Tokens.Touch.comfortable)
                     ) {
                         Text(if (quotaLoading) "查询中…" else "刷新额度", color = LabColors.Secondary)
                     }
                     val link = quotaLinkUrl
                     if (link != null) {
-                        OutlinedButton(onClick = {
+                        OutlinedButton(
+                            modifier = Modifier.heightIn(min = Tokens.Touch.comfortable),
+                            onClick = {
                             runCatching {
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
                             }.onFailure {
                                 Toast.makeText(context, "无法打开浏览器", Toast.LENGTH_SHORT).show()
                             }
-                        }) {
+                            }
+                        ) {
                             Text(quotaLinkLabel ?: "打开官方额度页", color = LabColors.Secondary)
                         }
                     }
@@ -655,7 +735,7 @@ fun AiSettingsScreen(
         // 直连风险警告
         GlassCard(Modifier.fillMaxWidth()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("直连风险说明", style = MaterialTheme.typography.titleMedium, color = LabColors.Accent)
+                Text("直连风险说明", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.tertiary)
                 Text(
                     "本应用直连你所选的 AI 服务商：API Key 只保存在本机加密存储中，" +
                         "只随请求发往上方 Base URL，不经过任何第三方服务器。" +
@@ -700,11 +780,11 @@ private fun AiTextField(
         colors = OutlinedTextFieldDefaults.colors(
             focusedTextColor = LabColors.TextPrimary,
             unfocusedTextColor = LabColors.TextPrimary,
-            focusedBorderColor = LabColors.Primary,
+            focusedBorderColor = MaterialTheme.colorScheme.primary,
             unfocusedBorderColor = LabColors.Outline,
-            focusedLabelColor = LabColors.Primary,
+            focusedLabelColor = MaterialTheme.colorScheme.primary,
             unfocusedLabelColor = LabColors.TextSecondary,
-            cursorColor = LabColors.Primary
+            cursorColor = MaterialTheme.colorScheme.primary
         ),
         modifier = Modifier.fillMaxWidth()
     )

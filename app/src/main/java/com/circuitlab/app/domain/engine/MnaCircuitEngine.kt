@@ -65,12 +65,14 @@ class MnaCircuitEngine : CircuitEngine {
         nodeIds.forEachIndexed { i, id -> nodeVoltages[id] = clean(x[i]) }
         fun v(node: String) = nodeVoltages[node] ?: 0.0
 
+        val sourceIndex = HashMap<String, Int>(sources.size * 2)
+        sources.forEachIndexed { k, src -> sourceIndex[src.id] = k }
         val results = HashMap<String, ComponentResult>()
         for (c in circuit.components) {
             val voltage = v(c.nodeA) - v(c.nodeB)
             val current = when (c.type) {
                 ComponentType.POWER_SOURCE -> {
-                    val k = sources.indexOf(c)
+                    val k = sourceIndex[c.id] ?: 0
                     -x[n + k] // MNA 电源电流方向与供电方向相反，取负为输出电流
                 }
                 ComponentType.VOLTMETER -> 0.0
@@ -85,7 +87,9 @@ class MnaCircuitEngine : CircuitEngine {
             }
             results[c.id] = ComponentResult(c.id, clean(voltage), clean(current), clean(voltage * current))
         }
-        val anyCurrent = results.values.any { abs(it.current) > 1e-9 && it.componentId !in sources.map { s -> s.id } }
+        val anyCurrent = results.values.any {
+            abs(it.current) > 1e-9 && it.componentId !in sourceIndex
+        }
         return CircuitSolution(
             nodeVoltages, results,
             fault = if (anyCurrent) CircuitFault.NONE else CircuitFault.OPEN_CIRCUIT,

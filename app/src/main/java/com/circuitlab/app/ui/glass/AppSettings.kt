@@ -142,6 +142,15 @@ object AppSettings {
     private val _settings = MutableStateFlow(Settings.DEFAULT)
     val settings: StateFlow<Settings> = _settings.asStateFlow()
 
+    /**
+     * 主题强调色单独成流（V4）：Compose 主题/胶囊桥接只订阅这一条，
+     * 改色即时重组刷新，不必等整份 Settings 变化、也不因玻璃参数
+     * 滑动等无关字段变化反复重组整棵主题树。值与 settings.accentColor
+     * 始终同步（init/update 两处维护），StateFlow 等值去重。
+     */
+    private val _accentColors = MutableStateFlow(Settings.DEFAULT.accentColor)
+    val accentColors: StateFlow<Int> = _accentColors.asStateFlow()
+
     /** 当前设置快照（等价于 settings.value）。 */
     val current: Settings get() = _settings.value
 
@@ -153,6 +162,7 @@ object AppSettings {
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs = p
             _settings.value = readFrom(p).sanitized()
+            _accentColors.value = _settings.value.accentColor
         }
     }
 
@@ -166,6 +176,7 @@ object AppSettings {
             if (next == _settings.value) return
             prefs?.let { writeTo(it, next) }
             _settings.value = next
+            _accentColors.value = next.accentColor
         }
     }
 

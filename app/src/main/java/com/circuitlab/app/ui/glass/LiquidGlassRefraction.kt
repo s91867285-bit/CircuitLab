@@ -19,27 +19,33 @@ import androidx.annotation.RequiresApi
  */
 data class GlassDrawParams(
     /** 折射位移上限 px（0 = 无折射，简化档 shader 内亦可关）。 */
-    val refractionPx: Float,
+    var refractionPx: Float,
     /** 折射边缘带宽 px。 */
-    val edgeBandPx: Float,
+    var edgeBandPx: Float,
     /** 背景模糊半径 px（多 tap 近似）。 */
-    val blurPx: Float,
+    var blurPx: Float,
     /** 色散 px（调用方钳制 ≤ 约 1px）。 */
-    val dispersionPx: Float,
+    var dispersionPx: Float,
     /** 填充叠白比例 0..1。 */
-    val fillWhite: Float,
+    var fillWhite: Float,
     /** 高光边宽度 px。 */
-    val rimWidthPx: Float,
+    var rimWidthPx: Float,
     /** 高光边强度倍率。 */
-    val rimStrength: Float,
+    var rimStrength: Float,
     /** 中心放大倍率（1 = 不放大，栏用 1，滑块用 glassMagnify）。 */
-    val magnify: Float,
+    var magnify: Float,
     /** 饱和度倍率（栏 1.6，滑块更清澈取 1.25）。 */
-    val saturation: Float = 1.6f,
+    var saturation: Float = 1.6f,
     /** 亮度增益（栏 +4%）。 */
-    val brightness: Float = 0.04f,
+    var brightness: Float = 0.04f,
     /** 背景对比度压制 0..1（V7.1 防印字：向深色底色混合，栏强、滑块弱）。 */
-    val suppress: Float = 0f
+    var suppress: Float = 0f,
+    /**
+     * 运动期快速模糊（滑动/弹簧帧）：9 tap 代替 24 tap，权重重归一、
+     * 中心权重仍压低防印字；静止恢复完整 24 tap。字段可变供调用方
+     * 复用同一实例逐帧改写，绘制路径零分配。
+     */
+    var fastBlur: Boolean = false
 )
 
 /**
@@ -156,6 +162,7 @@ class LiquidGlassRefraction(private val density: Float) {
         runtimeShader.setFloatUniform("saturation", params.saturation)
         runtimeShader.setFloatUniform("brightness", params.brightness)
         runtimeShader.setFloatUniform("suppress", params.suppress.coerceIn(0f, 1f))
+        runtimeShader.setFloatUniform("fastBlur", if (params.fastBlur) 1f else 0f)
         runtimeShader.setFloatUniform("softGlowPx", 3f * density)
         runtimeShader.setFloatUniform("alphaScale", alpha.coerceIn(0f, 1f))
         runtimeShader.setFloatUniform("backdropOffset", backdropOffsetPx, backdropOffsetYPx)
@@ -191,6 +198,7 @@ class LiquidGlassRefraction(private val density: Float) {
             uniform float saturation;
             uniform float brightness;
             uniform float suppress;
+            uniform float fastBlur;
             uniform float softGlowPx;
             uniform float alphaScale;
             uniform float2 backdropOffset;
@@ -209,6 +217,24 @@ class LiquidGlassRefraction(private val density: Float) {
             half3 blurSample(float2 coord) {
                 if (blurPx < 0.5) {
                     return sampleBackdrop(coord).rgb;
+                }
+                if (fastBlur > 0.5) {
+                    // 运动期 9 tap（权重和=1，中心 0.22 仍压低防印字）：
+                    // 滑动/弹簧帧采样量约降为完整档 3/8，配合色散关闭
+                    // （省去另外两路模糊采样）单像素采样 72 -> 9 tap；
+                    // 静止帧恢复下方完整 24 tap，观感不退化。
+                    float fr = blurPx * 0.75;
+                    float fd = fr * 0.7071;
+                    half3 fsum = sampleBackdrop(coord).rgb * half(0.22);
+                    fsum += sampleBackdrop(coord + float2(fr, 0.0)).rgb * half(0.12);
+                    fsum += sampleBackdrop(coord - float2(fr, 0.0)).rgb * half(0.12);
+                    fsum += sampleBackdrop(coord + float2(0.0, fr)).rgb * half(0.12);
+                    fsum += sampleBackdrop(coord - float2(0.0, fr)).rgb * half(0.12);
+                    fsum += sampleBackdrop(coord + float2(fd, fd)).rgb * half(0.075);
+                    fsum += sampleBackdrop(coord - float2(fd, fd)).rgb * half(0.075);
+                    fsum += sampleBackdrop(coord + float2(fd, -fd)).rgb * half(0.075);
+                    fsum += sampleBackdrop(coord - float2(fd, -fd)).rgb * half(0.075);
+                    return fsum;
                 }
                 // V7.1 三圈 24 tap 近似高斯（权重和=1）：旧版 17 tap
                 // 中心权重 0.28 且圈间稀疏，粗笔画文字混叠透过印字；

@@ -340,11 +340,12 @@ object AIService {
         // 否则 aiJob.cancel() 会被吞掉、过期请求继续跑。
         var attemptedConfig: AIConfig? = null
         return try {
-            val c = config()
+            // 配置解密 + 缓存键 SHA-256（图片 base64 可达 MB 级）移 Default
+            val c = withContext(Dispatchers.Default) { config() }
             if (!c.enabled) throw AIError.Disabled()
             if (c.apiKey.isBlank()) throw AIError.NoKey()
             validateBaseUrl(c.baseUrl)?.let { throw AIError.InvalidConfig(it) }
-            val key = cacheKey(c, request)
+            val key = withContext(Dispatchers.Default) { cacheKey(c, request) }
             // 缓存命中未发请求，不计本地用量。
             cache[key]?.let { return Result.success(it) }
             attemptedConfig = c
@@ -395,8 +396,13 @@ object AIService {
     }
 
     /** 本地用量计数（次数/成败/估算 token，不记内容）；未初始化时静默跳过。 */
-    private fun recordUsage(c: AIConfig, success: Boolean, request: AIRequest, responseChars: Int) {
+    private suspend fun recordUsage(c: AIConfig, success: Boolean, request: AIRequest, responseChars: Int) {
         val ctx = app ?: return
+        // 用量计数写 prefs 移 IO，不在调用方（常为 Main）落盘
+        withContext(Dispatchers.IO) { recordUsageBlocking(ctx, c, success, request, responseChars) }
+    }
+
+    private fun recordUsageBlocking(ctx: Context, c: AIConfig, success: Boolean, request: AIRequest, responseChars: Int) {
         // 图片 base64 长度粗计入 prompt 字符（估算 token 本就是粗估，UI 已标注）。
         AIUsageStore.record(
             ctx, c.provider, success,
