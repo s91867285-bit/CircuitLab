@@ -67,7 +67,7 @@ fun HomeScreen(onEntry: (HomeEntry) -> Unit) {
             EntryContent(Icons.Filled.TrendingUp, "学习记录", "知识点掌握与练习进度")
         }
         Text(
-            "核心电路计算离线可用；拍照识别与 AI 讲解为后续阶段接入，当前版本未接入。",
+            "核心电路计算离线可用；拍照 OCR 本地识别，电路结构解析与 AI 讲题需在 AI设置 配置服务商与 Key 后由你主动触发。",
             style = MaterialTheme.typography.labelMedium, color = LabColors.TextTertiary
         )
     }

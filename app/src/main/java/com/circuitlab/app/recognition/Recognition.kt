@@ -3,8 +3,8 @@ package com.circuitlab.app.recognition
 import com.circuitlab.app.domain.model.Circuit
 
 /**
- * 图片识别模块接口（第五阶段实现：CameraX + ML Kit OCR + 电路结构解析）。
- * 第一阶段仅定义契约，未接入实现，UI 不得假装已识别。
+ * 图片识别模块接口（OcrEngine ML Kit OCR + AiCircuitParser AI 视觉解析）。
+ * 无 AI Key 时如实提示，不编造。
  *
  * 原则：不能只依赖 OCR；电路结构由独立拓扑解析产出；
  * 不确定部分以低 confidence 标记并要求用户确认，禁止编造连接关系。

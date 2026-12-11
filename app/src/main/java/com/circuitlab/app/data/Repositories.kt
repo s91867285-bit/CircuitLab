@@ -3,8 +3,8 @@ package com.circuitlab.app.data
 import com.circuitlab.app.domain.model.Circuit
 
 /**
- * 数据存储接口（后续阶段以 Room 实现：历史题目/错题收藏/学习记录/实验保存）。
- * 第一阶段仅定义契约，首页对应入口为结构真实的空状态页。
+ * 数据存储接口（Room 实现见 data/db/AppDatabase.kt）。
+ * 
  */
 data class ProblemRecord(
     val id: Long,

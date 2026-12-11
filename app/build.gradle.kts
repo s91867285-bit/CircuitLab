@@ -2,6 +2,7 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("com.google.devtools.ksp")
 }
 
 android {
@@ -11,8 +12,8 @@ android {
         applicationId = "com.circuitlab.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0-v1"
+        versionCode = 2
+        versionName = "2.0-v2"
     }
     buildFeatures { compose = true }
     compileOptions {
@@ -37,7 +38,14 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-    // 第二阶段起启用（第一阶段仅声明接口，不引入实现以保持可编译）：
-    // CameraX / ML Kit OCR / Room / OkHttp 见架构文档依赖规划
+    // AI 接口（照搬英语助手体系）
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("androidx.security:security-crypto:1.1.0-alpha06")
+    // ML Kit 中文 OCR（离线）
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+    // Room 本地存储
+    implementation("androidx.room:room-runtime:2.6.1")
+    implementation("androidx.room:room-ktx:2.6.1")
+    ksp("androidx.room:room-compiler:2.6.1")
     testImplementation("junit:junit:4.13.2")
 }
