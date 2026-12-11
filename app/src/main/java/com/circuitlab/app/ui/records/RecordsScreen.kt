@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -54,7 +54,7 @@ fun RecordsScreen(
     onStudyRecordClick: (StudyRecordEntity) -> Unit = {},
     onBack: (() -> Unit)? = null
 ) {
-    var tab by remember { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
+    var tab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
     var reviewing by remember { mutableStateOf<ProblemEntity?>(null) }
 
     val current = reviewing
@@ -63,7 +63,7 @@ fun RecordsScreen(
             problem = current,
             modifier = modifier,
             onBack = { reviewing = null },
-            onToggleFavorite = { onToggleFavorite(current) }
+            onToggleFavorite = { runCatching { onToggleFavorite(current) } }
         )
         return
     }
@@ -74,7 +74,9 @@ fun RecordsScreen(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (onBack != null) {
-                TextButton(onClick = onBack) { Text("‹ 返回", color = LabColors.Primary) }
+                TextButton(onClick = { runCatching { onBack() } }) {
+                    Text("‹ 返回", color = LabColors.Primary)
+                }
             }
             SectionTitle("学习记录", "历史题目、错题收藏与知识点记录")
         }
@@ -116,14 +118,20 @@ fun RecordsScreen(
                     EmptyState("暂无学习记录", "知识点练习与复习动作会记录在这里。")
                 } else {
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(studyRecords, key = { it.id }) { record ->
-                            GlassCard(Modifier.fillMaxWidth(), onClick = { onStudyRecordClick(record) }) {
+                        itemsIndexed(
+                            studyRecords.take(1000),
+                            key = { index, record -> "${record.id}_$index" }
+                        ) { _, record ->
+                            GlassCard(
+                                Modifier.fillMaxWidth(),
+                                onClick = { runCatching { onStudyRecordClick(record) } }
+                            ) {
                                 Column {
-                                    Text(record.knowledgePoint,
+                                    Text(record.knowledgePoint.take(100),
                                         style = MaterialTheme.typography.titleMedium,
                                         color = LabColors.TextPrimary)
                                     Spacer(Modifier.height(4.dp))
-                                    Text("${record.action} · ${formatTime(record.createdAt)}",
+                                    Text("${record.action.take(200)} · ${formatTime(record.createdAt)}",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = LabColors.TextSecondary)
                                 }
@@ -150,8 +158,15 @@ private fun ProblemList(
         return
     }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        items(problems, key = { it.id }) { problem ->
-            GlassCard(Modifier.fillMaxWidth(), onClick = { onClick(problem) }) {
+        // key 带下标：未落库实体 id 可能同为 0，纯 id 作 key 会因重复 key 闪退
+        itemsIndexed(
+            problems.take(1000),
+            key = { index, problem -> "${problem.id}_$index" }
+        ) { _, problem ->
+            GlassCard(
+                Modifier.fillMaxWidth(),
+                onClick = { runCatching { onClick(problem) } }
+            ) {
                 Column {
                     Row(
                         Modifier.fillMaxWidth(),
@@ -159,18 +174,18 @@ private fun ProblemList(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            problem.title.ifBlank { "电路题" },
+                            problem.title.ifBlank { "电路题" }.take(100),
                             style = MaterialTheme.typography.titleMedium,
                             color = LabColors.TextPrimary,
                             modifier = Modifier.weight(1f)
                         )
-                        TextButton(onClick = { onToggleFavorite(problem) }) {
+                        TextButton(onClick = { runCatching { onToggleFavorite(problem) } }) {
                             Text(
                                 if (problem.favorite) "已收藏" else "收藏",
                                 color = if (problem.favorite) LabColors.Accent else LabColors.TextSecondary
                             )
                         }
-                        TextButton(onClick = { onDelete(problem) }) {
+                        TextButton(onClick = { runCatching { onDelete(problem) } }) {
                             Text("删除", color = LabColors.Danger)
                         }
                     }
@@ -202,8 +217,13 @@ private fun ProblemReview(
     onBack: () -> Unit,
     onToggleFavorite: () -> Unit
 ) {
-    val circuit = remember(problem.circuitJson) { CircuitJson.decode(problem.circuitJson) }
-    val steps = remember(problem.stepsJson) { CircuitJson.decodeSteps(problem.stepsJson) }
+    val circuit = remember(problem.circuitJson) {
+        runCatching { CircuitJson.decode(problem.circuitJson) }.getOrNull()
+    }
+    val steps = remember(problem.stepsJson) {
+        runCatching { CircuitJson.decodeSteps(problem.stepsJson) }
+            .getOrDefault(emptyList()).take(100)
+    }
     Column(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -215,13 +235,13 @@ private fun ProblemReview(
                     color = if (problem.favorite) LabColors.Accent else LabColors.TextSecondary)
             }
         }
-        SectionTitle(problem.title.ifBlank { "电路题" }, formatTime(problem.createdAt))
+        SectionTitle(problem.title.ifBlank { "电路题" }.take(100), formatTime(problem.createdAt))
         if (problem.problemText.isNotBlank()) {
             GlassCard(Modifier.fillMaxWidth()) {
                 Column {
                     Text("题干", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
                     Spacer(Modifier.height(6.dp))
-                    Text(problem.problemText, style = MaterialTheme.typography.bodyLarge,
+                    Text(problem.problemText.take(20_000), style = MaterialTheme.typography.bodyLarge,
                         color = LabColors.TextSecondary)
                 }
             }
@@ -231,9 +251,9 @@ private fun ProblemReview(
                 Column {
                     Text("电路元件", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
                     Spacer(Modifier.height(6.dp))
-                    circuit.components.forEach { c ->
+                    circuit.components.take(200).forEach { c ->
                         Text(
-                            "· ${c.label.ifBlank { c.id }}（节点 ${c.nodeA} - ${c.nodeB}）",
+                            "· ${c.label.ifBlank { c.id }.take(100)}（节点 ${c.nodeA.take(50)} - ${c.nodeB.take(50)}）",
                             style = MaterialTheme.typography.bodyMedium,
                             color = LabColors.TextSecondary
                         )
@@ -248,9 +268,9 @@ private fun ProblemReview(
             steps.forEach { step ->
                 GlassCard(Modifier.fillMaxWidth()) {
                     Column {
-                        Text(step.title, style = MaterialTheme.typography.titleMedium, color = LabColors.Primary)
+                        Text(step.title.take(200), style = MaterialTheme.typography.titleMedium, color = LabColors.Primary)
                         Spacer(Modifier.height(6.dp))
-                        Text(step.content, style = MaterialTheme.typography.bodyLarge,
+                        Text(step.content.take(20_000), style = MaterialTheme.typography.bodyLarge,
                             color = LabColors.TextPrimary)
                         step.formula?.let {
                             Spacer(Modifier.height(6.dp))
@@ -265,4 +285,8 @@ private fun ProblemReview(
 }
 
 private fun formatTime(millis: Long): String =
-    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(Date(millis))
+    // 极端时间戳（损坏数据）格式化可能抛错，降级为占位文案
+    runCatching {
+        SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
+            .format(Date(millis.coerceIn(0L, 4_102_444_800_000L))) // 1970..2100
+    }.getOrDefault("时间未知")

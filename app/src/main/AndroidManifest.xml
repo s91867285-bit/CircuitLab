@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- 拍照识别（第五阶段启用 CameraX 时使用） -->
-    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- 拍照走系统相机（ActivityResultContracts.TakePicturePreview /
+         ACTION_IMAGE_CAPTURE），由系统相机 App 完成拍摄，本应用不需要
+         CAMERA 权限。切勿在此声明 CAMERA 又不做运行时申请：声明了却
+         未授权时调系统相机 Intent 会抛 SecurityException 导致点拍照闪退
+         （真机已复现）。将来若改用应用内 CameraX，必须同时加回声明并
+         在打开相机前运行时申请授权。 -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <!-- AI 接口（第六阶段，可选；核心计算离线可用） -->
     <uses-permission android:name="android.permission.INTERNET" />

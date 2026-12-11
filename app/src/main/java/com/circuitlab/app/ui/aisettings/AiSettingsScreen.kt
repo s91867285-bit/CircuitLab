@@ -1,6 +1,7 @@
 package com.circuitlab.app.ui.aisettings
 
 import android.content.Intent
+import android.util.Log
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -89,7 +90,8 @@ fun AiSettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val store = remember { AIConfigStore(context) }
-    val initial = remember { store.load() }
+    // 进页即读加密存储：失败只回退默认配置，绝不闪退（load 内部已兜底，此处双保险）。
+    val initial = remember { runCatching { store.load() }.getOrDefault(AIConfig()) }
 
     var provider by remember { mutableStateOf(initial.provider) }
     var enabled by remember { mutableStateOf(initial.enabled) }
@@ -162,14 +164,20 @@ fun AiSettingsScreen(
         )
     }
 
-    fun quotaConfig(): AIConfig = store.load().copy(
+    fun quotaConfig(): AIConfig = runCatching { store.load() }.getOrDefault(AIConfig()).copy(
         provider = provider,
         baseUrl = baseUrl.trim().trimEnd('/'),
         apiKey = apiKey.trim()
     )
 
     fun updateQuotaUsage(config: AIConfig) {
-        val stats = AIUsageStore.stats(context, config.provider)
+        // 本地用量统计读盘异常（类型损坏等）只隐藏用量行，不带崩额度卡/整页。
+        val stats = runCatching { AIUsageStore.stats(context, config.provider) }
+            .getOrElse { e ->
+                Log.e("AiSettings", "usage stats failed", e)
+                quotaUsage = ""
+                return
+            }
         quotaUsage =
             "本机用量（${config.provider.displayName}）：今日 ${stats.todayCalls} 次" +
                 "（成功 ${stats.todaySuccess} / 失败 ${stats.todayFailure}），估算 ${stats.todayEstTokens} token；" +
@@ -219,7 +227,8 @@ fun AiSettingsScreen(
             quotaLoading = false
             // 查询期间用户已切服务商：不把旧结果写到新服务商卡上。
             if (provider != config.provider) {
-                refreshQuota(manual = false)
+                runCatching { refreshQuota(manual = false) }
+                    .onFailure { Log.e("AiSettings", "refreshQuota failed", it) }
                 return@launch
             }
             updateQuotaUsage(config)
@@ -251,8 +260,17 @@ fun AiSettingsScreen(
         }
     }
 
+    /** 额度刷新统一入口：同步段任何异常只记录并复位 loading，绝不带崩页面。 */
+    fun refreshQuotaSafely(manual: Boolean) {
+        runCatching { refreshQuota(manual) }
+            .onFailure { e ->
+                Log.e("AiSettings", "refreshQuota failed", e)
+                quotaLoading = false
+            }
+    }
+
     // 进页 / 切服务商时自动刷新额度（60 秒节流在 refreshQuota 内）。
-    LaunchedEffect(provider) { refreshQuota(manual = false) }
+    LaunchedEffect(provider) { refreshQuotaSafely(manual = false) }
 
     fun applyProviderDefaults(p: AIProviderType) {
         if (p == AIProviderType.CUSTOM) {
@@ -272,7 +290,10 @@ fun AiSettingsScreen(
 
     fun save() {
         val config = readForm() ?: return
-        store.save(config)
+        if (!runCatching { store.save(config) }.getOrDefault(false)) {
+            setResult("保存失败：本机加密存储不可用，请重试。", error = true)
+            return
+        }
         // 让 AIService 立即读到新配置，无需重启 App。
         runCatching { AIService.init(context) }
         savedSnapshot = snapshotOf(config)
@@ -285,18 +306,21 @@ fun AiSettingsScreen(
             success = config.enabled && config.apiKey.isNotBlank()
         )
         Toast.makeText(context, "AI设置已保存", Toast.LENGTH_SHORT).show()
-        refreshQuota(manual = true)
+        refreshQuotaSafely(manual = true)
     }
 
     fun clearKey() {
         apiKey = ""
-        val cleared = store.load().copy(apiKey = "")
-        store.save(cleared)
+        val cleared = runCatching { store.load() }.getOrDefault(AIConfig()).copy(apiKey = "")
+        if (!runCatching { store.save(cleared) }.getOrDefault(false)) {
+            setResult("清除失败：本机加密存储不可用，请重试。", error = true)
+            return
+        }
         runCatching { AIService.init(context) }
         savedSnapshot = snapshotOf(cleared)
         setResult("已清除本机保存的 API Key（其他设置保留）。如 Key 可能已泄露，请到服务商后台吊销。")
         Toast.makeText(context, "密钥已清除", Toast.LENGTH_SHORT).show()
-        refreshQuota(manual = true)
+        refreshQuotaSafely(manual = true)
     }
 
     fun testConnection() {
@@ -607,7 +631,7 @@ fun AiSettingsScreen(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
-                        onClick = { refreshQuota(manual = true) },
+                        onClick = { refreshQuotaSafely(manual = true) },
                         enabled = !quotaLoading
                     ) {
                         Text(if (quotaLoading) "查询中…" else "刷新额度", color = LabColors.Secondary)

@@ -60,6 +60,7 @@ import com.circuitlab.app.ui.common.GlassCard
 import com.circuitlab.app.ui.common.SectionTitle
 import com.circuitlab.app.ui.theme.LabColors
 import kotlin.math.abs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -109,30 +110,43 @@ fun AnalysisScreen(
     var busy by remember { mutableStateOf(false) }
 
     fun onImageReady(bmp: Bitmap) {
+        if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) {
+            status = "图片无效，请重新拍照或换一张图片。"
+            return
+        }
         bitmap = bmp
         recognition = null
         steps = emptyList(); stepIndex = 0; playing = false
         status = "正在本地 OCR 识别文字（不上传图片）…"
         scope.launch {
             busy = true
-            runCatching { OcrEngine.recognize(bmp) }
-                .onSuccess { text ->
-                    ocrText = text
-                    if (problemText.isBlank()) problemText = text
-                    status = if (text.isBlank()) {
-                        "OCR 未读到文字，可手动输入题干；点击「AI 解析电路」才会把图片发给 AI 服务商。"
-                    } else {
-                        "OCR 完成。点击「AI 解析电路」才会把图片发给 AI 服务商解析结构。"
-                    }
+            try {
+                val text = OcrEngine.recognize(bmp)
+                ocrText = text
+                if (problemText.isBlank()) problemText = text
+                status = if (text.isBlank()) {
+                    "OCR 未读到文字，可手动输入题干；点击「AI 解析电路」才会把图片发给 AI 服务商。"
+                } else {
+                    "OCR 完成。点击「AI 解析电路」才会把图片发给 AI 服务商解析结构。"
                 }
-                .onFailure { status = "OCR 失败：${it.message ?: "未知错误"}，可手动输入题干。" }
-            busy = false
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // OCR 初始化/识别任何异常（含 ML Kit 模型加载失败、OOM）只降级提示，不闪退。
+                status = "OCR 失败：${e.message ?: e.javaClass.simpleName}，可手动输入题干。"
+            } finally {
+                busy = false
+            }
         }
     }
 
     val cameraLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.TakePicturePreview()
-    ) { bmp -> if (bmp != null) onImageReady(bmp) else status = "已取消拍照。" }
+    ) { bmp ->
+        runCatching {
+            if (bmp != null) onImageReady(bmp) else status = "已取消拍照。"
+        }.onFailure { status = "拍照结果处理失败：${it.message ?: it.javaClass.simpleName}，请重试。" }
+    }
 
     val albumLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
@@ -140,8 +154,10 @@ fun AnalysisScreen(
         if (uri == null) {
             status = "已取消选择图片。"
         } else {
-            val bmp = decodeSampled(context, uri)
-            if (bmp != null) onImageReady(bmp) else status = "图片读取失败，请换一张重试。"
+            runCatching {
+                val bmp = decodeSampled(context, uri)
+                if (bmp != null) onImageReady(bmp) else status = "图片读取失败，请换一张重试。"
+            }.onFailure { status = "图片读取失败：${it.message ?: it.javaClass.simpleName}，请换一张重试。" }
         }
     }
 
@@ -164,8 +180,26 @@ fun AnalysisScreen(
         SectionTitle("题目分析", "拍照/相册导入 -> OCR -> AI 解析 -> 确认修正 -> 分步讲解")
 
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(onClick = { cameraLauncher.launch(null) }, enabled = !busy) { Text("拍照") }
-            OutlinedButton(onClick = { albumLauncher.launch("image/*") }, enabled = !busy) {
+            Button(
+                onClick = {
+                    // 无相机应用 / 权限拦截（SecurityException）等只提示，不闪退。
+                    runCatching { cameraLauncher.launch(null) }
+                        .onFailure {
+                            status = "无法打开相机：${it.message ?: it.javaClass.simpleName}。" +
+                                "请确认设备有可用相机应用，或改用相册导入。"
+                        }
+                },
+                enabled = !busy
+            ) { Text("拍照") }
+            OutlinedButton(
+                onClick = {
+                    runCatching { albumLauncher.launch("image/*") }
+                        .onFailure {
+                            status = "无法打开相册：${it.message ?: it.javaClass.simpleName}，请重试。"
+                        }
+                },
+                enabled = !busy
+            ) {
                 Text("相册导入")
             }
         }
@@ -212,25 +246,33 @@ fun AnalysisScreen(
                 val img = bitmap ?: return@Button
                 scope.launch {
                     busy = true
-                    status = "正在把图片发给 AI 服务商解析电路结构…"
-                    AiCircuitParser.parse(img, ocrText)
-                        .onSuccess { result ->
-                            recognition = result
-                            circuit = result.circuit
-                            if (result.problemText.isNotBlank()) problemText = result.problemText
-                            uncertainConfirmed =
-                                result.circuit?.uncertainComponents().isNullOrEmpty()
-                            steps = emptyList(); stepIndex = 0; playing = false
-                            status = if (result.circuit == null) {
-                                "未能识别出电路结构（见下方不确定说明），请手动搭建或换清晰图片。"
-                            } else if (!uncertainConfirmed) {
-                                "已识别电路，但有不确定元件，请核对确认后再看讲解。"
-                            } else {
-                                "电路识别完成，可查看电路图与分步讲解。"
+                    try {
+                        status = "正在把图片发给 AI 服务商解析电路结构…"
+                        AiCircuitParser.parse(img, ocrText)
+                            .onSuccess { result ->
+                                recognition = result
+                                circuit = result.circuit
+                                if (result.problemText.isNotBlank()) problemText = result.problemText
+                                uncertainConfirmed =
+                                    result.circuit?.uncertainComponents().isNullOrEmpty()
+                                steps = emptyList(); stepIndex = 0; playing = false
+                                status = if (result.circuit == null) {
+                                    "未能识别出电路结构（见下方不确定说明），请手动搭建或换清晰图片。"
+                                } else if (!uncertainConfirmed) {
+                                    "已识别电路，但有不确定元件，请核对确认后再看讲解。"
+                                } else {
+                                    "电路识别完成，可查看电路图与分步讲解。"
+                                }
                             }
-                        }
-                        .onFailure { status = "AI 解析失败：${it.message ?: "未知错误"}" }
-                    busy = false
+                            .onFailure { status = "AI 解析失败：${it.message ?: "未知错误"}" }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        // parse 内部已尽量转 Result.failure；这里兜底任何漏网异常，不闪退。
+                        status = "AI 解析失败：${e.message ?: e.javaClass.simpleName}"
+                    } finally {
+                        busy = false
+                    }
                 }
             },
             enabled = bitmap != null && !busy
@@ -337,13 +379,20 @@ fun AnalysisScreen(
                 val s = solution ?: return@Button
                 scope.launch {
                     busy = true
-                    val aiOn = runCatching {
-                        val cfg = AIService.config(); cfg.enabled && cfg.apiKey.isNotBlank()
-                    }.getOrDefault(false)
-                    steps = tutor.explain(problemText, c, s)
-                    stepIndex = 0; playing = false
-                    status = if (aiOn) "AI 讲解已生成（数值来自本地引擎）。" else "本地模板讲解已生成（离线可用）。"
-                    busy = false
+                    try {
+                        val aiOn = runCatching {
+                            val cfg = AIService.config(); cfg.enabled && cfg.apiKey.isNotBlank()
+                        }.getOrDefault(false)
+                        steps = tutor.explain(problemText, c, s)
+                        stepIndex = 0; playing = false
+                        status = if (aiOn) "AI 讲解已生成（数值来自本地引擎）。" else "本地模板讲解已生成（离线可用）。"
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        status = "生成讲解失败：${e.message ?: e.javaClass.simpleName}，请重试。"
+                    } finally {
+                        busy = false
+                    }
                 }
             },
             enabled = circuit != null && uncertainConfirmed && !busy
@@ -514,18 +563,37 @@ private fun ComponentQuickEdit(
     }
 }
 
-/** 相册图解码采样至最长边 2048，防大图 OOM。 */
-private fun decodeSampled(context: android.content.Context, uri: Uri): Bitmap? = try {
+/** 相册图解码采样至最长边 2048，防大图 OOM；任何异常/OOM 都返回 null 由 UI 提示，不闪退。 */
+private fun decodeSampled(context: android.content.Context, uri: Uri): Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    context.contentResolver.openInputStream(uri)?.use {
-        BitmapFactory.decodeStream(it, null, bounds)
+    try {
+        context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, bounds)
+        } ?: return null
+    } catch (e: Exception) {
+        return null
+    } catch (e: OutOfMemoryError) {
+        return null
     }
+    // 非图片/损坏文件时 outWidth/outHeight 为 -1，直接判失败，避免拿无效尺寸算采样。
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
     var sample = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2048) sample *= 2
-    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-    context.contentResolver.openInputStream(uri)?.use {
-        BitmapFactory.decodeStream(it, null, opts)
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2048 && sample < 64) sample *= 2
+    // 采样后仍 OOM 时逐级加大采样重试（最多到 64 倍），而不是让 Error 冒泡闪退。
+    while (true) {
+        try {
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val bmp = context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, opts)
+            }
+            return bmp?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+        } catch (e: OutOfMemoryError) {
+            if (sample >= 64) return null
+            sample *= 2
+        } catch (e: Exception) {
+            return null
+        }
     }
-} catch (e: Exception) {
-    null
+    @Suppress("UNREACHABLE_CODE")
+    return null
 }

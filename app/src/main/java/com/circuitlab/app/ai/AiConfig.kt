@@ -60,44 +60,58 @@ class AIConfigStore(context: Context) {
 
     fun load(): AIConfig {
         cachedConfig?.let { return it }
-        synchronized(lock) {
-            cachedConfig?.let { return it }
-            val prefs = prefsLocked()
-            val provider = runCatching {
-                AIProviderType.valueOf(prefs.getString(KEY_PROVIDER, null) ?: "")
-            }.getOrDefault(AIProviderType.DEEPSEEK)
-            val config = AIConfig(
-                enabled = runCatching { prefs.getBoolean(KEY_ENABLED, false) }.getOrDefault(false),
-                provider = provider,
-                baseUrl = runCatching { prefs.getString(KEY_BASE, null) }.getOrNull()
-                    ?: provider.defaultBaseUrl,
-                apiKey = runCatching { prefs.getString(KEY_KEY, null) }.getOrNull() ?: "",
-                model = runCatching { prefs.getString(KEY_MODEL, null) }.getOrNull()
-                    ?: provider.defaultModel,
-                timeoutSec = runCatching { prefs.getLong(KEY_TIMEOUT, 30L) }.getOrDefault(30L),
-                maxTokens = runCatching { prefs.getInt(KEY_TOKENS, 1024) }.getOrDefault(1024),
-                temperature = runCatching { prefs.getFloat(KEY_TEMP, 0.3f) }
-                    .getOrDefault(0.3f).toDouble()
-            ).sanitized()
-            cachedConfig = config
-            return config
+        // 进 AI 设置页即调用：加密存储在个别机型抛任何异常（含 Error
+        // 类链接/密钥库故障）都只回退默认配置，绝不带崩页面。
+        return runCatching {
+            synchronized(lock) {
+                cachedConfig?.let { return@synchronized it }
+                val prefs = prefsLocked()
+                val provider = runCatching {
+                    AIProviderType.valueOf(prefs.getString(KEY_PROVIDER, null) ?: "")
+                }.getOrDefault(AIProviderType.DEEPSEEK)
+                val config = AIConfig(
+                    enabled = runCatching { prefs.getBoolean(KEY_ENABLED, false) }.getOrDefault(false),
+                    provider = provider,
+                    baseUrl = runCatching { prefs.getString(KEY_BASE, null) }.getOrNull()
+                        ?: provider.defaultBaseUrl,
+                    apiKey = runCatching { prefs.getString(KEY_KEY, null) }.getOrNull() ?: "",
+                    model = runCatching { prefs.getString(KEY_MODEL, null) }.getOrNull()
+                        ?: provider.defaultModel,
+                    timeoutSec = runCatching { prefs.getLong(KEY_TIMEOUT, 30L) }.getOrDefault(30L),
+                    maxTokens = runCatching { prefs.getInt(KEY_TOKENS, 1024) }.getOrDefault(1024),
+                    temperature = runCatching { prefs.getFloat(KEY_TEMP, 0.3f) }
+                        .getOrDefault(0.3f).toDouble()
+                ).sanitized()
+                cachedConfig = config
+                config
+            }
+        }.getOrElse { e ->
+            Log.e(TAG, "load AI config failed, use defaults", e)
+            AIConfig()
         }
     }
 
-    fun save(config: AIConfig) {
+    /** 保存配置；加密存储故障时返回 false 供 UI 如实提示，绝不抛异常带崩页面。 */
+    fun save(config: AIConfig): Boolean {
         val sanitized = config.sanitized()
-        synchronized(lock) {
-            prefsLocked().edit()
-                .putBoolean(KEY_ENABLED, sanitized.enabled)
-                .putString(KEY_PROVIDER, sanitized.provider.name)
-                .putString(KEY_BASE, sanitized.baseUrl)
-                .putString(KEY_KEY, sanitized.apiKey)
-                .putString(KEY_MODEL, sanitized.model)
-                .putLong(KEY_TIMEOUT, sanitized.timeoutSec)
-                .putInt(KEY_TOKENS, sanitized.maxTokens)
-                .putFloat(KEY_TEMP, sanitized.temperature.toFloat())
-                .apply()
-            cachedConfig = sanitized
+        return runCatching {
+            synchronized(lock) {
+                prefsLocked().edit()
+                    .putBoolean(KEY_ENABLED, sanitized.enabled)
+                    .putString(KEY_PROVIDER, sanitized.provider.name)
+                    .putString(KEY_BASE, sanitized.baseUrl)
+                    .putString(KEY_KEY, sanitized.apiKey)
+                    .putString(KEY_MODEL, sanitized.model)
+                    .putLong(KEY_TIMEOUT, sanitized.timeoutSec)
+                    .putInt(KEY_TOKENS, sanitized.maxTokens)
+                    .putFloat(KEY_TEMP, sanitized.temperature.toFloat())
+                    .apply()
+                cachedConfig = sanitized
+            }
+            true
+        }.getOrElse { e ->
+            Log.e(TAG, "save AI config failed", e)
+            false
         }
     }
 
@@ -129,7 +143,8 @@ class AIConfigStore(context: Context) {
         cachedPrefs?.let { return it }
         val prefs = try {
             createEncryptedPrefs(appContext).also { usingEncrypted = true }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // 密钥库/链接类故障在个别机型可能以 Error 形式抛出，一并回退。
             Log.e(TAG, "Encrypted preferences unavailable; fallback is less secure", e)
             usingEncrypted = false
             appContext.getSharedPreferences(FALLBACK_PREFS, Context.MODE_PRIVATE)

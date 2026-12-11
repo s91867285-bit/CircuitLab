@@ -54,16 +54,16 @@ data class StudyRecordEntity(
 
 @Dao
 interface ProblemDao {
-    @Query("SELECT * FROM problems ORDER BY createdAt DESC")
+    @Query("SELECT * FROM problems ORDER BY createdAt DESC LIMIT 1000")
     fun observeHistory(): Flow<List<ProblemEntity>>
 
-    @Query("SELECT * FROM problems ORDER BY createdAt DESC")
+    @Query("SELECT * FROM problems ORDER BY createdAt DESC LIMIT 1000")
     suspend fun history(): List<ProblemEntity>
 
-    @Query("SELECT * FROM problems WHERE favorite = 1 ORDER BY createdAt DESC")
+    @Query("SELECT * FROM problems WHERE favorite = 1 ORDER BY createdAt DESC LIMIT 1000")
     fun observeFavorites(): Flow<List<ProblemEntity>>
 
-    @Query("SELECT * FROM problems WHERE favorite = 1 ORDER BY createdAt DESC")
+    @Query("SELECT * FROM problems WHERE favorite = 1 ORDER BY createdAt DESC LIMIT 1000")
     suspend fun favorites(): List<ProblemEntity>
 
     @Query("SELECT * FROM problems WHERE id = :id")
@@ -87,10 +87,10 @@ interface ProblemDao {
 
 @Dao
 interface ExperimentDao {
-    @Query("SELECT * FROM experiments ORDER BY createdAt DESC")
+    @Query("SELECT * FROM experiments ORDER BY createdAt DESC LIMIT 1000")
     fun observeAll(): Flow<List<ExperimentEntity>>
 
-    @Query("SELECT * FROM experiments ORDER BY createdAt DESC")
+    @Query("SELECT * FROM experiments ORDER BY createdAt DESC LIMIT 1000")
     suspend fun all(): List<ExperimentEntity>
 
     @Query("SELECT * FROM experiments WHERE id = :id")
@@ -111,13 +111,13 @@ interface ExperimentDao {
 
 @Dao
 interface StudyRecordDao {
-    @Query("SELECT * FROM study_records ORDER BY createdAt DESC")
+    @Query("SELECT * FROM study_records ORDER BY createdAt DESC LIMIT 1000")
     fun observeAll(): Flow<List<StudyRecordEntity>>
 
-    @Query("SELECT * FROM study_records ORDER BY createdAt DESC")
+    @Query("SELECT * FROM study_records ORDER BY createdAt DESC LIMIT 1000")
     suspend fun all(): List<StudyRecordEntity>
 
-    @Query("SELECT * FROM study_records WHERE knowledgePoint = :knowledgePoint ORDER BY createdAt DESC")
+    @Query("SELECT * FROM study_records WHERE knowledgePoint = :knowledgePoint ORDER BY createdAt DESC LIMIT 1000")
     suspend fun byKnowledgePoint(knowledgePoint: String): List<StudyRecordEntity>
 
     @Insert
@@ -150,8 +150,17 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "circuitlab.db"
-                ).build().also { instance = it }
+                )
+                    // 降级安装（新版 DB + 旧版 APK）时重建而非抛 IllegalState 闪退；
+                    // 正常升级仍走迁移。注意：绝不加 allowMainThreadQueries，
+                    // 所有 DAO 均为 suspend/Flow，主线程零查询。
+                    .fallbackToDestructiveMigrationOnDowngrade()
+                    .build().also { instance = it }
             }
+
+        /** 降级版入口：建库失败返回 null，调用方以空数据运行而非闪退。 */
+        fun getOrNull(context: Context): AppDatabase? =
+            runCatching { get(context) }.getOrNull()
 
         /** 别名，方便调用方两种命名习惯。 */
         fun getInstance(context: Context): AppDatabase = get(context)

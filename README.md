@@ -95,3 +95,11 @@ com.circuitlab.app
 - **测试**：任务书 10 场景 + 原 8 项共 18 项 JUnit 实测通过（kotlinc 本地运行）。
 - **玻璃与设置**：英语助手全套移植保持（连体胶囊/透镜/印字压制/松手立即响应/玻璃滑杆/两二级页常驻预览）；GlassSeekBar 的 RectF set().apply 未解析问题已修（set 返回 Unit），全仓 grep 无同类。
 - **未验证**：本地 Gradle daemon 受限，完整 assembleDebug 以 GitHub Actions 为准；真机拍照/OCR/AI 视觉效果待实测。
+
+## V3（3.0-v3）闪退修复 + 实验室深度优化
+
+- 闪退根因：GlassSeekBar 照搬英语助手 AppCompatSeekBar，但主题降为框架 Material（非 AppCompat 后代），AI设置/设置二级页一建玻璃滑杆就崩；改框架 SeekBar + 主题改 AppCompat.NoActionBar 双修，AndroidView 工厂降级。
+- 拍照闪退：Manifest 声明 CAMERA 却未运行时申请，调系统相机抛 SecurityException；移除声明走系统相机，launch/OCR/AI 全包裹降级。
+- 全页加固 + 全局崩溃日志（设置主页可查看/复制/清空）。
+- 实验室页深度优化：顶栏状态/撤销重做、大画布缩放吸附自动整理横平竖直走线、底部工具箱抽屉、首次引导、规范符号、导线状态与电流粒子、标签避让、底部参数面板、运行/暂停/单步/重置/调速、交互动画。
+- 页面变化动画：底部胶囊方向感知滑入淡入、记录页进出、设置二级页统一曲线。

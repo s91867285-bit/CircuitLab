@@ -33,6 +33,8 @@ enum class HomeEntry { CAMERA, ALBUM, LAB, HISTORY, FAVORITES, RECORDS }
 
 @Composable
 fun HomeScreen(onEntry: (HomeEntry) -> Unit) {
+    // 六入口回调统一兜底：上层导航逻辑异常不带崩首页点击
+    val safeOnEntry: (HomeEntry) -> Unit = { entry -> runCatching { onEntry(entry) } }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -43,27 +45,27 @@ fun HomeScreen(onEntry: (HomeEntry) -> Unit) {
             "初中物理电学 · 识别、计算、模拟、讲解",
             style = MaterialTheme.typography.bodyMedium, color = LabColors.TextSecondary
         )
-        GlassCard(Modifier.fillMaxWidth(), onClick = { onEntry(HomeEntry.CAMERA) }) {
+        GlassCard(Modifier.fillMaxWidth(), onClick = { safeOnEntry(HomeEntry.CAMERA) }) {
             EntryContent(Icons.Filled.PhotoCamera, "拍照分析", "拍下电路题，识别结构并分步讲解")
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            GlassCard(Modifier.weight(1f), onClick = { onEntry(HomeEntry.ALBUM) }) {
+            GlassCard(Modifier.weight(1f), onClick = { safeOnEntry(HomeEntry.ALBUM) }) {
                 EntryContent(Icons.Filled.PhotoLibrary, "相册导入", "从相册选题目图片")
             }
-            GlassCard(Modifier.weight(1f), onClick = { onEntry(HomeEntry.LAB) }) {
+            GlassCard(Modifier.weight(1f), onClick = { safeOnEntry(HomeEntry.LAB) }) {
                 EntryContent(Icons.Filled.Science, "电路实验室", "自由连接元件实时模拟")
             }
         }
         SectionTitle("我的学习")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            GlassCard(Modifier.weight(1f), onClick = { onEntry(HomeEntry.HISTORY) }) {
+            GlassCard(Modifier.weight(1f), onClick = { safeOnEntry(HomeEntry.HISTORY) }) {
                 EntryContent(Icons.Filled.History, "历史题目", "查看分析过的题")
             }
-            GlassCard(Modifier.weight(1f), onClick = { onEntry(HomeEntry.FAVORITES) }) {
+            GlassCard(Modifier.weight(1f), onClick = { safeOnEntry(HomeEntry.FAVORITES) }) {
                 EntryContent(Icons.Filled.Star, "错题收藏", "收藏的重点题")
             }
         }
-        GlassCard(Modifier.fillMaxWidth(), onClick = { onEntry(HomeEntry.RECORDS) }) {
+        GlassCard(Modifier.fillMaxWidth(), onClick = { safeOnEntry(HomeEntry.RECORDS) }) {
             EntryContent(Icons.Filled.TrendingUp, "学习记录", "知识点掌握与练习进度")
         }
         Text(

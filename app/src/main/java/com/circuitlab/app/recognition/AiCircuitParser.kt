@@ -10,6 +10,7 @@ import com.circuitlab.app.domain.model.CircuitComponent
 import com.circuitlab.app.domain.model.CircuitNode
 import com.circuitlab.app.domain.model.ComponentType
 import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -61,42 +62,62 @@ RHEOSTAT 滑动变阻器 / AMMETER 电流表 / VOLTMETER 电压表 / WIRE 导线
      * @param ocrText 本地 OCR 文字（可为空串）
      */
     suspend fun parse(bitmap: Bitmap, ocrText: String): Result<RecognitionResult> {
-        val config = runCatching { AIService.config() }.getOrNull()
-            ?: return Result.failure(IllegalStateException("AI 服务未初始化，无法解析电路结构"))
-        if (!config.enabled) {
-            return Result.failure(IllegalStateException("AI 未启用：请先在 AI 设置中启用并配置 API Key，或手动搭建电路"))
-        }
-        if (config.apiKey.isBlank()) {
-            return Result.failure(IllegalStateException("未配置 API Key：无法进行 AI 电路解析，不会编造识别结果"))
-        }
-        val base64 = bitmapToBase64Jpeg(bitmap)
-            ?: return Result.failure(IllegalStateException("图片编码失败，请换一张图片重试"))
-        val userPrompt = buildString {
-            appendLine("请识别图片中的初中物理电路题结构，按系统要求只输出 JSON。")
-            if (ocrText.isNotBlank()) {
-                appendLine("本地 OCR 读到的文字（可能有错字，请结合图片校正）：")
-                appendLine(ocrText)
-            } else {
-                appendLine("本地 OCR 未读到文字，请仅依据图片识别，读不清处如实写入 uncertainties。")
+        // 任何漏网异常（编码 OOM、AIService 抛错、JSON 解析等）都转 Result.failure
+        // 由 UI 提示，绝不冒泡到协程闪退；外部取消必须重抛。
+        return try {
+            val config = runCatching { AIService.config() }.getOrNull()
+                ?: return Result.failure(IllegalStateException("AI 服务未初始化，无法解析电路结构"))
+            if (!config.enabled) {
+                return Result.failure(IllegalStateException("AI 未启用：请先在 AI 设置中启用并配置 API Key，或手动搭建电路"))
             }
-        }
-        val response = AIService.chat(
-            AIRequest(
-                systemPrompt = SYSTEM_PROMPT,
-                userPrompt = userPrompt,
-                jsonMode = true,
-                imageBase64 = base64,
-                imageMime = "image/jpeg"
+            if (config.apiKey.isBlank()) {
+                return Result.failure(IllegalStateException("未配置 API Key：无法进行 AI 电路解析，不会编造识别结果"))
+            }
+            val base64 = bitmapToBase64Jpeg(bitmap)
+                ?: return Result.failure(IllegalStateException("图片编码失败，请换一张图片重试"))
+            val userPrompt = buildString {
+                appendLine("请识别图片中的初中物理电路题结构，按系统要求只输出 JSON。")
+                if (ocrText.isNotBlank()) {
+                    appendLine("本地 OCR 读到的文字（可能有错字，请结合图片校正）：")
+                    appendLine(ocrText)
+                } else {
+                    appendLine("本地 OCR 未读到文字，请仅依据图片识别，读不清处如实写入 uncertainties。")
+                }
+            }
+            val response = AIService.chat(
+                AIRequest(
+                    systemPrompt = SYSTEM_PROMPT,
+                    userPrompt = userPrompt,
+                    jsonMode = true,
+                    imageBase64 = base64,
+                    imageMime = "image/jpeg"
+                )
             )
-        )
-        return response.mapCatching { parseJson(it.text, ocrText) }
+            return response.mapCatching { parseJson(it.text, ocrText) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(IllegalStateException("AI 解析失败：${e.message ?: e.javaClass.simpleName}", e))
+        }
     }
 
     /** 实现既有 [CircuitRecognizer] 契约：bytes 解码 + 本地 OCR + AI 解析；无 AI 时抛错如实失败。 */
     suspend fun recognize(imageBytes: ByteArray): RecognitionResult {
-        val bitmap = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
-            ?: throw IllegalArgumentException("图片数据无法解码")
-        val ocr = runCatching { OcrEngine.recognize(bitmap) }.getOrDefault("")
+        if (imageBytes.isEmpty()) throw IllegalArgumentException("图片数据为空，无法解码")
+        val bitmap = try {
+            BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
+        } catch (e: OutOfMemoryError) {
+            throw IllegalArgumentException("图片过大，解码内存不足，请换一张较小的图片")
+        } catch (e: Exception) {
+            throw IllegalArgumentException("图片数据无法解码：${e.message ?: e.javaClass.simpleName}")
+        } ?: throw IllegalArgumentException("图片数据无法解码")
+        val ocr = try {
+            OcrEngine.recognize(bitmap)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            "" // OCR 降级：无文字时仍可让 AI 仅依据图片解析
+        }
         return parse(bitmap, ocr).getOrThrow()
     }
 
@@ -190,11 +211,13 @@ RHEOSTAT 滑动变阻器 / AMMETER 电流表 / VOLTMETER 电压表 / WIRE 导线
         )
     }
 
-    /** 压缩到最长边 1600px 的 JPEG base64，控制请求体积。 */
-    fun bitmapToBase64Jpeg(bitmap: Bitmap, maxSide: Int = 1600, quality: Int = 85): String? =
-        try {
+    /** 压缩到最长边 1600px 的 JPEG base64，控制请求体积。失败（含 OOM）返回 null 不闪退。 */
+    fun bitmapToBase64Jpeg(bitmap: Bitmap, maxSide: Int = 1600, quality: Int = 85): String? {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
+        var scaled: Bitmap? = null
+        return try {
             val scale = minOf(1f, maxSide.toFloat() / maxOf(bitmap.width, bitmap.height).coerceAtLeast(1))
-            val scaled = if (scale < 1f) {
+            val target = if (scale < 1f) {
                 Bitmap.createScaledBitmap(
                     bitmap,
                     (bitmap.width * scale).toInt().coerceAtLeast(1),
@@ -202,12 +225,20 @@ RHEOSTAT 滑动变阻器 / AMMETER 电流表 / VOLTMETER 电压表 / WIRE 导线
                     true
                 )
             } else bitmap
+            scaled = target
             val out = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
-            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-        } catch (e: Exception) {
+            if (!target.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
+                null
+            } else {
+                Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            }
+        } catch (e: Throwable) {
             null
+        } finally {
+            // 只回收缩放副本，原图仍归 UI 显示/OCR 使用，不能回收。
+            if (scaled != null && scaled !== bitmap && !scaled.isRecycled) scaled.recycle()
         }
+    }
 
     private fun extractJsonObject(raw: String): String? {
         val start = raw.indexOf('{')

@@ -12,9 +12,10 @@ import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import android.provider.Settings
 import android.util.AttributeSet
+import android.util.Log
 import android.view.Choreographer
 import android.view.MotionEvent
-import androidx.appcompat.widget.AppCompatSeekBar
+import android.widget.SeekBar
 import androidx.core.graphics.ColorUtils
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -31,12 +32,21 @@ import kotlin.math.roundToInt
  * 调玻璃参数不与滑杆互通；仅填充/透镜色调跟随应用主题色。
  * [hueSpectrum] 时轨道内嵌彩虹色谱条（色相滑杆），透镜本体
  * 染当前色相色，位置与颜色一一对应不靠数值猜。
+ *
+ * 闪退修复：原移植照搬英语助手的 AppCompatSeekBar +
+ * androidx.appcompat.R.attr.seekBarStyle，但 CircuitLab 窗口主题不是
+ * AppCompat 后代（英语助手是 MaterialComponents），该属性在主题中
+ * 未定义，AI 设置/设置二级页新建滑杆时真机闪退。本控件外观全部由
+ * onDraw 自绘、thumb/progressDrawable 均为透明占位，不用 AppCompat
+ * 的 tint/样式，故改继承框架 [SeekBar] 并用框架 seekBarStyle，
+ * 彻底不依赖 AppCompat 主题，玻璃外观与参数不变。主题同时已改回
+ * AppCompat 后代（见 themes.xml）双保险。
  */
 class GlassSeekBar @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
-    defStyleAttr: Int = androidx.appcompat.R.attr.seekBarStyle
-) : AppCompatSeekBar(context, attrs, defStyleAttr) {
+    defStyleAttr: Int = android.R.attr.seekBarStyle
+) : SeekBar(context, attrs, defStyleAttr) {
 
     private val density = resources.displayMetrics.density
     private fun dp(v: Float): Float = v * density
@@ -71,6 +81,16 @@ class GlassSeekBar @JvmOverloads constructor(
     private val springOut = FloatArray(2)
 
     private val frameCallback = Choreographer.FrameCallback { ns ->
+        // 弹簧帧异常绝不带崩页面：记录后停帧，滑杆本体仍可拖动。
+        runCatching { onSpringFrame(ns) }
+            .onFailure {
+                Log.e(TAG, "spring frame failed", it)
+                framePosted = false
+                lastFrameNs = 0L
+            }
+    }
+
+    private fun onSpringFrame(ns: Long) {
         framePosted = false
         val dt = if (lastFrameNs == 0L) 1f / 60f
             else ((ns - lastFrameNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
@@ -131,11 +151,34 @@ class GlassSeekBar @JvmOverloads constructor(
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        // 期望最小高 46dp，但必须尊重父级规格：Compose AndroidView 以
+        // 固定 42dp 高度测量时若回报 46dp，属违反 EXACTLY 规格，
+        // 个别机型/版本 interop 校验会抛异常。42dp 内透镜（36dp×1.14
+        // 抬起 ≈41dp）仍完整显示，外观不变。
         val minH = dp(46f).roundToInt()
-        if (measuredHeight < minH) setMeasuredDimension(measuredWidth, minH)
+        val mode = MeasureSpec.getMode(heightMeasureSpec)
+        val size = MeasureSpec.getSize(heightMeasureSpec)
+        val targetH = when (mode) {
+            MeasureSpec.EXACTLY -> size
+            MeasureSpec.AT_MOST -> minOf(maxOf(measuredHeight, minH), size)
+            else -> maxOf(measuredHeight, minH)
+        }
+        if (targetH != measuredHeight) setMeasuredDimension(measuredWidth, targetH)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        // 自有形变逻辑异常不带崩页面；跟手判定仍交原生 SeekBar。
+        runCatching { onGlassTouch(event) }
+            .onFailure { Log.e(TAG, "glass touch handling failed", it) }
+        return try {
+            super.onTouchEvent(event)
+        } catch (t: Throwable) {
+            Log.e(TAG, "super onTouchEvent failed", t)
+            true
+        }
+    }
+
+    private fun onGlassTouch(event: MotionEvent) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 pressTarget = if (reducedMotion()) 1f else 1.14f
@@ -157,7 +200,6 @@ class GlassSeekBar @JvmOverloads constructor(
                 postFrame()
             }
         }
-        return super.onTouchEvent(event)
     }
 
     private fun reducedMotion(): Boolean = runCatching {
@@ -174,6 +216,19 @@ class GlassSeekBar @JvmOverloads constructor(
     }
 
     override fun onDraw(canvas: Canvas) {
+        // 绘制异常绝不带崩页面（与 GlassCapsuleBar 同策）：记录后
+        // 恢复画布保存栈，本帧空白、下一帧照常尝试。
+        val saveCount = canvas.saveCount
+        try {
+            drawGlass(canvas)
+        } catch (t: Throwable) {
+            Log.e(TAG, "onDraw failed", t)
+        } finally {
+            if (canvas.saveCount > saveCount) canvas.restoreToCount(saveCount)
+        }
+    }
+
+    private fun drawGlass(canvas: Canvas) {
         val accent = ThemeAccent.current.accent
         val accentPressed = ThemeAccent.current.pressed
         val left = paddingLeft.toFloat()
@@ -389,5 +444,9 @@ class GlassSeekBar @JvmOverloads constructor(
         paint.color = Color.TRANSPARENT
 
         canvas.restoreToCount(save)
+    }
+
+    private companion object {
+        const val TAG = "GlassSeekBar"
     }
 }
