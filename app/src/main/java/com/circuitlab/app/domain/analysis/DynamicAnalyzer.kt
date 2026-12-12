@@ -5,6 +5,8 @@ import com.circuitlab.app.domain.model.CircuitComponent
 import com.circuitlab.app.domain.model.CircuitFault
 import com.circuitlab.app.domain.model.CircuitSolution
 import com.circuitlab.app.domain.model.ComponentType
+import com.circuitlab.app.domain.model.isLoad
+import com.circuitlab.app.domain.model.isSource
 import com.circuitlab.app.domain.model.currentFromAToB
 import kotlin.math.abs
 
@@ -81,7 +83,24 @@ object DynamicAnalyzer {
                             "即接入电阻${trendWord(rBefore, rAfter)}。"
                     }
                 }
-                ComponentType.RESISTOR, ComponentType.LAMP -> {
+                ComponentType.SPDT_SWITCH -> if (b.spdtPosition != a.spdtPosition) {
+                    causeFound = true
+                    lines += "${prefixedName(a, "单刀双掷开关")}由接通" +
+                        "${if (b.spdtPosition == 1) "C" else "B"}路切换为接通" +
+                        "${if (a.spdtPosition == 1) "C" else "B"}路：" +
+                        "公共端改接另一条支路，原支路电流为 0，新支路开始有电流通过。"
+                }
+                ComponentType.BATTERY_PACK -> {
+                    if (b.batteryCells != a.batteryCells) {
+                        causeFound = true
+                        lines += "${prefixedName(a, "电池组")}由 ${b.batteryCells} 节" +
+                            "（${fmt(b.sourceVoltage())}V）变为 ${a.batteryCells} 节" +
+                            "（${fmt(a.sourceVoltage())}V）：电源电压" +
+                            "${trendWord(b.sourceVoltage(), a.sourceVoltage())}。"
+                    }
+                }
+                ComponentType.RESISTOR, ComponentType.LAMP, ComponentType.MOTOR,
+                ComponentType.BELL, ComponentType.RESISTANCE_BOX, ComponentType.LED -> {
                     if (abs(b.resistance - a.resistance) > EPS) {
                         causeFound = true
                         lines += "${name(a)}的电阻由 ${fmt(b.resistance)}Ω 变为 ${fmt(a.resistance)}Ω，" +
@@ -98,7 +117,7 @@ object DynamicAnalyzer {
                 else -> Unit
             }
             // 连接关系改变（改接线）
-            if (b.nodeA != a.nodeA || b.nodeB != a.nodeB) {
+            if (b.nodeA != a.nodeA || b.nodeB != a.nodeB || b.nodeC != a.nodeC) {
                 causeFound = true
                 lines += "${name(a)}的连接位置已改变，需重新判断串联或并联关系。"
             }
@@ -139,9 +158,10 @@ object DynamicAnalyzer {
         // ---------- 3. 各元件电压 / 电流 / 灯泡亮度 ----------
         if (bothUsable) {
             for (a in common) {
-                if (a.type == ComponentType.POWER_SOURCE ||
+                if (a.type.isSource ||
                     a.type == ComponentType.AMMETER || a.type == ComponentType.VOLTMETER ||
-                    a.type == ComponentType.WIRE || a.type == ComponentType.SWITCH
+                    a.type == ComponentType.WIRE || a.type == ComponentType.SWITCH ||
+                    a.type == ComponentType.SPDT_SWITCH
                 ) continue
                 val rb = beforeSolution.results[a.id] ?: continue
                 val ra = afterSolution.results[a.id] ?: continue
@@ -219,16 +239,13 @@ object DynamicAnalyzer {
         val comps = circuit.components
         if (comps.isEmpty()) return listOf("电路中尚无元件。请先添加电源和用电器（如灯泡、电阻），再用导线连接成闭合回路。")
 
-        val sources = comps.filter { it.type == ComponentType.POWER_SOURCE }
-        val loads = comps.filter {
-            it.type == ComponentType.RESISTOR || it.type == ComponentType.LAMP ||
-                it.type == ComponentType.RHEOSTAT
-        }
+        val sources = comps.filter { it.type.isSource }
+        val loads = comps.filter { it.type.isLoad }
         if (sources.isEmpty()) {
             lines += "电路中没有电源，用电器无法工作。请接入电源，并注意正、负极不要接反。"
         } else {
             lines += sources.joinToString("；") {
-                "${prefixedName(it, "电源")}电压 ${fmt(it.voltage)}V"
+                "${prefixedName(it, "电源")}电压 ${fmt(it.sourceVoltage())}V"
             } + "。电压是使电路中形成电流的原因，电流是电荷定向移动形成的。"
         }
         if (loads.isEmpty()) {
@@ -239,8 +256,12 @@ object DynamicAnalyzer {
         val conducting = comps.filter { it.effectiveResistance() != null }
         val degree = HashMap<String, Int>()
         for (c in conducting) {
+            // 单刀双掷只算公共端与当前触点这一条导通支路
+            val other = if (c.type == ComponentType.SPDT_SWITCH) {
+                c.spdtConnectedNode() ?: continue
+            } else c.nodeB
             degree[c.nodeA] = (degree[c.nodeA] ?: 0) + 1
-            degree[c.nodeB] = (degree[c.nodeB] ?: 0) + 1
+            degree[other] = (degree[other] ?: 0) + 1
         }
         val branchNodes = degree.filterValues { it >= 3 }.keys
         // 并联组：用电器接在同一对节点之间
@@ -281,6 +302,14 @@ object DynamicAnalyzer {
             lines += if (s.closed) "${prefixedName(s, "开关")}闭合，该支路接通。"
             else "${prefixedName(s, "开关")}断开，该支路无电流；若该开关位于干路，整个电路断路。"
         }
+        for (s in comps.filter { it.type == ComponentType.SPDT_SWITCH }) {
+            lines += "${prefixedName(s, "单刀双掷开关")}公共端接通" +
+                "${if (s.spdtPosition == 1) "C" else "B"}路，另一路断开无电流。"
+        }
+        for (led in comps.filter { it.type == ComponentType.LED }) {
+            lines += "${prefixedName(led, "LED")}为单向导通元件（简化模型：" +
+                "正向电压超过约 ${fmt(led.ledForwardVoltage)}V 才发光，反向截止）。"
+        }
 
         // 电表测量对象 + 接法提醒
         for (m in comps.filter {
@@ -291,7 +320,7 @@ object DynamicAnalyzer {
                     "电流表内阻近似为 0，严禁直接并联在电源或用电器两端，否则会造成短路。"
                 val parallelWith = comps.firstOrNull {
                     it.id != m.id && setOf(it.nodeA, it.nodeB) == setOf(m.nodeA, m.nodeB) &&
-                        (it.type == ComponentType.POWER_SOURCE || it in loads)
+                        (it.type.isSource || it in loads)
                 }
                 if (parallelWith != null) {
                     lines += "警告：${prefixedName(m, "电流表")}和${name(parallelWith)}并联，" +
@@ -361,7 +390,7 @@ object DynamicAnalyzer {
 
     /** 干路电流：取第一个电源的输出电流绝对值；无电源/无结果返回 null。 */
     private fun mainCurrent(circuit: Circuit, solution: CircuitSolution): Double? {
-        val source = circuit.components.firstOrNull { it.type == ComponentType.POWER_SOURCE }
+        val source = circuit.components.firstOrNull { it.type.isSource }
             ?: return null
         val r = solution.results[source.id] ?: return null
         // 方向统一走 currentFromAToB（电源结果为输出电流，例外集中处理，见 L02）
@@ -370,11 +399,11 @@ object DynamicAnalyzer {
 
     /** 总电阻 = 电源电压 / 干路电流（单电源且有电流时）；否则 null（不编造）。 */
     private fun totalResistance(circuit: Circuit, solution: CircuitSolution): Double? {
-        val sources = circuit.components.filter { it.type == ComponentType.POWER_SOURCE }
+        val sources = circuit.components.filter { it.type.isSource }
         if (sources.size != 1) return null
         val i = mainCurrent(circuit, solution) ?: return null
         if (i <= 1e-9) return null
-        return abs(sources[0].voltage) / i
+        return abs(sources[0].sourceVoltage()) / i
     }
 
     /**
@@ -388,22 +417,20 @@ object DynamicAnalyzer {
                 it.id != meter.id && setOf(it.nodeA, it.nodeB) == setOf(meter.nodeA, meter.nodeB)
             }
             return when {
-                parallel.any { it.type == ComponentType.POWER_SOURCE } -> "电源电压"
+                parallel.any { it.type.isSource } -> "电源电压"
                 parallel.isNotEmpty() ->
                     parallel.joinToString("、") { name(it) } + "两端的电压"
                 else -> "其两接线柱之间的电压"
             }
         }
-        val source = circuit.components.firstOrNull { it.type == ComponentType.POWER_SOURCE }
+        val source = circuit.components.firstOrNull { it.type.isSource }
         if (source != null &&
             !connectedWithout(circuit, source.nodeA, source.nodeB, excludeId = meter.id)
         ) {
             return "干路电流"
         }
         val neighbours = circuit.components.filter {
-            it.id != meter.id &&
-                (it.type == ComponentType.RESISTOR || it.type == ComponentType.LAMP ||
-                    it.type == ComponentType.RHEOSTAT) &&
+            it.id != meter.id && it.type.isLoad &&
                 (it.nodeA == meter.nodeA || it.nodeB == meter.nodeA ||
                     it.nodeA == meter.nodeB || it.nodeB == meter.nodeB)
         }.distinctBy { it.id }
@@ -425,9 +452,12 @@ object DynamicAnalyzer {
             val cur = queue.removeFirst()
             for (c in circuit.components) {
                 if (c.id == excludeId) continue
-                if (c.type == ComponentType.POWER_SOURCE) continue // 电源本身不算外电路通路
+                if (c.type.isSource) continue // 电源本身不算外电路通路
                 if (c.effectiveResistance() == null) continue
-                val next = when (cur) { c.nodeA -> c.nodeB; c.nodeB -> c.nodeA; else -> null }
+                val other = if (c.type == ComponentType.SPDT_SWITCH) {
+                    c.spdtConnectedNode() ?: continue
+                } else c.nodeB
+                val next = when (cur) { c.nodeA -> other; other -> c.nodeA; else -> null }
                     ?: continue
                 if (next == target) return true
                 if (visited.add(next)) queue.add(next)
@@ -444,10 +474,13 @@ object DynamicAnalyzer {
         while (queue.isNotEmpty()) {
             val cur = queue.removeFirst()
             for (c in circuit.components) {
-                if (c.type == ComponentType.POWER_SOURCE) continue
+                if (c.type.isSource) continue
                 val r = c.effectiveResistance() ?: continue
                 if (r > EPS) continue
-                val next = when (cur) { c.nodeA -> c.nodeB; c.nodeB -> c.nodeA; else -> null }
+                val other = if (c.type == ComponentType.SPDT_SWITCH) {
+                    c.spdtConnectedNode() ?: continue
+                } else c.nodeB
+                val next = when (cur) { c.nodeA -> other; other -> c.nodeA; else -> null }
                     ?: continue
                 if (next == target) return true
                 if (visited.add(next)) queue.add(next)
@@ -482,6 +515,12 @@ object DynamicAnalyzer {
             ComponentType.AMMETER -> "电流表"
             ComponentType.VOLTMETER -> "电压表"
             ComponentType.WIRE -> "导线"
+            ComponentType.MOTOR -> "电动机"
+            ComponentType.LED -> "LED发光二极管"
+            ComponentType.BELL -> "电铃"
+            ComponentType.SPDT_SWITCH -> "单刀双掷开关"
+            ComponentType.BATTERY_PACK -> "电池组"
+            ComponentType.RESISTANCE_BOX -> "电阻箱"
         }
         return "$typeName ${c.id}"
     }

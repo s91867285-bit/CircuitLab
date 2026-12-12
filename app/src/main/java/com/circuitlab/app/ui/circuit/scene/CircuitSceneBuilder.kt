@@ -7,6 +7,7 @@ import com.circuitlab.app.domain.model.currentFromAToB
 import com.circuitlab.app.ui.editor.EditorState
 import com.circuitlab.app.ui.editor.PlacedComponent
 import com.circuitlab.app.ui.editor.WireLink
+import com.circuitlab.app.ui.editor.terminalLetter
 import kotlin.math.abs
 
 /** 场景布局模式：保留编辑器坐标，或矩形回路自动整理。 */
@@ -46,7 +47,7 @@ object CircuitSceneBuilder {
         val knownIds = components.map { it.id }.toSet()
         val wires = state.wires
             .filter { it.fromComponent in knownIds && it.toComponent in knownIds }
-            .filter { !(it.fromComponent == it.toComponent && it.fromTerminalA == it.toTerminalA) }
+            .filter { !(it.fromComponent == it.toComponent && it.fromIndex == it.toIndex) }
             .distinctBy { it.id }
 
         val placements = when (layoutMode) {
@@ -58,33 +59,55 @@ object CircuitSceneBuilder {
 
         val sceneComponents = components.map { c ->
             val p = placements.getValue(c.id)
-            SceneComponent(
-                id = c.id, type = c.type, label = c.label,
-                rect = p.rect, orientation = p.orientation,
-                terminalA = p.terminalA, terminalB = p.terminalB,
-                selected = c.id == selectedComponentId
-            )
+            if (c.type == ComponentType.SPDT_SWITCH) {
+                // 单刀双掷三端几何（不改 LayoutEngine）：A 公共端沿用布局端子，
+                // B/C 两触点在另一侧上下（横向）/左右（纵向，符号 rotate90 后一致）分开 36dp。
+                val center = p.rect.center
+                val (termB, termC) = if (p.orientation == ComponentOrientation.VERTICAL) {
+                    ScenePoint(center.x + 18f, p.rect.bottom) to
+                        ScenePoint(center.x - 18f, p.rect.bottom)
+                } else {
+                    ScenePoint(p.rect.right, center.y - 18f) to
+                        ScenePoint(p.rect.right, center.y + 18f)
+                }
+                SceneComponent(
+                    id = c.id, type = c.type, label = c.label,
+                    rect = p.rect, orientation = p.orientation,
+                    terminalA = p.terminalA, terminalB = termB,
+                    selected = c.id == selectedComponentId,
+                    terminalC = termC
+                )
+            } else {
+                SceneComponent(
+                    id = c.id, type = c.type, label = c.label,
+                    rect = p.rect, orientation = p.orientation,
+                    terminalA = p.terminalA, terminalB = p.terminalB,
+                    selected = c.id == selectedComponentId
+                )
+            }
         }
         val byId = sceneComponents.associateBy { it.id }
 
         // 等电位网络：并查集合并被导线连通的端子
         val uf = TerminalUnionFind()
-        for (c in components) { uf.add(c.terminalKey(true)); uf.add(c.terminalKey(false)) }
+        for (c in components) {
+            for (idx in 0 until c.terminalCount) uf.add(c.terminalKey(idx))
+        }
         for (w in wires) {
             uf.union(
-                "${w.fromComponent}#${if (w.fromTerminalA) "A" else "B"}",
-                "${w.toComponent}#${if (w.toTerminalA) "A" else "B"}"
+                "${w.fromComponent}#${terminalLetter(w.fromIndex)}",
+                "${w.toComponent}#${terminalLetter(w.toIndex)}"
             )
         }
         fun netIdOf(w: WireLink): String =
-            uf.find("${w.fromComponent}#${if (w.fromTerminalA) "A" else "B"}")
+            uf.find("${w.fromComponent}#${terminalLetter(w.fromIndex)}")
 
         val requests = wires.map { w ->
             WireRouteRequest(
                 id = w.id,
                 netId = netIdOf(w),
-                from = byId.getValue(w.fromComponent).terminal(w.fromTerminalA),
-                to = byId.getValue(w.toComponent).terminal(w.toTerminalA)
+                from = byId.getValue(w.fromComponent).terminal(w.fromIndex),
+                to = byId.getValue(w.toComponent).terminal(w.toIndex)
             )
         }
         val routed = WireRouter.routeAll(
@@ -99,8 +122,9 @@ object CircuitSceneBuilder {
             val selected = w.id == selectedWireId
             SceneWire(
                 id = w.id,
-                fromComponentId = w.fromComponent, fromTerminalA = w.fromTerminalA,
-                toComponentId = w.toComponent, toTerminalA = w.toTerminalA,
+                fromComponentId = w.fromComponent, fromTerminalA = w.fromIndex == 0,
+                toComponentId = w.toComponent, toTerminalA = w.toIndex == 0,
+                fromTerminalIndex = w.fromIndex, toTerminalIndex = w.toIndex,
                 netId = r.netId, points = r.points, crossings = r.crossings,
                 colorRole = WireRouter.colorRole(solution?.fault, current, selected),
                 current = current, selected = selected
@@ -108,7 +132,7 @@ object CircuitSceneBuilder {
         }
 
         val terminalPoints = sceneComponents
-            .flatMap { listOf(it.terminalA, it.terminalB) }.toSet()
+            .flatMap { listOfNotNull(it.terminalA, it.terminalB, it.terminalC) }.toSet()
         val junctions = WireRouter.computeJunctions(routed, terminalPoints)
 
         val labelRequests = components.mapNotNull { c ->
@@ -179,6 +203,11 @@ object CircuitSceneBuilder {
             ComponentType.RHEOSTAT ->
                 "${trimNum(c.maxResistance * c.sliderPosition.coerceIn(0.0, 1.0))}Ω"
             ComponentType.LAMP -> "${trimNum(c.ratedVoltage)}V ${trimNum(c.ratedPower)}W"
+            ComponentType.MOTOR, ComponentType.BELL -> "${trimNum(c.resistance)}Ω"
+            ComponentType.LED -> "${trimNum(c.ledForwardVoltage)}V"
+            ComponentType.BATTERY_PACK -> "${c.batteryCells}节 ${trimNum(c.batteryCells * 1.5)}V"
+            ComponentType.RESISTANCE_BOX -> "${trimNum(c.resistance)}Ω"
+            ComponentType.SPDT_SWITCH -> if (c.spdtPosition == 1) "接C路" else "接B路"
             else -> ""
         }
         return if (value.isEmpty()) name else "$name $value"
@@ -204,19 +233,25 @@ object CircuitSceneBuilder {
             val result = solution.results[c.id] ?: continue
             // 电源符号例外集中在 currentFromAToB（L02），此处不再手工特判
             val iAb = currentFromAToB(c.type, result)
-            injection[c.terminalKey(true)] = -iAb
-            injection[c.terminalKey(false)] = iAb
+            injection[c.terminalKey(0)] = -iAb
+            if (c.type == ComponentType.SPDT_SWITCH) {
+                // 电流只经公共端与当前触点，未选触点注入为 0
+                injection[c.terminalKey(1)] = if (c.spdtPosition == 0) iAb else 0.0
+                injection[c.terminalKey(2)] = if (c.spdtPosition == 1) iAb else 0.0
+            } else {
+                injection[c.terminalKey(1)] = iAb
+            }
         }
         // 按网络分组导线（并查集根）
         val uf = TerminalUnionFind()
         for (w in wires) {
             uf.union(
-                "${w.fromComponent}#${if (w.fromTerminalA) "A" else "B"}",
-                "${w.toComponent}#${if (w.toTerminalA) "A" else "B"}"
+                "${w.fromComponent}#${terminalLetter(w.fromIndex)}",
+                "${w.toComponent}#${terminalLetter(w.toIndex)}"
             )
         }
         val byNet = wires.groupBy {
-            uf.find("${it.fromComponent}#${if (it.fromTerminalA) "A" else "B"}")
+            uf.find("${it.fromComponent}#${terminalLetter(it.fromIndex)}")
         }
         val currents = HashMap<String, Double>()
         for ((_, netWires) in byNet) {
@@ -230,12 +265,13 @@ object CircuitSceneBuilder {
         injection: Map<String, Double>,
         out: MutableMap<String, Double>
     ) {
-        fun keyOf(componentId: String, isA: Boolean) = "$componentId#${if (isA) "A" else "B"}"
+        fun keyOf(componentId: String, index: Int) =
+            "$componentId#${terminalLetter(index)}"
         val residual = HashMap<String, Double>()
         val adjacency = HashMap<String, MutableList<WireLink>>()
         for (w in netWires) {
-            val a = keyOf(w.fromComponent, w.fromTerminalA)
-            val b = keyOf(w.toComponent, w.toTerminalA)
+            val a = keyOf(w.fromComponent, w.fromIndex)
+            val b = keyOf(w.toComponent, w.toIndex)
             residual.putIfAbsent(a, injection[a] ?: 0.0)
             residual.putIfAbsent(b, injection[b] ?: 0.0)
             adjacency.getOrPut(a) { mutableListOf() } += w
@@ -248,12 +284,12 @@ object CircuitSceneBuilder {
             progress = false
             val degree = HashMap<String, Int>()
             for (w in remaining) {
-                degree.merge(keyOf(w.fromComponent, w.fromTerminalA), 1, Int::plus)
-                degree.merge(keyOf(w.toComponent, w.toTerminalA), 1, Int::plus)
+                degree.merge(keyOf(w.fromComponent, w.fromIndex), 1, Int::plus)
+                degree.merge(keyOf(w.toComponent, w.toIndex), 1, Int::plus)
             }
             for (w in remaining.toList()) {
-                val a = keyOf(w.fromComponent, w.fromTerminalA)
-                val b = keyOf(w.toComponent, w.toTerminalA)
+                val a = keyOf(w.fromComponent, w.fromIndex)
+                val b = keyOf(w.toComponent, w.toIndex)
                 when {
                     degree[a] == 1 -> {
                         val flow = residual[a] ?: 0.0 // a -> b

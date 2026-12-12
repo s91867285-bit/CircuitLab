@@ -16,7 +16,7 @@ package com.circuitlab.app.domain.model
 fun currentFromAToB(type: ComponentType, result: ComponentResult?): Double {
     val i = result?.current ?: return 0.0
     if (!i.isFinite()) return 0.0
-    return if (type == ComponentType.POWER_SOURCE) -i else i
+    return if (type.isSource) -i else i
 }
 
 /** [currentFromAToB] 的元件重载（画布/分析文案持有 [CircuitComponent] 时用）。 */

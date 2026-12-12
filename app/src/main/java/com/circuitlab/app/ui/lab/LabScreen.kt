@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -67,12 +68,12 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -117,8 +118,12 @@ import com.circuitlab.app.domain.model.Circuit
 import com.circuitlab.app.domain.model.CircuitFault
 import com.circuitlab.app.domain.model.CircuitSolution
 import com.circuitlab.app.domain.model.ComponentType
+import com.circuitlab.app.domain.model.isSource
+import com.circuitlab.app.ui.circuit.CanvasCoordinates
+import com.circuitlab.app.ui.circuit.CanvasVec
 import com.circuitlab.app.ui.circuit.CanvasWire
 import com.circuitlab.app.ui.circuit.CircuitCanvas
+import com.circuitlab.app.ui.circuit.CircuitDiagnosticsOverlay
 import com.circuitlab.app.ui.circuit.scene.ComponentOrientation
 import com.circuitlab.app.ui.circuit.scene.SceneLayoutMode
 import com.circuitlab.app.ui.circuit.textbookLabel
@@ -129,26 +134,36 @@ import com.circuitlab.app.ui.editor.PlacedComponent
 import com.circuitlab.app.ui.editor.WireLink
 import com.circuitlab.app.ui.editor.connectionWarning
 import com.circuitlab.app.ui.editor.hasWireBetween
-import com.circuitlab.app.ui.editor.snapToGrid
+import com.circuitlab.app.ui.editor.terminalLetter
 import com.circuitlab.app.ui.glass.GlassActionBar
 import com.circuitlab.app.ui.glass.GlassActionIcon
 import com.circuitlab.app.ui.glass.GlassActionSegment
+import com.circuitlab.app.ui.glass.GlassCapsule
+import com.circuitlab.app.ui.glass.GlassCapsulePillButton
+import com.circuitlab.app.ui.glass.GlassCapsuleSegment
 import com.circuitlab.app.ui.circuit.LEGEND_ENTRIES
+import com.circuitlab.app.ui.circuit.powerVisual
 import com.circuitlab.app.ui.theme.LabColors
 import com.circuitlab.app.ui.theme.Tokens
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * 电路实验室 V5 布局契约：
- * - 56dp 顶栏（标题/实验名/撤销重做/更多）+ 画布铺满剩余空间（≥65%）+
- *   64dp 底部玻璃连体胶囊操作栏（主胶囊预留由 MainActivity 外层处理）；
+ * - 56dp 顶栏（左退出玻璃胶囊键 + 标题/实验名 + 右五键玻璃连体胶囊
+ *   撤销/重做/警示/AI/三点，警示无问题不占位、出现弹性扩容）+
+ *   画布铺满剩余空间（≥65%）+ 64dp 底部玻璃连体胶囊操作栏
+ *   （主胶囊预留由 MainActivity 外层处理）；顶栏/右下键均弹性按压
+ *   （按下压缩 0.92、松手回弹微过冲、松手立即触发）；
  * - 工具箱/参数/导线/实验详情均为覆盖画布的 BottomSheet，打开不改变画布尺寸，
  *   参数 Sheet 三档 peek/half/full，打开时相机平移使选中元件在未遮挡区可见；
  * - 状态胶囊在画布顶部左上，右侧单行提示（≤24 字、3 秒淡出、带作用域
- *   有效期，永不进入电路区域，L09）；右下适应/网格小图标按钮（44dp 触控）；
+ *   有效期，永不进入电路区域，L09）；右下适应/网格两键玻璃连体胶囊（每段 44dp 触控）；
  * - 导线改为连线模式（工具箱「连线」/底部栏开关）：拖端子橡皮筋吸附或点选两端子，
  *   旧存档中的导线元件（W）仍可显示/求解/删除，只是不再新放置；
  * - 非法连接 Snackbar 警告不阻止（可撤销）；溢出菜单为分组玻璃面板（4.8），
@@ -172,15 +187,35 @@ private val LabSheetSpring = spring<Float>(dampingRatio = 0.72f, stiffness = 340
 /** 三档高度切换弹簧：阻尼更高、几乎无过冲，避免档位间布局弹跳。 */
 private val LabSheetTierSpring = spring<Float>(dampingRatio = 0.88f, stiffness = 420f)
 
+/**
+ * 工具箱高度档位（占整屏高比例，袁总要求）：拖把手只调大小、绝不
+ * 下拖关闭，关闭改点画布空白处（或再点工具箱键/放置元件后收起）。
+ * 最小档仍容标题+可滚动元件区（网格内部滚动、文字不截断）；最大档
+ * 不遮顶栏（顶栏+状态栏约占屏高一成余，0.82 留足）。松手弹簧吸附
+ * 最近档；拖动中钳制在 [MIN, MAX] 内跟手实时变化。
+ */
+private const val TOOLBOX_MIN_FRACTION = 0.38f
+private const val TOOLBOX_HALF_FRACTION = 0.55f
+private const val TOOLBOX_MAX_FRACTION = 0.82f
+private val ToolboxSnapFractions = listOf(
+    TOOLBOX_MIN_FRACTION, TOOLBOX_HALF_FRACTION, TOOLBOX_MAX_FRACTION
+)
+
+/** 工具箱高度持久化 key（与 lab_guide_seen 同一 SharedPreferences）。 */
+private const val TOOLBOX_FRACTION_PREF = "toolbox_height_fraction"
+
 @Composable
 fun LabScreen(
     onSaveExperiment: (String, String) -> Unit = { _, _ -> },
     experiments: List<Pair<String, String>> = emptyList(),
     initialEditorJson: String? = null,
     // 二级页退出：顶栏退出键触发（系统返回/边缘滑动由上层同效处理）
-    onExit: (() -> Unit)? = null
+    onExit: (() -> Unit)? = null,
+    // AI 对话窗未配置时的「去 AI 设置」入口；null 时窗内只给文字指引
+    onOpenAiSettings: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current.density
     val engine = remember { CachingCircuitEngine(MnaCircuitEngine()) }
     // 自动保存恢复（任务8）：实验室页不保活、离开即销毁，状态不能只放
     // remember。初始裁决：新转入电路优先；转入值与已消费相同（MainActivity
@@ -198,13 +233,17 @@ fun LabScreen(
     var historyTick by remember { mutableIntStateOf(0) }
     var selectedId by remember { mutableStateOf<String?>(null) }
     var selectedWireId by remember { mutableStateOf<String?>(null) }
-    var pendingTerminal by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    // 电路问题面板点条目定位时整组高亮的元件（短路通路等），电路变化即清
+    var diagnosticHighlightIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingTerminal by remember { mutableStateOf<Pair<String, Int>?>(null) }
     var placingType by remember { mutableStateOf<ComponentType?>(null) }
     var wiringMode by remember { mutableStateOf(false) }
     // 画布顶部单行提示（L09）：带作用域/属主，过期立即清（见 LabHint.kt）
     var hintState by remember { mutableStateOf<LabHint?>(null) }
     var hintToken by remember { mutableLongStateOf(0L) }
     var showLegend by remember { mutableStateOf(false) }
+    // AI 对话窗开关（顶栏 AI 标志触发，会话在 AiChatPanel 进程内保留）
+    var aiChatOpen by remember { mutableStateOf(false) }
     var experimentName by remember(initialEditorJson) {
         mutableStateOf(
             restoredAutosave?.name
@@ -220,6 +259,20 @@ fun LabScreen(
     var sheet by remember { mutableStateOf(LabSheet.NONE) }
     var displayedSheet by remember { mutableStateOf(LabSheet.NONE) }
     var sheetTier by remember { mutableIntStateOf(1) } // 0 peek / 1 half / 2 full
+    // 工具箱高度（比例）：只在 LabBottomSheet 的 layout 阶段读取，
+    // 拖把手逐像素写入只触发抽屉 relayout、不重组整页、不经帧门。
+    // 上次档位持久化恢复（读失败回半屏）；会话内开关工具箱不重置。
+    val toolboxFractionState = remember {
+        mutableFloatStateOf(
+            runCatching {
+                context.getSharedPreferences("circuit_lab", 0)
+                    .getFloat(TOOLBOX_FRACTION_PREF, TOOLBOX_HALF_FRACTION)
+            }.getOrDefault(TOOLBOX_HALF_FRACTION)
+                .coerceIn(TOOLBOX_MIN_FRACTION, TOOLBOX_MAX_FRACTION)
+        )
+    }
+    val sheetScope = rememberCoroutineScope()
+    var toolboxSnapJob by remember { mutableStateOf<Job?>(null) }
     var detailsTab by remember { mutableIntStateOf(0) } // 0 读数 / 1 说明 / 2 仿真（默认读数，4.10）
     var showMoreMenu by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
@@ -289,6 +342,9 @@ fun LabScreen(
     var deletingWireIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var canvasRootPos by remember { mutableStateOf(Offset.Zero) }
     var canvasSizePx by remember { mutableStateOf(IntSize.Zero) }
+    // 画布相机变换持有者（scale to panPx）：只在工具箱拖放落点换算时读，
+    // 不在组合期读取，相机平移/缩放高频回调不触发整页重组。
+    val canvasCamera = remember { mutableStateOf(1f to Offset.Zero) }
     var dragHistoryFor by remember { mutableStateOf<String?>(null) }
     var lastParamKey by remember { mutableStateOf<String?>(null) }
     var lastParamAt by remember { mutableLongStateOf(0L) }
@@ -373,10 +429,15 @@ fun LabScreen(
     }
     val canvasWires = remember(editor.wires) {
         editor.wires.map {
-            CanvasWire(it.id, it.fromComponent, it.fromTerminalA, it.toComponent, it.toTerminalA)
+            CanvasWire(
+                it.id, it.fromComponent, it.fromIndex == 0, it.toComponent, it.toIndex == 0,
+                fromTerminalIndex = it.fromIndex, toTerminalIndex = it.toIndex
+            )
         }
     }
     val status = remember(circuit, solution) { circuitStatus(editor, solution) }
+    // 接线/参数变化后旧的问题定位高亮失效，清掉避免误导
+    LaunchedEffect(circuit) { diagnosticHighlightIds = emptySet() }
 
     var reasoning by remember {
         mutableStateOf(listOf("调节滑片、闭合或断开开关、修改数值后，这里将逐步说明各量变化的原因。"))
@@ -437,15 +498,16 @@ fun LabScreen(
     }
 
     // Sheet 覆盖画布不改尺寸；参数 Sheet 打开/换档/换元件时平移相机保选中可见
-    // 三档（4.9）：0 收起摘要 / 1 半屏（≤50%）/ 2 全屏；工具箱高度随内容
-    // 自适应（见 LabBottomSheet wrapContent），此处仅作相机内边距估算。
+    // 三档（4.9）：0 收起摘要 / 1 半屏（≤50%）/ 2 全屏；工具箱高度
+    // 由拖把手调档（toolboxFractionState，只在 layout 阶段读，拖动
+    // 不重组整页），此处仅作相机内边距估算、不用其实时值。
     val sheetFraction = when (sheet) {
         LabSheet.PARAM, LabSheet.DETAILS -> when (sheetTier) {
             0 -> 0.30f
             2 -> 0.95f
             else -> 0.50f
         }
-        LabSheet.TOOLBOX -> 0.55f
+        LabSheet.TOOLBOX -> TOOLBOX_HALF_FRACTION
         LabSheet.WIRE -> 0.30f
         LabSheet.NONE -> 0f
     }
@@ -520,6 +582,67 @@ fun LabScreen(
         changedSignal++
     }
 
+    /**
+     * 放置落点裁决：手指落点（归一化）换算到世界 dp 后吸附 24dp 网格
+     * （偏移 ≤ 半格 12dp），空位则精确落在该网格中心；被占时按网格环
+     * 由近到远找最近空位。修复前 findFreePosition 用归一化椭圆
+     * （0.16×0.18，约 58×90dp）判重叠且候选步长粗，落点常跳离手指
+     * 数十 dp；此处判重叠口径与 LayoutEngine 一致（72×48dp 矩形 +
+     * 24dp 最小净距），已有元件中心以归一化坐标近似（scene 吸附后
+     * 偏差 ≤12dp，极端贴边时 LayoutEngine 螺旋兜底保零相交）。
+     */
+    fun resolvePlacement(
+        state: EditorState, preferredX: Float, preferredY: Float
+    ): Pair<Float, Float> {
+        if (canvasSizePx.width <= 0 || canvasSizePx.height <= 0 || density <= 0f ||
+            !preferredX.isFinite() || !preferredY.isFinite()
+        ) {
+            return state.findFreePosition(preferredX, preferredY)
+        }
+        val vpW = canvasSizePx.width / density
+        val vpH = canvasSizePx.height / density
+        val halfW = 36f
+        val halfH = 24f
+        val snapped = CanvasCoordinates.snapWorldDp(
+            CanvasVec(preferredX * vpW, preferredY * vpH)
+        )
+        fun clampInside(cx: Float, cy: Float): CanvasVec = CanvasVec(
+            if (halfW * 2f < vpW) cx.coerceIn(halfW, vpW - halfW) else vpW / 2f,
+            if (halfH * 2f < vpH) cy.coerceIn(halfH, vpH - halfH) else vpH / 2f
+        )
+        fun isFree(cx: Float, cy: Float): Boolean = state.components.none { c ->
+            val vertical = orientations[c.id] == ComponentOrientation.VERTICAL
+            val otherHalfW = if (vertical) 24f else 36f
+            val otherHalfH = if (vertical) 36f else 24f
+            abs(c.x * vpW - cx) < halfW + otherHalfW + 24f &&
+                abs(c.y * vpH - cy) < halfH + otherHalfH + 24f
+        }
+        val start = clampInside(snapped.x, snapped.y)
+        if (isFree(start.x, start.y)) return (start.x / vpW) to (start.y / vpH)
+        val step = CanvasCoordinates.GRID_STEP_DP
+        for (ring in 1..16) {
+            val offsets = mutableListOf<Pair<Int, Int>>()
+            for (ox in -ring..ring) {
+                offsets += ox to -ring
+                offsets += ox to ring
+            }
+            for (oy in -ring + 1 until ring) {
+                offsets += -ring to oy
+                offsets += ring to oy
+            }
+            offsets.sortBy { (ox, oy) -> ox * ox + oy * oy }
+            for ((ox, oy) in offsets) {
+                val cx = snapped.x + ox * step
+                val cy = snapped.y + oy * step
+                if (cx < halfW || cx > vpW - halfW || cy < halfH || cy > vpH - halfH) {
+                    continue
+                }
+                if (isFree(cx, cy)) return (cx / vpW) to (cy / vpH)
+            }
+        }
+        return state.findFreePosition(preferredX, preferredY)
+    }
+
     fun addComponentAt(type: ComponentType, preferredX: Float, preferredY: Float) {
         // 导线已改连线模式，不再放置导线元件（旧 W 存档仍兼容显示/求解）
         if (type == ComponentType.WIRE) {
@@ -533,7 +656,7 @@ fun LabScreen(
             showSnack("元件数量已达上限（最多 ${EditorState.MAX_COMPONENTS} 个），请先删除部分元件。")
             return
         }
-        val (x, y) = state.findFreePosition(preferredX, preferredY)
+        val (x, y) = resolvePlacement(state, preferredX, preferredY)
         val id = nextId(state.components.map { it.id }, "c")
         val label = nextLabel(state, type)
         val placed = PlacedComponent.create(id = id, type = type, x = x, y = y, label = label)
@@ -556,23 +679,23 @@ fun LabScreen(
     }
 
     /** 建线统一入口（点选/拖拽共用）：非法只 Snackbar 警告、不阻止。 */
-    fun connectTerminals(fromId: String, fromA: Boolean, toId: String, toA: Boolean) {
+    fun connectTerminals(fromId: String, fromIndex: Int, toId: String, toIndex: Int) {
         val state = editorState.value
         if (state.component(fromId) == null || state.component(toId) == null) {
             pendingTerminal = null
             return
         }
         when {
-            state.hasWireBetween(fromId, fromA, toId, toA) ->
+            state.hasWireBetween(fromId, fromIndex, toId, toIndex) ->
                 showSnack("这两个端子之间已有导线连接。")
             state.wires.size >= EditorState.MAX_WIRES ->
                 showSnack("导线数量已达上限（最多 ${EditorState.MAX_WIRES} 根），请先删除部分导线。")
             else -> {
-                val warning = state.connectionWarning(fromId, fromA, toId, toA)
-                val wire = WireLink(
+                val warning = state.connectionWarning(fromId, fromIndex, toId, toIndex)
+                val wire = WireLink.of(
                     id = nextId(state.wires.map { it.id }, "w"),
-                    fromComponent = fromId, fromTerminalA = fromA,
-                    toComponent = toId, toTerminalA = toA
+                    fromComponent = fromId, fromIndex = fromIndex,
+                    toComponent = toId, toIndex = toIndex
                 )
                 commit(state.copy(wires = state.wires + wire))
                 val fromLabel = state.component(fromId)?.label ?: fromId
@@ -581,8 +704,8 @@ fun LabScreen(
                     showSnack(warning, action = "撤销")
                 } else {
                     showHint(
-                        "已连接 $fromLabel.${if (fromA) "A" else "B"}—" +
-                            "$toLabel.${if (toA) "A" else "B"}"
+                        "已连接 $fromLabel.${terminalLetter(fromIndex)}—" +
+                            "$toLabel.${terminalLetter(toIndex)}"
                     )
                 }
             }
@@ -590,7 +713,7 @@ fun LabScreen(
         pendingTerminal = null
     }
 
-    fun onTerminalTap(componentId: String, isA: Boolean) {
+    fun onTerminalTap(componentId: String, index: Int) {
         if (editorState.value.component(componentId) == null) {
             pendingTerminal = null
             return
@@ -604,18 +727,18 @@ fun LabScreen(
         val tappedLabel = editorState.value.component(componentId)?.label ?: componentId
         when {
             pending == null -> {
-                pendingTerminal = componentId to isA
+                pendingTerminal = componentId to index
                 showHint(
-                    "已选 $tappedLabel.${if (isA) "A" else "B"}：请选择另一个端子",
+                    "已选 $tappedLabel.${terminalLetter(index)}：请选择另一个端子",
                     LabHintScope.PENDING,
-                    pendingHintOwner(componentId, isA)
+                    pendingHintOwner(componentId, index)
                 )
             }
-            pending.first == componentId && pending.second == isA -> {
+            pending.first == componentId && pending.second == index -> {
                 pendingTerminal = null
                 clearHint()
             }
-            else -> connectTerminals(pending.first, pending.second, componentId, isA)
+            else -> connectTerminals(pending.first, pending.second, componentId, index)
         }
     }
 
@@ -664,6 +787,56 @@ fun LabScreen(
         sheetTier = tier
     }
 
+    // ---- 工具箱高度：拖把手调大小（不关闭），松手吸附档位 ----
+    fun persistToolboxFraction(fraction: Float) {
+        runCatching {
+            context.getSharedPreferences("circuit_lab", 0).edit()
+                .putFloat(TOOLBOX_FRACTION_PREF, fraction).apply()
+        }
+    }
+
+    /** 弹簧吸附到 [target] 档；动画过帧门，中途再拖把手可打断。 */
+    fun snapToolboxTo(target: Float) {
+        val clamped = target.coerceIn(TOOLBOX_MIN_FRACTION, TOOLBOX_MAX_FRACTION)
+        toolboxSnapJob?.cancel()
+        val start = toolboxFractionState.floatValue
+        if (abs(start - clamped) < 0.001f) {
+            toolboxFractionState.floatValue = clamped
+            persistToolboxFraction(clamped)
+            return
+        }
+        toolboxSnapJob = sheetScope.launch {
+            try {
+                FrameRateManager.gated {
+                    Animatable(start).animateTo(clamped, LabSheetTierSpring) {
+                        toolboxFractionState.floatValue = value
+                    }
+                }
+                toolboxFractionState.floatValue = clamped
+                persistToolboxFraction(clamped)
+            } catch (e: CancellationException) {
+                // 被下一次拖动/吸附打断：高度停在当前值，不落盘未达档位
+                throw e
+            }
+        }
+    }
+
+    /** 松手吸附最近档（最小/半屏/大），绝不因下拖关闭工具箱。 */
+    fun snapToolboxToNearest() {
+        val current = toolboxFractionState.floatValue
+        val nearest = ToolboxSnapFractions.minByOrNull { abs(it - current) }
+            ?: TOOLBOX_HALF_FRACTION
+        snapToolboxTo(nearest)
+    }
+
+    /** 点把手：在三档间上行切换，最大档再点回最小档（不关闭）。 */
+    fun cycleToolboxFraction() {
+        val current = toolboxFractionState.floatValue
+        val next = ToolboxSnapFractions.firstOrNull { it > current + 0.01f }
+            ?: TOOLBOX_MIN_FRACTION
+        snapToolboxTo(next)
+    }
+
     Box(Modifier.fillMaxSize()) {
         Column(
             Modifier.fillMaxSize().statusBarsPadding()
@@ -676,23 +849,20 @@ fun LabScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (onExit != null) {
-                    // 明确退出键：二级页回主页面（实验已自动保存，不丢失）
-                    Row(
-                        Modifier.height(44.dp)
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(Tokens.Colors.SurfaceVariant.copy(alpha = 0.92f))
-                            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(22.dp))
-                            .clickable { runCatching { onExit() } }
-                            .padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    // 明确退出键：二级页回主页面（实验已自动保存，不丢失）。
+                    // 独立玻璃胶囊键，弹性按压（按下压缩、松手回弹微过冲，
+                    // 松手立即触发不等动画），与右侧五键连体胶囊同高同材质。
+                    GlassCapsulePillButton(
+                        onClick = { onExit() },
+                        contentDescription = "退出实验室"
                     ) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "退出实验室",
+                            contentDescription = null,
                             tint = LabColors.TextPrimary,
                             modifier = Modifier.size(18.dp)
                         )
+                        Spacer(Modifier.width(2.dp))
                         Text(
                             "退出",
                             style = MaterialTheme.typography.labelLarge,
@@ -720,11 +890,60 @@ fun LabScreen(
                             .padding(vertical = 2.dp)
                     )
                 }
-                key(historyTick) {
-                    IconCircle(Icons.AutoMirrored.Filled.Undo, "撤销", enabled = history.canUndo) { undo() }
-                    IconCircle(Icons.AutoMirrored.Filled.Redo, "重做", enabled = history.canRedo) { redo() }
+                // 右上五键玻璃连体胶囊（袁总指定排布：撤销/重做/警示/AI/
+                // 三点）：每段 44dp 弹性按压（按下压缩、松手回弹微过冲、
+                // 松手立即触发）。警示无问题时不占位，出现时段宽弹簧
+                // 扩容、胶囊向左弹性变宽（右端 AI/三点不动，标题区
+                // weight+省略吸收；五键全占时胶囊 226dp，比旧独立圆钮
+                // 加间距更窄，标题不被过分挤压）。AI 常驻，点开画布
+                // 左下小对话窗；三点溢出菜单打开时段高亮。
+                GlassCapsule {
+                    // historyTick 只作失效信号读入（不用 key() 重挂载，
+                    // 否则撤销/重做松手回弹动画会被重挂载截断）
+                    val canUndo = remember(historyTick) { history.canUndo }
+                    val canRedo = remember(historyTick) { history.canRedo }
+                    TopBarIconSegment(
+                        Icons.AutoMirrored.Filled.Undo, "撤销", enabled = canUndo
+                    ) { undo() }
+                    TopBarIconSegment(
+                        Icons.AutoMirrored.Filled.Redo, "重做", enabled = canRedo,
+                        showDivider = true
+                    ) { redo() }
+                    // 电路问题警示号：有问题才出现并带数量角标，点开问题
+                    // 面板（Popup 锚定段下方，不参与顶栏布局）。点条目
+                    // 整组高亮、选中第一个并相机定位。
+                    CircuitDiagnosticsOverlay(
+                        circuit = circuit,
+                        solution = solution,
+                        inCapsule = true
+                    ) { issue ->
+                        diagnosticHighlightIds = issue.componentIds.toSet()
+                        issue.componentIds.firstOrNull()?.let { id ->
+                            selectedId = id
+                            selectedWireId = null
+                            focusSignal++
+                        }
+                    }
+                    LabAiChatButton(open = aiChatOpen, showDivider = true) {
+                        aiChatOpen = !aiChatOpen
+                    }
+                    TopBarIconSegment(
+                        Icons.Filled.MoreVert, "更多",
+                        active = showMoreMenu, showDivider = true
+                    ) { showMoreMenu = !showMoreMenu }
                 }
-                IconCircle(Icons.Filled.MoreVert, "更多") { showMoreMenu = !showMoreMenu }
+                // AI 对话窗覆盖层（子任务 H）：窗体锚定画布左下，避开
+                // 右上警示/右下按钮/底部操作栏；遮罩点画布空白收起
+                LabAiChatOverlay(
+                    open = aiChatOpen,
+                    onClose = { aiChatOpen = false },
+                    editor = editor,
+                    circuit = circuit,
+                    solution = solution,
+                    statusText = status.text,
+                    onOpenAiSettings = onOpenAiSettings,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
 
             // ================= 画布：铺满剩余空间（≥65%） =================
@@ -740,7 +959,7 @@ fun LabScreen(
                     circuit = circuit,
                     solution = solution,
                     positions = positions,
-                    highlightedIds = uncertainIds,
+                    highlightedIds = uncertainIds + diagnosticHighlightIds,
                     selectedId = selectedId,
                     showValues = showValues,
                     showLabels = showLabels,
@@ -788,6 +1007,9 @@ fun LabScreen(
                     deletingIds = deletingIds,
                     deletingWireIds = deletingWireIds,
                     connectedTerminalKeys = connectedKeys,
+                    onCameraTransformChanged = { scale, pan ->
+                        canvasCamera.value = scale to pan
+                    },
                     modifier = Modifier.fillMaxSize(),
                     onComponentClick = { id ->
                         selectedId = id
@@ -804,9 +1026,9 @@ fun LabScreen(
                             showHint("已选中 ${c?.label ?: id}", LabHintScope.SELECTION, id)
                         }
                     },
-                    onTerminalClick = { id, isA -> onTerminalTap(id, isA) },
-                    onTerminalDragConnect = { fromId, fromA, toId, toA ->
-                        connectTerminals(fromId, fromA, toId, toA)
+                    onTerminalClick = { id, index -> onTerminalTap(id, index) },
+                    onTerminalDragConnect = { fromId, fromIndex, toId, toIndex ->
+                        connectTerminals(fromId, fromIndex, toId, toIndex)
                     },
                     onComponentDrag = { id, pos ->
                         if (dragHistoryFor != id) {
@@ -816,8 +1038,11 @@ fun LabScreen(
                         if (pos.x.isFinite() && pos.y.isFinite()) {
                             val cur = editorState.value.component(id)
                             if (cur != null) {
-                                val nx = snapToGrid(pos.x).coerceIn(0.04f, 0.96f)
-                                val ny = snapToGrid(pos.y).coerceIn(0.05f, 0.95f)
+                                // 画布松手时已按 24dp 世界网格吸附并夹回视口，
+                                // 此处不再做归一化二次吸附（旧 0.025 步长与
+                                // 世界网格叠加会把落点再推偏一截）。
+                                val nx = pos.x.coerceIn(0.02f, 0.98f)
+                                val ny = pos.y.coerceIn(0.02f, 0.98f)
                                 if (nx != cur.x || ny != cur.y) {
                                     editorState.value = editorState.value.withComponent(
                                         cur.copy(x = nx, y = ny)
@@ -867,6 +1092,10 @@ fun LabScreen(
                         placingType?.let { type -> addComponentAt(type, pos.x, pos.y) }
                     },
                     onBackgroundClick = {
+                        // 袁总要求：工具箱改点画布空白处关闭（下拖把手
+                        // 只调大小）；连线模式下同点一并退出连线。
+                        // 详情抽屉行为不变（点空白不关详情）。
+                        if (sheet == LabSheet.TOOLBOX) sheet = LabSheet.NONE
                         if (wiringMode) {
                             // 连线模式：点空白退出（4.6），提示随模式立即清掉
                             wiringMode = false
@@ -917,14 +1146,13 @@ fun LabScreen(
                         }
                     }
                 }
-                // 右下适应/网格小图标按钮（44dp 触控）
-                Row(
-                    Modifier.align(Alignment.BottomEnd).padding(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    // 操作回显不再提示（L09）：适应/网格结果本身可见
+                // 右下适应/网格两键玻璃连体胶囊（每段 44dp 弹性按压，
+                // 网格开启时段高亮；操作回显不再提示 L09，结果本身可见）
+                GlassCapsule(Modifier.align(Alignment.BottomEnd).padding(10.dp)) {
                     CanvasIconButton("显示完整电路", active = false) { fitSignal++ }
-                    CanvasIconButton("网格", active = showGrid) { showGrid = !showGrid }
+                    CanvasIconButton("网格", active = showGrid, showDivider = true) {
+                        showGrid = !showGrid
+                    }
                 }
             }
 
@@ -1043,7 +1271,9 @@ fun LabScreen(
                 2 -> 0.95f
                 else -> 0.50f
             }
-            LabSheet.TOOLBOX -> 0.55f
+            // 工具箱高度不走此 Animatable（见下方 provider 分流），
+            // 此值仅作切到其它抽屉时弹簧起点附近的占位。
+            LabSheet.TOOLBOX -> TOOLBOX_HALF_FRACTION
             LabSheet.WIRE -> 0.30f
             LabSheet.NONE -> 0.50f
         }
@@ -1077,15 +1307,40 @@ fun LabScreen(
         if (sheetMounted) {
             Box(Modifier.align(Alignment.BottomCenter)) {
             LabBottomSheet(
-                heightFractionProvider = { animatedFractionState.value },
+                // 工具箱：高度=用户拖把手调的档位比例（layout 阶段读，
+                // 拖动只 relayout）；其余抽屉：三档弹簧 Animatable。
+                // 收起动画期间 displayedSheet 仍为工具箱，高度不跳变。
+                heightFractionProvider = {
+                    if (displayedSheet == LabSheet.TOOLBOX) {
+                        toolboxFractionState.floatValue
+                    } else {
+                        animatedFractionState.value
+                    }
+                },
                 progressProvider = { sheetProgress.value },
-                // 工具箱高度随内容自适应、去底部空白（4.9）；其余抽屉三档
-                wrapContent = displayedSheet == LabSheet.TOOLBOX,
+                // 只有工具箱可拖把手调大小；详情/参数/导线保持三档
+                // 切档+摘要档下拉关闭的原行为，不回归。
+                resizable = displayedSheet == LabSheet.TOOLBOX,
+                onResizeStart = { toolboxSnapJob?.cancel() },
+                onResizeBy = { deltaFraction ->
+                    // 跟手实时写入（不经帧门），钳制最小/最大档；
+                    // 下拖到底也只到最小档，绝不关闭。
+                    toolboxFractionState.floatValue =
+                        (toolboxFractionState.floatValue + deltaFraction)
+                            .coerceIn(TOOLBOX_MIN_FRACTION, TOOLBOX_MAX_FRACTION)
+                },
+                onResizeEnd = { snapToolboxToNearest() },
+                onHandleTap = {
+                    if (displayedSheet == LabSheet.TOOLBOX) {
+                        cycleToolboxFraction()
+                    } else {
+                        sheetTier = (sheetTier + 1).coerceAtMost(2)
+                    }
+                },
                 onTierDelta = { delta ->
                     when {
-                        // 工具箱已是内容全高：上拉无更高档，下拉直接关闭
-                        displayedSheet == LabSheet.TOOLBOX && delta < 0 ->
-                            sheet = LabSheet.NONE
+                        // 工具箱不走切档/下拉关闭（resizable 分流），
+                        // 此分支仅作防御：任何 delta 都不关工具箱。
                         displayedSheet == LabSheet.TOOLBOX -> Unit
                         delta > 0 -> sheetTier = (sheetTier + 1).coerceAtMost(2)
                         delta < 0 && sheetTier > 0 -> sheetTier--
@@ -1131,13 +1386,25 @@ fun LabScreen(
                                 rootPos.y >= canvasRootPos.y &&
                                 rootPos.y <= canvasRootPos.y + canvasSizePx.height
                             if (inCanvas) {
-                                addComponentAt(
-                                    type,
-                                    (rootPos.x - canvasRootPos.x) / canvasSizePx.width,
-                                    (rootPos.y - canvasRootPos.y) / canvasSizePx.height
+                                // 手指根坐标 -> 画布内屏幕坐标 -> 经相机逆变换
+                                // （scale/pan）到归一化世界坐标；漏掉相机时
+                                // 缩放/平移/聚焦后落点系统性偏移（修复前 bug）。
+                                val (camScale, camPan) = canvasCamera.value
+                                val normalized = CanvasCoordinates.screenToNormalized(
+                                    CanvasVec(
+                                        rootPos.x - canvasRootPos.x,
+                                        rootPos.y - canvasRootPos.y
+                                    ),
+                                    canvasSizePx.width.toFloat(),
+                                    canvasSizePx.height.toFloat(),
+                                    camScale,
+                                    CanvasVec(camPan.x, camPan.y)
                                 )
+                                addComponentAt(type, normalized.x, normalized.y)
                             } else {
-                                addComponentAt(type, 0.5f, 0.45f)
+                                // 拖放松手不在画布内 = 取消放置（修复前落到
+                                // 画布中心，与手指位置无关、像随机出现）
+                                showHint("拖到画布上松手放置元件")
                             }
                         },
                     )
@@ -1155,11 +1422,17 @@ fun LabScreen(
                                     updateParam(selected.id, key, transform)
                                 },
                                 onToggleSwitch = {
-                                    commit(
-                                        editorState.value.withComponent(
-                                            selected.copy(closed = !selected.closed)
+                                    // 单刀双掷点按切换 B/C 两路；普通开关闭合/断开
+                                    val toggled = if (
+                                        selected.type == ComponentType.SPDT_SWITCH
+                                    ) {
+                                        selected.copy(
+                                            spdtPosition = 1 - selected.spdtPosition
                                         )
-                                    )
+                                    } else {
+                                        selected.copy(closed = !selected.closed)
+                                    }
+                                    commit(editorState.value.withComponent(toggled))
                                     changedId = selected.id
                                     changedSignal++
                                 },
@@ -1192,8 +1465,8 @@ fun LabScreen(
                                 ) {
                                     Column(Modifier.weight(1f)) {
                                         Text(
-                                            "导线 $fromLabel.${if (selectedWire.fromTerminalA) "A" else "B"} — " +
-                                                "$toLabel.${if (selectedWire.toTerminalA) "A" else "B"}",
+                                            "导线 $fromLabel.${terminalLetter(selectedWire.fromIndex)} — " +
+                                                "$toLabel.${terminalLetter(selectedWire.toIndex)}",
                                             color = LabColors.TextPrimary,
                                             style = MaterialTheme.typography.titleMedium,
                                             maxLines = 1,
@@ -1606,22 +1879,40 @@ private fun labSheetContentProgress(progress: Float): Float =
  * drawBehind/layout 阶段读取，逐帧只动 transform/alpha/绘制，
  * 不重组整页：位移钳制不越过贴底位置（过冲不露底栏），微过冲
  * 表现为贴底锚定 scaleY 拉伸 + 圆角收紧，手柄/内容错峰淡入。
- * 高度三档：收起摘要 / 半屏（≤50%）/ 全屏，由
- * [heightFractionProvider] 驱动；[wrapContent] 时（工具箱）高度随
- * 内容自适应、去底部空白。拖手柄上/下切档，摘要档再下拉关闭；
- * 点手柄升一档。抽屉贴底且高度恒大于底栏，静止时完整覆盖操作栏。
+ * 高度由 [heightFractionProvider] 驱动（layout 阶段读）：详情/参数/
+ * 导线三档（收起摘要 / 半屏 / 全屏），拖手柄上/下切档、摘要档再
+ * 下拉关闭、点手柄升一档（[onTierDelta]/[onHandleTap]）。
+ * [resizable] 时（仅工具箱）：拖把手跟手实时调高度（[onResizeBy]
+ * 收到比例增量，正=变高；调用方钳制最小/最大档），松手/取消经
+ * [onResizeEnd] 弹簧吸附档位，绝不因下拖关闭；点把手经
+ * [onHandleTap] 循环档位。关闭工具箱改点画布空白处。
+ * 抽屉贴底且高度恒大于底栏，静止时完整覆盖操作栏。
  */
 @Composable
 private fun LabBottomSheet(
     heightFractionProvider: () -> Float,
     progressProvider: () -> Float,
-    wrapContent: Boolean = false,
+    resizable: Boolean = false,
+    onResizeStart: () -> Unit = {},
+    onResizeBy: (Float) -> Unit = {},
+    onResizeEnd: () -> Unit = {},
+    onHandleTap: () -> Unit = {},
     onTierDelta: (Int) -> Unit,
     onDismiss: () -> Unit,
     content: @Composable () -> Unit
 ) {
     var dragTotal by remember { mutableFloatStateOf(0f) }
     val latestOnTierDelta by androidx.compose.runtime.rememberUpdatedState(onTierDelta)
+    // 把手手势在 pointerInput(Unit) 内不重启，回调/模式一律读最新值，
+    // 抽屉内容切换（工具箱↔详情）时手势语义随之切换、不串扰。
+    val latestResizable by androidx.compose.runtime.rememberUpdatedState(resizable)
+    val latestOnResizeStart by androidx.compose.runtime.rememberUpdatedState(onResizeStart)
+    val latestOnResizeBy by androidx.compose.runtime.rememberUpdatedState(onResizeBy)
+    val latestOnResizeEnd by androidx.compose.runtime.rememberUpdatedState(onResizeEnd)
+    val latestOnHandleTap by androidx.compose.runtime.rememberUpdatedState(onHandleTap)
+    val latestHeightFraction by androidx.compose.runtime.rememberUpdatedState(
+        heightFractionProvider
+    )
     // 位移按抽屉自身高度计算；高度未测得前 alpha=0 防首帧闪现
     var sheetHeightPx by remember { mutableIntStateOf(0) }
     // 玻璃笔刷静态缓存，逐帧绘制不重复分配（路径复用同理）
@@ -1650,19 +1941,17 @@ private fun LabBottomSheet(
         )
     }
     val glassPath = remember { Path() }
-    val sizeModifier = if (wrapContent) {
-        Modifier.fillMaxWidth()
-    } else {
-        // 三档高度在 layout 阶段读弹簧值：只重新布局抽屉，不重组
-        Modifier.fillMaxWidth().layout { measurable, constraints ->
-            val fraction = heightFractionProvider().coerceIn(0.15f, 0.97f)
-            val h = (constraints.maxHeight * fraction).roundToInt()
-                .coerceIn(0, constraints.maxHeight)
-            val placeable = measurable.measure(
-                constraints.copy(minHeight = h, maxHeight = h)
-            )
-            layout(placeable.width, h) { placeable.placeRelative(0, 0) }
-        }
+    // 高度在 layout 阶段读比例值：只重新布局抽屉，不重组整页。
+    // 工具箱拖把手逐像素改比例即逐帧 relayout 跟手（不经帧门）；
+    // 内容区 weight(1f) 随高度伸缩，内部滚动吸收差值、排版不挤坏。
+    val sizeModifier = Modifier.fillMaxWidth().layout { measurable, constraints ->
+        val fraction = heightFractionProvider().coerceIn(0.15f, 0.97f)
+        val h = (constraints.maxHeight * fraction).roundToInt()
+            .coerceIn(0, constraints.maxHeight)
+        val placeable = measurable.measure(
+            constraints.copy(minHeight = h, maxHeight = h)
+        )
+        layout(placeable.width, h) { placeable.placeRelative(0, 0) }
     }
     Column(
         sizeModifier
@@ -1733,21 +2022,47 @@ private fun LabBottomSheet(
                     alpha = hp
                     translationY = (1f - hp) * 6.dp.toPx()
                 }
-                .clickable { latestOnTierDelta(1) }
+                .clickable { latestOnHandleTap() }
                 .pointerInput(Unit) {
                     detectVerticalDragGestures(
-                        onDragStart = { dragTotal = 0f },
+                        onDragStart = {
+                            dragTotal = 0f
+                            // 工具箱：打断进行中的吸附弹簧，立即跟手
+                            if (latestResizable) latestOnResizeStart()
+                        },
                         onDragEnd = {
-                            when {
-                                dragTotal < -56f -> latestOnTierDelta(1)
-                                dragTotal > 56f -> latestOnTierDelta(-1)
+                            if (latestResizable) {
+                                // 松手吸附档位，绝不因下拖关闭
+                                latestOnResizeEnd()
+                            } else {
+                                when {
+                                    dragTotal < -56f -> latestOnTierDelta(1)
+                                    dragTotal > 56f -> latestOnTierDelta(-1)
+                                }
                             }
                             dragTotal = 0f
                         },
-                        onDragCancel = { dragTotal = 0f },
+                        onDragCancel = {
+                            // 取消同样吸附回档位（不关闭、不停在半途）
+                            if (latestResizable) latestOnResizeEnd()
+                            dragTotal = 0f
+                        },
                         onVerticalDrag = { change, dragAmount ->
                             change.consume()
-                            dragTotal += dragAmount
+                            if (latestResizable) {
+                                // 像素增量→比例增量：整屏高≈抽屉高/当前
+                                // 比例；上拖（dragAmount<0）变高。直接
+                                // 写入高度状态，layout 阶段读取跟手。
+                                val fraction = latestHeightFraction()
+                                if (sheetHeightPx > 0 && fraction > 0.05f &&
+                                    fraction.isFinite() && dragAmount.isFinite()
+                                ) {
+                                    val parentHeightPx = sheetHeightPx / fraction
+                                    latestOnResizeBy(-dragAmount / parentHeightPx)
+                                }
+                            } else {
+                                dragTotal += dragAmount
+                            }
                         }
                     )
                 },
@@ -1778,13 +2093,11 @@ private fun LabBottomSheet(
             alpha = cp
             translationY = (1f - cp) * 14.dp.toPx()
         }
-        if (wrapContent) {
-            Box(Modifier.fillMaxWidth().then(contentModifier)) { content() }
-        } else {
-            Box(
-                Modifier.fillMaxWidth().weight(1f).then(contentModifier)
-            ) { content() }
-        }
+        // 内容区占满把手以下全部高度：工具箱调高/调矮时滚动区随之
+        // 伸缩（最小档靠内部滚动看全网格），其余抽屉行为不变。
+        Box(
+            Modifier.fillMaxWidth().weight(1f).then(contentModifier)
+        ) { content() }
     }
 }
 
@@ -1798,7 +2111,10 @@ private fun ToolboxContent(
     onDropType: (ComponentType, Offset) -> Unit
 ) {
     Column(
-        Modifier.fillMaxWidth().heightIn(max = 560.dp)
+        // 高度跟随抽屉档位（拖把手调大小）：占满内容区、内部滚动，
+        // 最小档标题+至少一行元件可见、其余滚动到达，文字不截断；
+        // 拉高则一屏多看几行，不再有固定 560dp 上限留空白。
+        Modifier.fillMaxWidth().fillMaxHeight()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 14.dp).padding(bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1824,28 +2140,43 @@ private fun ToolboxContent(
             fontWeight = FontWeight.SemiBold
         )
         WiringToolRow(active = wiringMode) { onPickType(ComponentType.WIRE) }
-        Text(
-            "元件",
-            color = LabColors.TextTertiary,
-            style = Tokens.Type.caption,
-            fontWeight = FontWeight.SemiBold
+        // 元件分两组（工具箱可滚动，元件增多不挤压画布）：常用 + 九年级常见
+        val commonTypes = listOf(
+            ComponentType.POWER_SOURCE, ComponentType.SWITCH, ComponentType.RESISTOR,
+            ComponentType.LAMP, ComponentType.RHEOSTAT, ComponentType.AMMETER,
+            ComponentType.VOLTMETER
         )
-        val componentTypes = ComponentType.entries.filter { it != ComponentType.WIRE }
-        for (rowTypes in componentTypes.chunked(3)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                for (type in rowTypes) {
-                    ToolItem(
-                        type = type,
-                        active = placingType == type,
-                        modifier = Modifier.weight(1f).height(92.dp),
-                        onTap = { onPickType(type) },
-                        onDropAtRoot = { rootPos -> onDropType(type, rootPos) }
-                    )
+        val moreTypes = listOf(
+            ComponentType.MOTOR, ComponentType.LED, ComponentType.BELL,
+            ComponentType.SPDT_SWITCH, ComponentType.BATTERY_PACK,
+            ComponentType.RESISTANCE_BOX
+        )
+        for ((groupTitle, groupTypes) in listOf(
+            "常用元件" to commonTypes,
+            "更多元件（九年级常见）" to moreTypes
+        )) {
+            Text(
+                groupTitle,
+                color = LabColors.TextTertiary,
+                style = Tokens.Type.caption,
+                fontWeight = FontWeight.SemiBold
+            )
+            for (rowTypes in groupTypes.chunked(3)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    for (type in rowTypes) {
+                        ToolItem(
+                            type = type,
+                            active = placingType == type,
+                            modifier = Modifier.weight(1f).height(92.dp),
+                            onTap = { onPickType(type) },
+                            onDropAtRoot = { rootPos -> onDropType(type, rootPos) }
+                        )
+                    }
+                    repeat(3 - rowTypes.size) { Spacer(Modifier.weight(1f)) }
                 }
-                repeat(3 - rowTypes.size) { Spacer(Modifier.weight(1f)) }
             }
         }
         // 示例/自动整理/清空已收进溢出菜单，工具箱不再放快捷按钮（4.9）
@@ -2188,6 +2519,23 @@ private fun ReadingsTable(
                                 val sub = when (c.type) {
                                     ComponentType.SWITCH ->
                                         if (c.closed) "已闭合" else "已断开"
+                                    ComponentType.SPDT_SWITCH ->
+                                        if (c.spdtPosition == 1) "公共端接 C 路" else "公共端接 B 路"
+                                    ComponentType.MOTOR -> r?.let {
+                                        if (abs(it.current) > 0.01) {
+                                            "转动中 · 转速与电流相关"
+                                        } else "未转动"
+                                    }
+                                    ComponentType.BELL -> r?.let {
+                                        if (abs(it.current) > 0.02) "响铃中" else "未响铃"
+                                    }
+                                    ComponentType.LED -> r?.let {
+                                        if (it.current > 1e-6) "正向导通 · 发光" else "截止（不发光）"
+                                    }
+                                    ComponentType.BATTERY_PACK ->
+                                        "${c.batteryCells} 节 · ${fmt(c.batteryCells * 1.5)} V"
+                                    ComponentType.RESISTANCE_BOX ->
+                                        "阻值 ${fmt(c.resistance)} Ω"
                                     ComponentType.VOLTMETER -> r?.let {
                                         "读数 ${fmt(abs(it.voltage))} V"
                                     }
@@ -2325,8 +2673,8 @@ private fun ExplanationCards(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            "$fromLabel.${if (wire.fromTerminalA) "A" else "B"} ─ " +
-                                "$toLabel.${if (wire.toTerminalA) "A" else "B"}",
+                            "$fromLabel.${terminalLetter(wire.fromIndex)} ─ " +
+                                "$toLabel.${terminalLetter(wire.toIndex)}",
                             color = LabColors.TextSecondary,
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.weight(1f)
@@ -2739,25 +3087,23 @@ private fun CoachMarkOverlay(
 
 // ==================== 画布图标按钮 ====================
 
-/** 画布右下小图标按钮：44dp 触控，图标手绘（适应=四角框，网格=井字线）。 */
+/**
+ * 画布右下胶囊段按钮：44dp 触控、弹性按压，图标手绘
+ * （适应=四角框，网格=井字线）；[active] 时青蓝段底+描边高亮。
+ */
 @Composable
 private fun CanvasIconButton(
     description: String,
     active: Boolean,
+    showDivider: Boolean = false,
     onClick: () -> Unit
 ) {
-    Box(
-        Modifier.size(44.dp)
-            .clip(CircleShape)
-            .background(Tokens.Colors.Background.copy(alpha = 0.85f))
-            .border(
-                1.dp,
-                if (active) Tokens.Colors.Selected.copy(alpha = 0.8f)
-                else Color.White.copy(alpha = 0.14f),
-                CircleShape
-            )
-            .clickable { runCatching { onClick() } },
-        contentAlignment = Alignment.Center
+    GlassCapsuleSegment(
+        onClick = onClick,
+        active = active,
+        activeColor = Tokens.Colors.Selected,
+        showDivider = showDivider,
+        contentDescription = description
     ) {
         val tint = if (active) Tokens.Colors.Selected else LabColors.TextPrimary
         Canvas(Modifier.size(22.dp)) {
@@ -2830,8 +3176,10 @@ private fun ParameterPanel(
                 Text(
                     when {
                         shortCircuit -> "短路：请断开开关，或删除造成短接的导线"
-                        connectedCount == 2 -> "两端均已连接 · 读数按当前连接计算"
-                        connectedCount == 1 -> "尚有一个端子未连接（空心圆圈）"
+                        connectedCount >= c.terminalCount ->
+                            "端子均已连接 · 读数按当前连接计算"
+                        connectedCount > 0 ->
+                            "已连接 $connectedCount/${c.terminalCount} 个端子（空心圆圈为未连接）"
                         else -> "尚未接线：将端子拖至其他元件的端子"
                     },
                     color = if (shortCircuit) LabColors.Danger else LabColors.TextSecondary,
@@ -2870,6 +3218,31 @@ private fun ParameterPanel(
                 )
                 ComponentType.AMMETER -> ReadingTile("量程上限", "3 A", Modifier.weight(1f))
                 ComponentType.VOLTMETER -> ReadingTile("量程上限", "15 V", Modifier.weight(1f))
+                ComponentType.MOTOR -> ReadingTile(
+                    "状态",
+                    if ((resultCurrent?.let { abs(it) } ?: 0.0) > 0.01) "转动中" else "未转动",
+                    Modifier.weight(1f)
+                )
+                ComponentType.BELL -> ReadingTile(
+                    "状态",
+                    if ((resultCurrent?.let { abs(it) } ?: 0.0) > 0.02) "响铃中" else "未响铃",
+                    Modifier.weight(1f)
+                )
+                ComponentType.LED -> ReadingTile(
+                    "状态",
+                    if ((resultCurrent ?: 0.0) > 1e-6) "发光" else "截止",
+                    Modifier.weight(1f)
+                )
+                ComponentType.BATTERY_PACK -> ReadingTile(
+                    "节数", "${c.batteryCells} 节", Modifier.weight(1f)
+                )
+                ComponentType.RESISTANCE_BOX -> ReadingTile(
+                    "阻值", "${fmt(c.resistance)} Ω", Modifier.weight(1f)
+                )
+                ComponentType.SPDT_SWITCH -> ReadingTile(
+                    "接通", if (c.spdtPosition == 1) "A—C 路" else "A—B 路",
+                    Modifier.weight(1f)
+                )
                 else -> Unit
             }
         }
@@ -2962,9 +3335,13 @@ private fun ParameterPanel(
                 val ratio = if (c.ratedPower > 0.01 && resultPower != null) {
                     abs(resultPower) / c.ratedPower
                 } else 0.0
+                // 亮度百分比与画布柔光同源（powerVisual，子任务 J）
+                val brightnessPct = powerVisual(
+                    c.type, resultPower, resultCurrent ?: 0.0, c.ratedPower
+                )?.let { (it.level * 100).toInt() } ?: 0
                 Text(
                     "当前功率 ${resultPower?.let { fmt(abs(it)) } ?: "—"} W，" +
-                        "是额定功率的 ${(ratio * 100).toInt()}%" +
+                        "是额定功率的 ${(ratio * 100).toInt()}%，亮度约 $brightnessPct%" +
                         "（实际功率越大，灯泡越亮${if (ratio > 1.05) "，已经超过正常功率了！" else ""}）；" +
                         "灯丝电阻 R=U额²/P额=${fmt(c.resistance)} Ω",
                     color = if (ratio > 1.05) LabColors.Danger else LabColors.TextSecondary,
@@ -3040,6 +3417,204 @@ private fun ParameterPanel(
                     rangeText = "量程 0–15 V，应并联在被测元件两端；通过电压表的电流近似为 0。"
                 )
             }
+            ComponentType.MOTOR -> {
+                ParamSlider(
+                    key = "${c.id}-motorResistance",
+                    title = "电动机等效电阻",
+                    valueText = "${fmt(c.resistance)} Ω",
+                    value = c.resistance.toFloat(),
+                    range = 1f..100f,
+                    step = 1f,
+                    unit = "Ω"
+                ) { v ->
+                    onParam("${c.id}-motorResistance") {
+                        it.copy(resistance = roundStep(v, 1.0).coerceIn(1.0, 100.0))
+                    }
+                }
+                val i = resultCurrent?.let { abs(it) } ?: 0.0
+                val speedPct = powerVisual(
+                    c.type, resultPower, resultCurrent ?: 0.0, c.ratedPower
+                )?.let { (it.level * 100).toInt() } ?: 0
+                Text(
+                    if (i > 0.01) {
+                        "转动中：电流 ${fmt(i)} A，实际功率越大转得越快" +
+                            "（画布转速指示约 $speedPct%，相对指示非真实标定）。" +
+                            "等效电阻模型：电能一部分转化为机械能。"
+                    } else {
+                        "未转动：电路未通电或电流过小。等效电阻模型，通电后功率越大转得越快。"
+                    },
+                    color = LabColors.TextSecondary,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
+            ComponentType.LED -> {
+                ParamSlider(
+                    key = "${c.id}-ledForwardVoltage",
+                    title = "正向导通电压（简化模型）",
+                    valueText = "${fmt(c.ledForwardVoltage)} V",
+                    value = c.ledForwardVoltage.toFloat(),
+                    range = 0.5f..4f,
+                    step = 0.1f,
+                    unit = "V"
+                ) { v ->
+                    onParam("${c.id}-ledForwardVoltage") {
+                        it.copy(
+                            ledForwardVoltage = roundStep(v, 0.1).coerceIn(0.5, 4.0)
+                        )
+                    }
+                }
+                ParamSlider(
+                    key = "${c.id}-ledResistance",
+                    title = "等效电阻",
+                    valueText = "${fmt(c.resistance)} Ω",
+                    value = c.resistance.toFloat(),
+                    range = 1f..100f,
+                    step = 1f,
+                    unit = "Ω"
+                ) { v ->
+                    onParam("${c.id}-ledResistance") {
+                        it.copy(resistance = roundStep(v, 1.0).coerceIn(1.0, 100.0))
+                    }
+                }
+                val i = resultCurrent ?: 0.0
+                val ledPct = powerVisual(
+                    c.type, resultPower, i, c.ratedPower
+                )?.let { (it.level * 100).toInt() } ?: 0
+                Text(
+                    "简化模型：正向电压超过导通电压（约 2 V）才导通发光，" +
+                        "电流 I=(U−${fmt(c.ledForwardVoltage)} V)/${fmt(c.resistance)} Ω；" +
+                        "反向或电压不足时截止，电流为 0。长脚为正极（A 端）。" +
+                        if (i > 1e-6) {
+                            "当前正向导通，电流 ${fmt(i)} A，亮度约 $ledPct%（电流越大越亮）。"
+                        } else "当前截止，不发光（检查正负极方向与电压）。",
+                    color = LabColors.TextSecondary,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
+            ComponentType.BELL -> {
+                ParamSlider(
+                    key = "${c.id}-bellResistance",
+                    title = "电铃等效电阻",
+                    valueText = "${fmt(c.resistance)} Ω",
+                    value = c.resistance.toFloat(),
+                    range = 1f..100f,
+                    step = 1f,
+                    unit = "Ω"
+                ) { v ->
+                    onParam("${c.id}-bellResistance") {
+                        it.copy(resistance = roundStep(v, 1.0).coerceIn(1.0, 100.0))
+                    }
+                }
+                val i = resultCurrent?.let { abs(it) } ?: 0.0
+                val bellPct = powerVisual(
+                    c.type, resultPower, resultCurrent ?: 0.0, c.ratedPower
+                )?.let { (it.level * 100).toInt() } ?: 0
+                Text(
+                    if (i > 0.02) {
+                        "响铃中：电流 ${fmt(i)} A，实际功率越大振动和声波越强" +
+                            "（画布强度指示约 $bellPct%；等效电阻模型，电流过小则不响）。"
+                    } else {
+                        "未响铃：电流 ${fmt(i)} A 过小或电路未接通（等效电阻模型）。"
+                    },
+                    color = LabColors.TextSecondary,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
+            ComponentType.SPDT_SWITCH -> {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (c.spdtPosition == 1) {
+                            "公共端 A 接通 C 路（B 路断开）"
+                        } else {
+                            "公共端 A 接通 B 路（C 路断开）"
+                        },
+                        color = LabColors.Primary,
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    LabChip(
+                        if (c.spdtPosition == 1) "切换到 B 路" else "切换到 C 路"
+                    ) { onToggleSwitch() }
+                }
+                Text(
+                    "三端元件：A 为公共端，B/C 为两路触点，任一时刻只接通一路。" +
+                        "把两路分别接不同用电器，点按切换即可比较两条支路。",
+                    color = LabColors.TextSecondary,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
+            ComponentType.BATTERY_PACK -> {
+                ParamSlider(
+                    key = "${c.id}-batteryCells",
+                    title = "干电池节数（每节 1.5 V）",
+                    valueText = "${c.batteryCells} 节 · ${fmt(c.batteryCells * 1.5)} V",
+                    value = c.batteryCells.toFloat(),
+                    range = 1f..8f,
+                    step = 1f,
+                    unit = "节"
+                ) { v ->
+                    onParam("${c.id}-batteryCells") {
+                        val cells = roundStep(v, 1.0).toInt().coerceIn(1, 8)
+                        it.copy(batteryCells = cells, voltage = cells * 1.5)
+                    }
+                }
+                Text(
+                    "电池组电压 = 节数 × 1.5 V = ${fmt(c.batteryCells * 1.5)} V；" +
+                        "输出电流 ${resultCurrent?.let { fmt(abs(it)) } ?: "—"} A。" +
+                        "串联节数越多，电压越高。",
+                    color = LabColors.TextSecondary,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
+            ComponentType.RESISTANCE_BOX -> {
+                // 档位步进：×1000/×100/×10/×1 四档旋钮式增减（0–9999Ω）
+                Text(
+                    "当前阻值 ${fmt(c.resistance)} Ω（档位 0–9999 Ω）",
+                    color = LabColors.Primary,
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    for (stepValue in listOf(1000, 100, 10, 1)) {
+                        LabChip("−$stepValue") {
+                            onParam("${c.id}-resistanceBox") {
+                                it.copy(
+                                    resistance = (it.resistance - stepValue)
+                                        .coerceIn(0.0, 9999.0)
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    for (stepValue in listOf(1, 10, 100, 1000)) {
+                        LabChip("+$stepValue") {
+                            onParam("${c.id}-resistanceBox") {
+                                it.copy(
+                                    resistance = (it.resistance + stepValue)
+                                        .coerceIn(0.0, 9999.0)
+                                )
+                            }
+                        }
+                    }
+                }
+                Text(
+                    "电阻箱靠旋钮档位改变阻值；阻值为 0 Ω 时相当于导线，注意避免短路。" +
+                        "通过电流 ${resultCurrent?.let { fmt(abs(it)) } ?: "—"} A。",
+                    color = LabColors.TextSecondary,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
             ComponentType.WIRE -> Text(
                 "这是旧存档中的导线元件：电阻近似为 0，直接连通两个端子；新建连接请使用「连线」拖动端子。画布上的导线可点选删除。",
                 color = LabColors.TextSecondary,
@@ -3106,6 +3681,25 @@ private fun paramWarnings(
         ComponentType.VOLTMETER -> {
             if (voltage != null && abs(voltage) > 15.0) {
                 out += "电压 ${fmt(abs(voltage))} V 超过电压表量程（0–15 V）。"
+            }
+        }
+        ComponentType.BATTERY_PACK -> {
+            if (current != null && abs(current) > 3.0) {
+                out += "输出电流 ${fmt(abs(current))} A 过大，请检查是否短路或电阻过小。"
+            }
+        }
+        ComponentType.LED -> {
+            if (current != null && current > 0.1) {
+                out += "LED 电流 ${fmt(current)} A 偏大（一般不超过约 0.02–0.05 A），" +
+                    "实际电路需串联限流电阻。"
+            }
+            if (voltage != null && voltage < -5.0) {
+                out += "LED 反向电压 ${fmt(abs(voltage))} V 过高，实际可能击穿损坏。"
+            }
+        }
+        ComponentType.RESISTANCE_BOX -> {
+            if (c.resistance <= 0.0) {
+                out += "电阻箱阻值为 0 Ω，相当于导线，注意避免短路。"
             }
         }
         else -> Unit
@@ -3369,7 +3963,11 @@ private fun ToolItem(
     onDropAtRoot: (Offset) -> Unit
 ) {
     val density = LocalDensity.current
-    var rootCenter by remember { mutableStateOf(Offset.Zero) }
+    var rootTopLeft by remember { mutableStateOf(Offset.Zero) }
+    var itemSize by remember { mutableStateOf(IntSize.Zero) }
+    // 抓取点在元件项内的偏移：拖动幽灵中心对准手指、落点按手指位置算，
+    // 修复前按项中心落点，抓边缘时落点偏离手指达半个项宽。
+    var grabOffset by remember { mutableStateOf(Offset.Zero) }
     var dragTotal by remember { mutableStateOf(Offset.Zero) }
     var dragging by remember { mutableStateOf(false) }
     var suppressTapUntil by remember { mutableLongStateOf(0L) }
@@ -3379,12 +3977,18 @@ private fun ToolItem(
     Column(
         modifier
             .onGloballyPositioned {
-                rootCenter = it.positionInRoot() +
-                    Offset(it.size.width / 2f, it.size.height / 2f)
+                rootTopLeft = it.positionInRoot()
+                itemSize = it.size
             }
             .graphicsLayer {
-                translationX = if (dragging) dragTotal.x else 0f
-                translationY = if (dragging) dragTotal.y else 0f
+                // 幽灵中心对准手指：平移 = 手指位移 + 抓取偏移 - 项中心偏移
+                val centerOffset = Offset(itemSize.width / 2f, itemSize.height / 2f)
+                translationX = if (dragging) {
+                    dragTotal.x + grabOffset.x - centerOffset.x
+                } else 0f
+                translationY = if (dragging) {
+                    dragTotal.y + grabOffset.y - centerOffset.y
+                } else 0f
                 val s = if (dragging) 1.08f else 1f
                 scaleX = s; scaleY = s
                 alpha = if (dragging) 0.92f else 1f
@@ -3404,15 +4008,21 @@ private fun ToolItem(
                 // 连线模式项只点选开关，不拖放（不再放置导线元件）
                 if (!isWireMode) {
                     detectDragGestures(
-                        onDragStart = { dragging = true; dragTotal = Offset.Zero },
+                        onDragStart = { offset ->
+                            dragging = true
+                            dragTotal = Offset.Zero
+                            grabOffset = offset
+                        },
                         onDragEnd = {
                             val total = dragTotal
+                            val fingerRoot = rootTopLeft + grabOffset + total
                             dragging = false
                             dragTotal = Offset.Zero
                             val threshold = with(density) { 36.dp.toPx() }
                             if (total.getDistance() > threshold) {
                                 suppressTapUntil = System.currentTimeMillis() + 450L
-                                runCatching { onDropAtRoot(rootCenter + total) }
+                                // 落点 = 松手手指根坐标（元件中心对准手指）
+                                runCatching { onDropAtRoot(fingerRoot) }
                             }
                         },
                         onDragCancel = { dragging = false; dragTotal = Offset.Zero },
@@ -3553,6 +4163,114 @@ private fun ToolIcon(type: ComponentType, accent: Color, modifier: Modifier = Mo
                     )
                 )
             }
+            ComponentType.MOTOR -> {
+                leads()
+                val r = 12.dp.toPx()
+                val center = Offset(size.width / 2, cy)
+                drawCircle(Tokens.Colors.CardSurface, r, center)
+                drawCircle(ink, r, center, style = Stroke(w))
+                val layout = textMeasurer.measure(
+                    "M",
+                    androidx.compose.ui.text.TextStyle(
+                        color = ink, fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
+                    )
+                )
+                drawText(
+                    layout,
+                    topLeft = Offset(
+                        center.x - layout.size.width / 2f,
+                        center.y - layout.size.height / 2f
+                    )
+                )
+            }
+            ComponentType.LED -> {
+                leads()
+                val cx = size.width / 2
+                val triHalf = 10.dp.toPx()
+                val path = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(cx - 8.dp.toPx(), cy - triHalf)
+                    lineTo(cx - 8.dp.toPx(), cy + triHalf)
+                    lineTo(cx + 5.dp.toPx(), cy)
+                    close()
+                }
+                drawPath(path, ink, style = Stroke(w))
+                drawLine(
+                    ink, Offset(cx + 5.dp.toPx(), cy - triHalf),
+                    Offset(cx + 5.dp.toPx(), cy + triHalf), w + 0.6f, StrokeCap.Round
+                )
+                // 发光箭头
+                for (dx in listOf(-4f, 4f)) {
+                    val sx = cx + dx.dp.toPx()
+                    val sy = cy - 11.dp.toPx()
+                    drawLine(
+                        ink, Offset(sx, sy),
+                        Offset(sx + 6.dp.toPx(), sy - 6.dp.toPx()), w * 0.9f, StrokeCap.Round
+                    )
+                }
+            }
+            ComponentType.BELL -> {
+                leads()
+                val r = 11.dp.toPx()
+                val center = Offset(size.width / 2, cy)
+                drawArc(
+                    color = ink, startAngle = 180f, sweepAngle = 180f,
+                    useCenter = false,
+                    topLeft = center - Offset(r, r),
+                    size = Size(r * 2, r * 2),
+                    style = Stroke(w)
+                )
+                drawLine(
+                    ink, center + Offset(-r, 0f), center + Offset(r, 0f),
+                    w, StrokeCap.Round
+                )
+                drawCircle(ink, 2.6.dp.toPx(), center + Offset(0f, 8.dp.toPx()))
+            }
+            ComponentType.SPDT_SWITCH -> {
+                // 公共端左、两触点右上/右下，闸刀接上路示意
+                drawLine(ink, left, bodyL, w, StrokeCap.Round)
+                val contactB = Offset(bodyR.x, cy - 10.dp.toPx())
+                val contactC = Offset(bodyR.x, cy + 10.dp.toPx())
+                drawLine(ink, contactB, Offset(right.x, contactB.y), w, StrokeCap.Round)
+                drawLine(ink, contactC, Offset(right.x, contactC.y), w, StrokeCap.Round)
+                drawCircle(ink, 2.6.dp.toPx(), bodyL)
+                drawCircle(ink, 2.6.dp.toPx(), contactB)
+                drawCircle(ink, 2.6.dp.toPx(), contactC)
+                drawLine(ink, bodyL, contactB, w + 0.6f, StrokeCap.Round)
+            }
+            ComponentType.BATTERY_PACK -> {
+                leads()
+                // 三节长短极板示意
+                var x = size.width * 0.34f
+                repeat(3) {
+                    drawLine(
+                        ink, Offset(x, cy - 11.dp.toPx()),
+                        Offset(x, cy + 11.dp.toPx()), w, StrokeCap.Round
+                    )
+                    drawLine(
+                        ink, Offset(x + 5.dp.toPx(), cy - 6.dp.toPx()),
+                        Offset(x + 5.dp.toPx(), cy + 6.dp.toPx()),
+                        3.4.dp.toPx(), StrokeCap.Round
+                    )
+                    x += 11.dp.toPx()
+                }
+                drawLine(ink, bodyL, Offset(size.width * 0.34f, cy), w, StrokeCap.Round)
+                drawLine(ink, Offset(x - 6.dp.toPx(), cy), bodyR, w, StrokeCap.Round)
+            }
+            ComponentType.RESISTANCE_BOX -> {
+                leads()
+                val rectSize = Size(bodyR.x - bodyL.x, 16.dp.toPx())
+                val rectTopLeft = Offset(bodyL.x, cy - rectSize.height / 2)
+                drawRect(Tokens.Colors.Surface, rectTopLeft, rectSize)
+                drawRect(ink, rectTopLeft, rectSize, style = Stroke(w))
+                val center = Offset(size.width / 2, cy)
+                drawCircle(ink, 5.dp.toPx(), center, style = Stroke(w))
+                drawLine(
+                    ink, center, center + Offset(3.5.dp.toPx(), -3.5.dp.toPx()),
+                    w, StrokeCap.Round
+                )
+            }
             ComponentType.WIRE -> {
                 // 连线模式：两端子空心环 + 横平竖直折线
                 val midX = size.width / 2
@@ -3585,14 +4303,14 @@ private fun circuitStatus(editor: EditorState, solution: CircuitSolution): LabSt
     }
     if (anyCurrent) {
         val totalPower = editor.components
-            .filter { it.type == ComponentType.POWER_SOURCE }
+            .filter { it.type.isSource }
             .sumOf { abs(solution.results[it.id]?.power ?: 0.0) }
         return LabStatus(
             if (totalPower > 0.01) "通电 · ${fmt(totalPower)} W" else "通电",
             LabColors.Primary
         )
     }
-    if (editor.components.none { it.type == ComponentType.POWER_SOURCE }) {
+    if (editor.components.none { it.type.isSource }) {
         return LabStatus("尚无电源", LabColors.TextSecondary)
     }
     val openSwitch = editor.components.any {
@@ -3696,6 +4414,35 @@ private fun StatusPill(status: LabStatus) {
     }
 }
 
+/**
+ * 顶栏玻璃连体胶囊内图标段（撤销/重做/三点）：44dp 弹性按压；
+ * 禁用态（无历史）图标弱化但仍在玻璃胶囊内、不响应按压；
+ * [active] 为溢出菜单打开态段高亮。
+ */
+@Composable
+private fun TopBarIconSegment(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String,
+    enabled: Boolean = true,
+    active: Boolean = false,
+    showDivider: Boolean = false,
+    onClick: () -> Unit
+) {
+    GlassCapsuleSegment(
+        onClick = onClick,
+        enabled = enabled,
+        active = active,
+        showDivider = showDivider,
+        contentDescription = description
+    ) {
+        Icon(
+            icon, contentDescription = null,
+            tint = if (enabled) LabColors.TextPrimary else LabColors.TextTertiary,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
 @Composable
 private fun IconCircle(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -3747,6 +4494,12 @@ private fun typeName(type: ComponentType): String = when (type) {
     ComponentType.AMMETER -> "电流表"
     ComponentType.VOLTMETER -> "电压表"
     ComponentType.WIRE -> "导线"
+    ComponentType.MOTOR -> "电动机"
+    ComponentType.LED -> "LED发光二极管"
+    ComponentType.BELL -> "电铃"
+    ComponentType.SPDT_SWITCH -> "单刀双掷开关"
+    ComponentType.BATTERY_PACK -> "电池组"
+    ComponentType.RESISTANCE_BOX -> "电阻箱"
 }
 
 private fun typeSpec(type: ComponentType): String = when (type) {
@@ -3758,6 +4511,12 @@ private fun typeSpec(type: ComponentType): String = when (type) {
     ComponentType.AMMETER -> "量程 0–3 A"
     ComponentType.VOLTMETER -> "量程 0–15 V"
     ComponentType.WIRE -> "电阻近似为 0"
+    ComponentType.MOTOR -> "等效电阻 10 Ω"
+    ComponentType.LED -> "导通约 2 V · 单向"
+    ComponentType.BELL -> "等效电阻 20 Ω"
+    ComponentType.SPDT_SWITCH -> "三端 · 切换两路"
+    ComponentType.BATTERY_PACK -> "4 节 · 6 V"
+    ComponentType.RESISTANCE_BOX -> "0–9999 Ω 档位"
 }
 
 private fun typeAccent(type: ComponentType): Color = when (type) {
@@ -3770,6 +4529,12 @@ private fun typeAccent(type: ComponentType): Color = when (type) {
     ComponentType.AMMETER -> LabColors.Primary
     ComponentType.VOLTMETER -> LabColors.Secondary
     ComponentType.WIRE -> Tokens.Colors.Selected
+    ComponentType.MOTOR -> LabColors.Primary
+    ComponentType.LED -> Tokens.Colors.LampWarm
+    ComponentType.BELL -> LabColors.Secondary
+    ComponentType.SPDT_SWITCH -> LabColors.Primary
+    ComponentType.BATTERY_PACK -> LabColors.Secondary
+    ComponentType.RESISTANCE_BOX -> LabColors.Primary
 }
 
 private fun labelPrefix(type: ComponentType): String = when (type) {
@@ -3781,12 +4546,18 @@ private fun labelPrefix(type: ComponentType): String = when (type) {
     ComponentType.AMMETER -> "A"
     ComponentType.VOLTMETER -> "V"
     ComponentType.WIRE -> "W"
+    ComponentType.MOTOR -> "M"
+    ComponentType.LED -> "LED"
+    ComponentType.BELL -> "铃"
+    ComponentType.SPDT_SWITCH -> "S"
+    ComponentType.BATTERY_PACK -> "电池组"
+    ComponentType.RESISTANCE_BOX -> "R箱"
 }
 
 private fun nextLabel(state: EditorState, type: ComponentType): String {
     val prefix = labelPrefix(type)
     val existing = state.components.map { it.label }.toSet()
-    if (prefix !in existing && type == ComponentType.POWER_SOURCE) return prefix
+    if (prefix !in existing && type.isSource) return prefix
     var n = 1
     while ("$prefix$n" in existing) n++
     return "$prefix$n"

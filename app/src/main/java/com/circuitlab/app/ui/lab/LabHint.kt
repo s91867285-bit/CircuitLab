@@ -101,3 +101,7 @@ fun isLabHintStale(
 /** 待连端子属主编码（与 [isLabHintStale] 的 pendingOwnerId 对应）。 */
 fun pendingHintOwner(componentId: String, isA: Boolean): String =
     "$componentId#${if (isA) "A" else "B"}"
+
+/** 待连端子属主编码（序号版，含单刀双掷 C 端）。 */
+fun pendingHintOwner(componentId: String, index: Int): String =
+    "$componentId#${when (index) { 0 -> "A"; 2 -> "C"; else -> "B" }}"

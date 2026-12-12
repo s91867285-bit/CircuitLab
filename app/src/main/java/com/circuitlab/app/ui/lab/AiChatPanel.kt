@@ -1,0 +1,931 @@
+package com.circuitlab.app.ui.lab
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.min
+import com.circuitlab.app.ai.AIConfig
+import com.circuitlab.app.ai.AIConfigStore
+import com.circuitlab.app.ai.AIError
+import com.circuitlab.app.ai.AIRequest
+import com.circuitlab.app.ai.AIService
+import com.circuitlab.app.ai.validateBaseUrl
+import com.circuitlab.app.domain.analysis.CircuitDiagnostics
+import com.circuitlab.app.domain.analysis.DynamicAnalyzer
+import com.circuitlab.app.domain.model.Circuit
+import com.circuitlab.app.domain.model.CircuitFault
+import com.circuitlab.app.domain.model.CircuitSolution
+import com.circuitlab.app.domain.model.ComponentType
+import com.circuitlab.app.domain.model.isSource
+import com.circuitlab.app.ui.editor.EditorState
+import com.circuitlab.app.ui.editor.PlacedComponent
+import com.circuitlab.app.ui.editor.terminalLetter
+import com.circuitlab.app.ui.glass.AppSettings
+import com.circuitlab.app.ui.glass.GlassCapsuleSegment
+import com.circuitlab.app.ui.perf.FrameRateManager
+import com.circuitlab.app.ui.theme.LabColors
+import com.circuitlab.app.ui.theme.Tokens
+import java.util.Locale
+import kotlin.math.abs
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+* 实验室 AI 对话（子任务 H）：顶栏撤销键同排的 AI 标志常驻，点开在画布
+* 左下展开玻璃小对话窗（避开右上角电路问题警示、右下适应/网格按钮与
+* 底部操作栏），可就当前电路连续追问。
+*
+* - 每次发送都带发送时刻的电路摘要快照（元件/参数/连接/串并联结构/
+* 引擎读数 U·I·P/故障与诊断），数值以本地引擎为准并在提示词中明示；
+* 多轮上下文以对话记录文本形式随请求发出（现有 AIRequest 为单轮
+* system+user 结构，不改 AI 层接口）。
+* - AI 未启用/无 Key/模型或 Base URL 不完整时窗内明确提示并给「去 AI
+* 设置」入口（回调不可达时给文字指引），绝不假装回答；同时可查看
+* 本地读数摘要（明确标注非 AI 回答，离线可用）。
+* - 会话保存在进程内单例：关闭对话窗、退出实验室再进入都不丢；
+* 杀进程后清空（不落盘，避免把对话写进实验存档）。窗内可手动清空。
+* - 展开/收起用与工具箱抽屉同级的弹簧（阻尼 0.72 微过冲、过帧门、
+* 中途反向速度连续）；点画布空白（遮罩）/关闭键/系统返回收起；
+* 输入区 imePadding 抬升，键盘弹出不遮输入框。
+*/
+
+/** 一条对话消息；[failed] 的用户消息带错误说明与重试入口。 */
+internal data class LabAiChatMessage(
+    val id: Long,
+    val fromUser: Boolean,
+    val text: String,
+    /** 本地读数摘要（非 AI 回答），UI 上明确标注。 */
+    val local: Boolean = false,
+    val failed: Boolean = false,
+    val errorText: String? = null
+)
+
+/** 进程内会话：实验室页不保活，状态不能只放 remember（同自动保存的理由）。 */
+private object LabAiChatSession {
+    val messages = mutableStateListOf<LabAiChatMessage>()
+    var draft by mutableStateOf("")
+    var nextId = 1L
+}
+
+internal sealed interface LabAiConfigState {
+    data object Checking: LabAiConfigState
+    data class Ready(val providerName: String, val model: String): LabAiConfigState
+    data class NotReady(val reason: String): LabAiConfigState
+}
+
+/** 配置就绪判定（纯逻辑）：与 AIService.validateForRequest 的口径一致。 */
+internal fun labAiConfigState(config: AIConfig): LabAiConfigState = when {
+    !config.enabled -> LabAiConfigState.NotReady("AI 尚未启用")
+    config.apiKey.isBlank() -> LabAiConfigState.NotReady("尚未填写 API Key")
+    config.model.isBlank() -> LabAiConfigState.NotReady("尚未填写模型名称")
+    validateBaseUrl(config.baseUrl)!= null ->
+    LabAiConfigState.NotReady("Base URL 不完整或不正确")
+    else -> LabAiConfigState.Ready(config.provider.displayName, config.model.trim())
+}
+
+/**
+* 顶栏 AI 标志按钮：顶栏玻璃连体胶囊内常驻段（撤销/重做/警示之后、
+* 三点之前），AutoAwesome 图标；对话窗打开时主题色段底+描边高亮，
+* 弹性按压由 [GlassCapsuleSegment] 承担。44dp 触控。
+*/
+@Composable
+fun LabAiChatButton(open: Boolean, showDivider: Boolean = false, onClick: () -> Unit) {
+    val accentInt by AppSettings.accentColors.collectAsState()
+    val accent = Color(accentInt)
+    GlassCapsuleSegment(
+        onClick = onClick,
+        active = open,
+        activeColor = accent,
+        showDivider = showDivider,
+        contentDescription = if (open) "关闭 AI 对话" else "AI 问电路"
+    ) {
+        Icon(
+            Icons.Filled.AutoAwesome,
+            contentDescription = null,
+            tint = accent,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
+/**
+* 对话窗覆盖层：挂在画布 Box 内（fillMaxSize），遮罩点击收起，
+* 窗体锚定画布左下、位于底部操作栏之上。
+*
+* @param statusText 画布顶部状态胶囊文案（通电/短路等），随摘要发出
+* @param onOpenAiSettings 去 AI 设置的导航回调；null 时窗内只给文字指引
+*/
+@Composable
+fun LabAiChatOverlay(
+    open: Boolean,
+    onClose: () -> Unit,
+    editor: EditorState,
+    circuit: Circuit,
+    solution: CircuitSolution,
+    statusText: String,
+    onOpenAiSettings: (() -> Unit)?,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val messages = LabAiChatSession.messages
+    var sending by remember { mutableStateOf(false)}
+    var sendJob by remember { mutableStateOf<Job?>(null)}
+    var configState by remember { mutableStateOf<LabAiConfigState>(LabAiConfigState.Checking)}
+
+    // 弹性开合：与工具箱抽屉同参数弹簧；收起动画期间保持挂载，
+    // 中途反向打开 Animatable 继承当前值与速度，不跳变。
+    val progress = remember { Animatable(0f)}
+    var mounted by remember { mutableStateOf(false)}
+    LaunchedEffect(open) {
+        if (open) mounted = true
+        FrameRateManager.gated {
+            progress.animateTo(
+                if (open) 1f else 0f,
+                spring(dampingRatio = 0.72f, stiffness = 340f)
+            )
+        }
+        if (!open) mounted = false
+    }
+    BackHandler(enabled = open) { onClose()}
+    LaunchedEffect(open) {
+        if (!open) focusManager.clearFocus()
+    }
+
+    // 打开时刷新配置状态（从 AI 设置页回来再打开能立刻反映新配置）
+    LaunchedEffect(open) {
+        if (!open) return@LaunchedEffect
+        configState = LabAiConfigState.Checking
+        val config = runCatching { AIConfigStore(context).loadAsync()}
+        .getOrDefault(AIConfig())
+        configState = labAiConfigState(config)
+    }
+
+    fun markFailed(id: Long, error: String) {
+        val index = messages.indexOfFirst { it.id == id}
+        if (index >= 0) {
+            messages[index] = messages[index].copy(failed = true, errorText = error)
+        }
+    }
+
+    /**
+    * 发送（或重试）一条用户消息：先复检配置，再带当前电路摘要快照 +
+    * 此前对话记录调用已配置的 AIService。失败只标记该条消息可重试，
+    * 不编造回答；停止/取消同样标记为可重试。
+    */
+    fun dispatch(userMsgId: Long, question: String) {
+        if (sending) return
+        sending = true
+        // 快照发送时刻的电路，后续编辑不影响本次请求
+        val editorSnap = editor
+        val circuitSnap = circuit
+        val solutionSnap = solution
+        val statusSnap = statusText
+        val history = messages
+        .filter { it.id != userMsgId && !it.failed && !it.local }
+        .takeLast(8)
+        .map { it.fromUser to it.text}
+        sendJob = scope.launch {
+            try {
+                val config = runCatching { AIConfigStore(context).loadAsync()}
+                .getOrDefault(AIConfig())
+                val state = labAiConfigState(config)
+                configState = state
+                if (state is LabAiConfigState.NotReady) {
+                    markFailed(userMsgId, "${state.reason}，请先完成 AI 配置后重试。")
+                    return@launch
+                }
+                val summary = withContext(Dispatchers.Default) {
+                    buildCircuitSummary(editorSnap, circuitSnap, solutionSnap, statusSnap)
+                }
+                val result = AIService.chat(
+                    AIRequest(
+                        systemPrompt = LAB_AI_SYSTEM_PROMPT,
+                        userPrompt = buildLabAiUserPrompt(summary, history, question),
+                        jsonMode = false,
+                        maxTokensOverride = 1200,
+                        timeoutSecOverride = 60L
+                    )
+                )
+                result.fold(
+                    onSuccess = { response ->
+                        val text = response.text.trim()
+                        if (text.isBlank()) {
+                            markFailed(userMsgId, "AI 无响应，请重试。")
+                        } else {
+                            messages += LabAiChatMessage(
+                                id = LabAiChatSession.nextId++,
+                                fromUser = false,
+                                text = text.take(6000)
+                            )
+                        }
+                    },
+                    onFailure = { e ->
+                        val raw = (e as? AIError)?.message
+                        ?: "发送失败，请检查网络后重试。"
+                        // AI 层文案尾缀「或手动搭建电路」是识别场景的话术，
+                        // 对话窗里去掉，避免答非所问。
+                        markFailed(
+                            userMsgId,
+                            raw.removeSuffix("，或手动搭建电路")
+                            .removeSuffix("或手动搭建电路")
+                        )
+                    }
+                )
+            } catch (e: CancellationException) {
+                markFailed(userMsgId, "已停止发送，可重试。")
+                throw e
+            } catch (e: Exception) {
+                markFailed(userMsgId, "发送失败，请检查网络后重试。")
+            } finally {
+                sending = false
+                sendJob = null
+            }
+        }
+    }
+
+    fun sendDraft() {
+        val question = LabAiChatSession.draft.trim().take(1000)
+        if (question.isEmpty() || sending) return
+        if (configState!is LabAiConfigState.Ready) return
+        LabAiChatSession.draft = ""
+        val msg = LabAiChatMessage(
+            id = LabAiChatSession.nextId++, fromUser = true, text = question
+        )
+        messages += msg
+        dispatch(msg.id, question)
+    }
+
+    fun retry(msg: LabAiChatMessage) {
+        if (sending) return
+        val index = messages.indexOfFirst { it.id == msg.id}
+        if (index >= 0) {
+            messages[index] = msg.copy(failed = false, errorText = null)
+        }
+        dispatch(msg.id, msg.text)
+    }
+
+    fun showLocalSummary() {
+        if (sending) return
+        val editorSnap = editor
+        val circuitSnap = circuit
+        val solutionSnap = solution
+        val statusSnap = statusText
+        scope.launch {
+            val summary = withContext(Dispatchers.Default) {
+                buildCircuitSummary(editorSnap, circuitSnap, solutionSnap, statusSnap)
+            }
+            messages += LabAiChatMessage(
+                id = LabAiChatSession.nextId++,
+                fromUser = false,
+                text = summary,
+                local = true
+            )
+        }
+    }
+
+    val accentInt by AppSettings.accentColors.collectAsState()
+    val accent = Color(accentInt)
+
+    if (!mounted) return
+    Box(modifier.fillMaxSize()) {
+        // 遮罩：点画布空白处收起；轻压暗让窗体与电路分层
+        Box(
+            Modifier.fillMaxSize()
+            .graphicsLayer { alpha = progress.value.coerceIn(0f, 1f)}
+            .background(Color.Black.copy(alpha = 0.22f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource()},
+                indication = null,
+                enabled = open
+            ) { onClose()}
+        )
+        BoxWithConstraints(
+            Modifier.fillMaxSize().imePadding().padding(10.dp)
+        ) {
+            val panelWidth = min(maxWidth, 380.dp)
+            val panelHeight = min(maxHeight * 0.86f, 520.dp)
+            val shape = RoundedCornerShape(22.dp)
+            Column(
+                Modifier.align(Alignment.BottomStart)
+                .size(width = panelWidth, height = panelHeight)
+                .graphicsLayer {
+                    val p = progress.value
+                    alpha = p.coerceIn(0f, 1f)
+                    // 自左下角弹性展开：缩放微过冲 + 上移入场
+                    val scale = 0.82f + 0.18f * p
+                    scaleX = scale
+                    scaleY = scale
+                    translationY = (1f - p) * 28.dp.toPx()
+                    transformOrigin = TransformOrigin(0f, 1f)
+                }
+                .clip(shape)
+                // 近不透明墨蓝玻璃（与抽屉同口径，画布文字不透出）
+                .background(Tokens.Colors.Surface.copy(alpha = 0.97f))
+                .border(1.dp, Color.White.copy(alpha = 0.14f), shape)
+                // 吞掉窗内点击，避免穿透到遮罩误关
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource()},
+                    indication = null
+                ) {}
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                // ---- 标题行 ----
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        Icons.Filled.AutoAwesome,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "AI 问电路",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = LabColors.TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                        Text(
+                            when (val s = configState) {
+                                LabAiConfigState.Checking -> "正在读取 AI 配置…"
+                                is LabAiConfigState.Ready -> "${s.providerName} · ${s.model}"
+                                is LabAiConfigState.NotReady -> s.reason
+                            },
+                            style = Tokens.Type.caption,
+                            color = LabColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (messages.isNotEmpty()) {
+                        Box(
+                            Modifier.size(40.dp).clip(CircleShape)
+                            .clickable(enabled =!sending) { messages.clear()},
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Filled.DeleteOutline,
+                                contentDescription = "清空对话",
+                                tint = LabColors.TextSecondary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+                    Box(
+                        Modifier.size(40.dp).clip(CircleShape)
+                        .clickable { onClose()},
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = "关闭 AI 对话",
+                            tint = LabColors.TextPrimary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+
+                // ---- 未配置提示：给入口/指引 + 本地摘要，不假装回答 ----
+                val notReady = configState as? LabAiConfigState.NotReady
+                if (notReady!= null) {
+                    Spacer(Modifier.height(8.dp))
+                    Column(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                        .background(Tokens.Colors.SurfaceVariant.copy(alpha = 0.85f))
+                        .border(
+                            1.dp, accent.copy(alpha = 0.35f),
+                            RoundedCornerShape(14.dp)
+                        )
+                        .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "${notReady.reason}，暂时不能向 AI 提问。" +
+                            "在「AI 设置」中启用并填写服务商（如 Gemini、" +
+                            "DeepSeek、豆包）的 API Key 与模型后即可使用；" +
+                            "电路计算与读数不受影响，仍可离线查看。",
+                            style = Tokens.Type.bodySmall,
+                            color = LabColors.TextPrimary
+                        )
+                        if (onOpenAiSettings == null) {
+                            Text(
+                                "入口：退出实验室后，点底部胶囊的「AI设置」。",
+                                style = Tokens.Type.caption,
+                                color = LabColors.TextSecondary
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (onOpenAiSettings!= null) {
+                                LabAiChip("去 AI 设置", accent = accent, filled = true) {
+                                    onClose()
+                                    runCatching { onOpenAiSettings()}
+                                }
+                            }
+                            LabAiChip("查看本地读数摘要", accent = accent) {
+                                showLocalSummary()
+                            }
+                        }
+                    }
+                }
+
+                // ---- 消息列表 ----
+                val listState = rememberLazyListState()
+                LaunchedEffect(messages.size, sending, open) {
+                    if (!open) return@LaunchedEffect
+                    val count = messages.size + if (sending) 1 else 0
+                    if (count > 0) {
+                        listState.animateScrollToItem(count - 1)
+                    }
+                }
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxWidth().weight(1f)
+                    .padding(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (messages.isEmpty()) {
+                        item(key = "empty") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    "可以问当前电路的串并联、各元件读数、" +
+                                    "灯为什么不亮、滑片移动后各量怎样变化等。" +
+                                    "回答中的数值以本地计算为准。",
+                                    style = Tokens.Type.bodySmall,
+                                    color = LabColors.TextSecondary
+                                )
+                                if (configState is LabAiConfigState.Ready) {
+                                    listOf(
+                                        "这个电路是串联还是并联？为什么？",
+                                        "各元件的电压、电流分别是多少？",
+                                        "如果移动滑动变阻器的滑片，各量怎样变化？"
+                                    ).forEach { suggestion ->
+                                        LabAiChip(suggestion, accent = accent) {
+                                            LabAiChatSession.draft = suggestion
+                                            sendDraft()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    items(messages, key = { it.id}) { msg ->
+                        LabAiMessageBubble(
+                            msg = msg,
+                            accent = accent,
+                            retryEnabled =!sending,
+                            onRetry = { retry(msg)}
+                        )
+                    }
+                    if (sending) {
+                        item(key = "sending") {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    color = accent,
+                                    strokeWidth = 2.dp
+                                )
+                                Text(
+                                    "AI 正在结合当前电路思考…",
+                                    style = Tokens.Type.caption,
+                                    color = LabColors.TextSecondary
+                                )
+                                Spacer(Modifier.weight(1f))
+                                Text(
+                                    "停止",
+                                    style = Tokens.Type.caption,
+                                    color = LabColors.Danger,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                    .clickable { sendJob?.cancel()}
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // ---- 输入行 ----
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = LabAiChatSession.draft,
+                        onValueChange = { LabAiChatSession.draft = it.take(1000)},
+                        modifier = Modifier.weight(1f),
+                        placeholder = {
+                            Text(
+                                if (configState is LabAiConfigState.Ready) {
+                                    "问这个电路…"
+                                } else {
+                                    "完成 AI 配置后可提问"
+                                },
+                                style = Tokens.Type.bodySmall,
+                                color = LabColors.TextTertiary
+                            )
+                        },
+                        textStyle = Tokens.Type.body,
+                        shape = RoundedCornerShape(16.dp),
+                        maxLines = 3,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { sendDraft()}),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = LabColors.TextPrimary,
+                            unfocusedTextColor = LabColors.TextPrimary,
+                            focusedContainerColor = Tokens.Colors.SurfaceVariant
+                            .copy(alpha = 0.7f),
+                            unfocusedContainerColor = Tokens.Colors.SurfaceVariant
+                            .copy(alpha = 0.7f),
+                            focusedBorderColor = accent.copy(alpha = 0.8f),
+                            unfocusedBorderColor = Tokens.Colors.Outline,
+                            cursorColor = accent
+                        )
+                    )
+                    val canSend = configState is LabAiConfigState.Ready &&
+                    !sending && LabAiChatSession.draft.isNotBlank()
+                    Box(
+                        Modifier.size(44.dp).clip(CircleShape)
+                        .background(
+                            if (canSend) accent
+                            else Tokens.Colors.SurfaceVariant.copy(alpha = 0.8f)
+                        )
+                        .clickable(enabled = canSend) { sendDraft()},
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Send,
+                            contentDescription = "发送",
+                            tint = if (canSend) {
+                                Tokens.Colors.Background
+                            } else {
+                                LabColors.TextTertiary
+                            },
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LabAiChip(
+    text: String,
+    accent: Color,
+    filled: Boolean = false,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(999.dp)
+    Box(
+        Modifier.clip(shape)
+        .background(
+            if (filled) accent else Tokens.Colors.SurfaceVariant.copy(alpha = 0.9f)
+        )
+        .border(
+            1.dp,
+            if (filled) accent else Color.White.copy(alpha = 0.14f),
+            shape
+        )
+        .clickable { runCatching { onClick()}}
+        .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Text(
+            text,
+            style = Tokens.Type.caption,
+            color = if (filled) Tokens.Colors.Background else LabColors.TextPrimary,
+            fontWeight = if (filled) FontWeight.Bold else FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+private fun LabAiMessageBubble(
+    msg: LabAiChatMessage,
+    accent: Color,
+    retryEnabled: Boolean,
+    onRetry: () -> Unit
+) {
+    Column(
+        Modifier.fillMaxWidth(),
+        horizontalAlignment = if (msg.fromUser) Alignment.End else Alignment.Start
+    ) {
+        val shape = RoundedCornerShape(
+            topStart = 16.dp, topEnd = 16.dp,
+            bottomStart = if (msg.fromUser) 16.dp else 4.dp,
+            bottomEnd = if (msg.fromUser) 4.dp else 16.dp
+        )
+        Column(
+            Modifier.fillMaxWidth(0.92f)
+            .clip(shape)
+            .background(
+                if (msg.fromUser) {
+                    Tokens.Colors.SelectedContainer.copy(alpha = 0.95f)
+                } else {
+                    Tokens.Colors.SurfaceVariant.copy(alpha = 0.75f)
+                }
+            )
+            .border(
+                1.dp,
+                if (msg.fromUser) accent.copy(alpha = 0.30f)
+                else Color.White.copy(alpha = 0.08f),
+                shape
+            )
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            if (msg.local) {
+                Text(
+                    "本地计算摘要（非 AI 回答）",
+                    style = Tokens.Type.caption,
+                    color = accent,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            SelectionContainer {
+                Text(
+                    msg.text,
+                    style = Tokens.Type.body,
+                    color = LabColors.TextPrimary
+                )
+            }
+        }
+        if (msg.failed) {
+            Row(
+                Modifier.padding(top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    msg.errorText?: "发送失败。",
+                    style = Tokens.Type.caption,
+                    color = LabColors.Danger,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Text(
+                    "重试",
+                    style = Tokens.Type.caption,
+                    color = if (retryEnabled) accent else LabColors.TextTertiary,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = retryEnabled) { onRetry()}
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                )
+            }
+        }
+    }
+}
+
+// ==================== 提示词与电路摘要（纯函数，可单测） ====================
+
+internal const val LAB_AI_SYSTEM_PROMPT: String =
+"你是电路实验室的 AI 助手，面向中国九年级学生，只回答与当前电路和初中电学" +
+"（电流、电压、电阻、欧姆定律、串并联、电功与电功率、电热、滑动变阻器、" +
+"电流表电压表的使用、电路故障）相关的问题；与电路无关的问题用一句话婉拒" +
+"并引导回当前电路，不要展开。" +
+"用户会给出发送时刻的电路摘要，其中元件、连接关系和电压/电流/功率读数" +
+"均由本地电路引擎计算，是唯一可信数值：引用或推导数值时必须以这些读数为准，" +
+"不得改动或编造，关键数值后注明「（本地计算）」；摘要没有给出的量不要假装" +
+"知道，可说明需要先测什么或改什么再看读数。" +
+"只用初中方法讲解（欧姆定律 I=U/R、串联分压、并联分流、P=UI 等），" +
+"不用高中或微积分知识，不用幼稚化比喻。语言准确简洁：先给结论，再给依据，" +
+"必要时分步列公式与代入过程；电路存在短路、断路、电表接法错误等故障时" +
+"先指出故障及改法。不要使用 emoji，不要输出 Markdown 表格。"
+
+internal fun buildLabAiUserPrompt(
+    circuitSummary: String,
+    history: List<Pair<Boolean, String>>,
+    question: String
+): String = buildString {
+    append("\n")
+    append(circuitSummary)
+    if (history.isNotEmpty()) {
+        append("\n\n\n")
+        history.forEach { (fromUser, text) ->
+            append(if (fromUser) "学生：" else "AI：")
+            append(text.take(600))
+            append('\n')
+        }
+    }
+    append("\n\n")
+    append(question.take(1000))
+}
+
+/**
+* 当前电路摘要：状态、元件清单（类型/标号/参数）、导线连接、未连接端子、
+* 串并联结构说明、引擎读数、故障与诊断。全部来自本地模型与引擎，
+* 任何一环异常只降级该段文字，不抛错。长度封顶防提示词失控。
+*/
+internal fun buildCircuitSummary(
+    editor: EditorState,
+    circuit: Circuit,
+    solution: CircuitSolution,
+    statusText: String
+): String {
+    val sb = StringBuilder()
+    sb.append("电路状态：").append(statusText.ifBlank { "未知"}).append('\n')
+    if (editor.components.isEmpty()) {
+        sb.append("画布上尚无元件。")
+        return sb.toString()
+    }
+    sb.append("元件清单：\n")
+    editor.components.forEach { c ->
+        sb.append("- ").append(c.label.ifBlank { c.id})
+        .append("（").append(labAiTypeName(c.type)).append("）")
+        val param = labAiParamText(c)
+        if (param.isNotEmpty()) sb.append("：").append(param)
+        sb.append('\n')
+    }
+    val labelOf = editor.components.associate { it.id to it.label.ifBlank { it.id}}
+    if (editor.wires.isEmpty()) {
+        sb.append("导线连接：无（元件之间尚未用导线连接）。\n")
+    } else {
+        sb.append("导线连接：")
+        sb.append(
+            editor.wires.joinToString("；") { w ->
+                "${labelOf[w.fromComponent]?: w.fromComponent}." +
+                "${terminalLetter(w.fromIndex)}—" +
+                "${labelOf[w.toComponent]?: w.toComponent}." +
+                terminalLetter(w.toIndex)
+            }
+        )
+        sb.append('\n')
+    }
+    val unconnected = runCatching { editor.unconnectedTerminals()}
+    .getOrDefault(emptyList())
+    if (unconnected.isNotEmpty()) {
+        sb.append("未连接端子：")
+        sb.append(
+            unconnected.joinToString("、") { (id, index) ->
+                "${labelOf[id]?: id}.${terminalLetter(index)}"
+            }
+        )
+        sb.append('\n')
+    }
+    val structure = runCatching { DynamicAnalyzer.analyzeStructure(circuit)}
+    .getOrDefault(emptyList())
+    if (structure.isNotEmpty()) {
+        sb.append("连接结构（本地分析）：\n")
+        structure.take(8).forEach { sb.append("- ").append(it).append('\n')}
+    }
+    when (solution.fault) {
+        CircuitFault.NONE -> Unit
+        CircuitFault.SHORT_CIRCUIT ->
+        sb.append("故障：短路，电流急剧增大，应先断开开关并拆除造成短路的导线。\n")
+        CircuitFault.OPEN_CIRCUIT ->
+        sb.append("故障：电路未构成闭合回路（断路），各支路无电流。\n")
+        CircuitFault.NO_POWER_SOURCE ->
+        sb.append("故障：电路中没有电源。\n")
+        CircuitFault.UNSUPPORTED ->
+        sb.append("故障：当前连接关系无法求解，请检查接线。\n")
+    }
+    if (solution.message.isNotBlank()) {
+        sb.append("引擎提示：").append(solution.message).append('\n')
+    }
+    val issues = runCatching { CircuitDiagnostics.diagnose(circuit, solution)}
+    .getOrDefault(emptyList())
+    if (issues.isNotEmpty()) {
+        sb.append("诊断问题（本地诊断）：\n")
+        issues.take(6).forEach { issue ->
+            sb.append("- ").append(issue.title).append("：")
+            .append(issue.detail).append('\n')
+        }
+    }
+    sb.append("引擎读数（本地计算，电压为元件两端电压绝对值）：\n")
+    var anyReading = false
+    editor.components.forEach { c ->
+        val r = solution.results[c.id]?: return@forEach
+        if (!r.voltage.isFinite() ||!r.current.isFinite() ||!r.power.isFinite()) {
+            return@forEach
+        }
+        anyReading = true
+        sb.append("- ").append(c.label.ifBlank { c.id})
+        .append("：U=").append(labAiFmt(abs(r.voltage))).append("V，I=")
+        .append(labAiFmt(abs(r.current))).append("A，P=")
+        .append(labAiFmt(abs(r.power))).append("W")
+        if (c.type.isSource) sb.append("（电源输出功率）")
+        sb.append('\n')
+    }
+    if (!anyReading) sb.append("- 暂无读数（电路未求解出数值）。\n")
+    val text = sb.toString().trim()
+    return if (text.length > 4500) text.take(4500) + "\n（摘要过长，已截断）" else text
+}
+
+private fun labAiTypeName(type: ComponentType): String = when (type) {
+    ComponentType.POWER_SOURCE -> "电源"
+    ComponentType.SWITCH -> "开关"
+    ComponentType.RESISTOR -> "定值电阻"
+    ComponentType.LAMP -> "灯泡"
+    ComponentType.RHEOSTAT -> "滑动变阻器"
+    ComponentType.AMMETER -> "电流表"
+    ComponentType.VOLTMETER -> "电压表"
+    ComponentType.WIRE -> "导线"
+    ComponentType.MOTOR -> "电动机"
+    ComponentType.LED -> "LED发光二极管"
+    ComponentType.BELL -> "电铃"
+    ComponentType.SPDT_SWITCH -> "单刀双掷开关"
+    ComponentType.BATTERY_PACK -> "电池组"
+    ComponentType.RESISTANCE_BOX -> "电阻箱"
+}
+
+private fun labAiParamText(c: PlacedComponent): String = when (c.type) {
+    ComponentType.POWER_SOURCE -> "电压 ${labAiFmt(c.voltage)}V"
+    ComponentType.BATTERY_PACK ->
+    "${c.batteryCells} 节干电池串联，电压 ${labAiFmt(c.batteryCells * 1.5)}V"
+    ComponentType.SWITCH -> if (c.closed) "已闭合" else "已断开"
+    ComponentType.SPDT_SWITCH ->
+    "公共端 A 当前接通 ${if (c.spdtPosition == 1) "C" else "B"} 路"
+    ComponentType.RESISTOR, ComponentType.RESISTANCE_BOX ->
+    "电阻 ${labAiFmt(c.resistance)}Ω"
+    ComponentType.LAMP ->
+    "额定电压 ${labAiFmt(c.ratedVoltage)}V、额定功率 ${labAiFmt(c.ratedPower)}W，" +
+    "电阻约 ${labAiFmt(c.resistance)}Ω"
+    ComponentType.RHEOSTAT ->
+    "最大阻值 ${labAiFmt(c.maxResistance)}Ω，滑片位置 " +
+    "${labAiFmt(c.sliderPosition * 100)}%，接入电阻约 " +
+    "${labAiFmt(c.maxResistance * c.sliderPosition)}Ω"
+    ComponentType.MOTOR -> "等效电阻 ${labAiFmt(c.resistance)}Ω"
+    ComponentType.BELL -> "等效电阻 ${labAiFmt(c.resistance)}Ω"
+    ComponentType.LED ->
+    "正向导通电压约 ${labAiFmt(c.ledForwardVoltage)}V，单向导通，" +
+    "等效电阻 ${labAiFmt(c.resistance)}Ω"
+    ComponentType.AMMETER -> "理想电流表，内阻近似为 0，应串联"
+    ComponentType.VOLTMETER -> "理想电压表，内阻无穷大，应并联"
+    ComponentType.WIRE -> "电阻近似为 0"
+}
+
+private fun labAiFmt(v: Double): String {
+    if (!v.isFinite()) return "—"
+    return String.format(Locale.US, "%.2f", v).trimEnd('0').trimEnd('.')
+    .ifEmpty { "0"}
+}

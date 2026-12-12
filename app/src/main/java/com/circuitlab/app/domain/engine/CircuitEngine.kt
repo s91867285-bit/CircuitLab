@@ -29,7 +29,10 @@ data class CircuitSolveKey(
         val typeOrdinal: Int,
         val nodeA: String,
         val nodeB: String,
-        val voltageBits: Long,
+        val nodeC: String?,
+        val spdtPosition: Int,
+        val voltageBits: Long, // 电源类用 sourceVoltage（电池组节数已折入）
+        val ledForwardVoltageBits: Long,
         val resistanceBits: Long // Long.MIN_VALUE 表示断路（等效电阻为 null）
     )
 }
@@ -43,7 +46,10 @@ fun circuitSolveKey(circuit: Circuit): CircuitSolveKey = CircuitSolveKey(
             typeOrdinal = c.type.ordinal,
             nodeA = c.nodeA,
             nodeB = c.nodeB,
-            voltageBits = c.voltage.toRawBits(),
+            nodeC = c.nodeC,
+            spdtPosition = c.spdtPosition,
+            voltageBits = c.sourceVoltage().toRawBits(),
+            ledForwardVoltageBits = c.ledForwardVoltage.toRawBits(),
             resistanceBits = c.effectiveResistance()?.toRawBits() ?: Long.MIN_VALUE
         )
     }

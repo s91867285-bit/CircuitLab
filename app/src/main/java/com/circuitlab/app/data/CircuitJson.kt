@@ -37,6 +37,10 @@ object CircuitJson {
                     put("ratedVoltage", c.ratedVoltage)
                     put("ratedPower", c.ratedPower)
                     put("confidence", c.confidence)
+                    if (c.nodeC != null) put("nodeC", c.nodeC)
+                    put("spdtPosition", c.spdtPosition)
+                    put("batteryCells", c.batteryCells)
+                    put("ledForwardVoltage", c.ledForwardVoltage)
                 })
             }
         })
@@ -81,11 +85,19 @@ object CircuitJson {
                     maxResistance = o.optDouble("maxResistance", 0.0),
                     ratedVoltage = o.optDouble("ratedVoltage", 0.0),
                     ratedPower = o.optDouble("ratedPower", 0.0),
-                    confidence = o.optDouble("confidence", 1.0)
+                    confidence = o.optDouble("confidence", 1.0),
+                    nodeC = o.optString("nodeC").takeIf { it.isNotBlank() },
+                    spdtPosition = o.optInt("spdtPosition", 0),
+                    batteryCells = o.optInt("batteryCells", 4),
+                    ledForwardVoltage = o.optDouble("ledForwardVoltage", 2.0)
                 )
                 // 元件引用的节点若未声明，补入节点表（保持连接关系原样）
                 if (nodes.none { it.id == a }) nodes += CircuitNode(a)
                 if (nodes.none { it.id == b }) nodes += CircuitNode(b)
+                val cNode = components.last().nodeC
+                if (cNode != null && nodes.none { it.id == cNode }) {
+                    nodes += CircuitNode(cNode)
+                }
             }
             val ground = root.optString("groundNodeId").ifBlank {
                 components.firstOrNull { it.type == ComponentType.POWER_SOURCE }?.nodeB

@@ -699,7 +699,12 @@ private fun AppRoot() {
                     },
                     experiments = experimentPairs,
                     initialEditorJson = labInitialJson,
-                    onExit = { closeLab() }
+                    onExit = { closeLab() },
+                    // AI 对话窗未配置时直达 AI 设置一级页（实验已自动保存）
+                    onOpenAiSettings = {
+                        closeLab()
+                        goTab(AI_SETTINGS_TAB)
+                    }
                 )
             }
         }

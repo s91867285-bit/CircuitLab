@@ -4,6 +4,8 @@ import com.circuitlab.app.domain.model.Circuit
 import com.circuitlab.app.domain.model.CircuitFault
 import com.circuitlab.app.domain.model.CircuitSolution
 import com.circuitlab.app.domain.model.ComponentType
+import com.circuitlab.app.domain.model.isLoad
+import com.circuitlab.app.domain.model.isSource
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -60,10 +62,8 @@ class AiTutorImpl : AiTutor {
         circuit: Circuit,
         solution: CircuitSolution
     ): List<TeachingStep> {
-        val loads = circuit.components.filter {
-            it.type in setOf(ComponentType.RESISTOR, ComponentType.LAMP, ComponentType.RHEOSTAT)
-        }
-        val sources = circuit.components.filter { it.type == ComponentType.POWER_SOURCE }
+        val loads = circuit.components.filter { it.type.isLoad }
+        val sources = circuit.components.filter { it.type.isSource }
         val switches = circuit.components.filter { it.type == ComponentType.SWITCH }
         val meters = circuit.components.filter {
             it.type == ComponentType.AMMETER || it.type == ComponentType.VOLTMETER
@@ -72,7 +72,7 @@ class AiTutorImpl : AiTutor {
         val allIds = circuit.components.map { it.id }
 
         val known = buildString {
-            sources.forEach { append("电源电压 ${fmt(it.voltage)}V；") }
+            sources.forEach { append("电源电压 ${fmt(it.sourceVoltage())}V；") }
             loads.forEach { append("${name(it)} ${paramText(it)}；") }
             switches.forEach { append("${name(it)}${if (it.closed) "闭合" else "断开"}；") }
             meters.forEach {
@@ -94,13 +94,27 @@ class AiTutorImpl : AiTutor {
                 ComponentType.WIRE -> null
                 ComponentType.VOLTMETER -> "${name(c)} 读数 U=${fmt(abs(r.voltage))}V（伏特）"
                 ComponentType.AMMETER -> "${name(c)} 读数 I=${fmt(abs(r.current))}A（安培）"
-                ComponentType.POWER_SOURCE -> "电源输出电流 I=${fmt(abs(r.current))}A（安培）"
-                ComponentType.SWITCH -> null
+                ComponentType.POWER_SOURCE, ComponentType.BATTERY_PACK ->
+                    "电源输出电流 I=${fmt(abs(r.current))}A（安培）"
+                ComponentType.SWITCH, ComponentType.SPDT_SWITCH -> null
+                ComponentType.LED -> if (r.current > 1e-6) {
+                    "${name(c)} 正向导通发光：电压 U=${fmt(abs(r.voltage))}V，" +
+                        "电流 I=${fmt(abs(r.current))}A（简化模型，导通电压约 ${fmt(c.ledForwardVoltage)}V）"
+                } else {
+                    "${name(c)} 截止不发光：两端电压 U=${fmt(r.voltage)}V，电流为 0" +
+                        "（LED 单向导通，反向或电压不足时截止）"
+                }
+                ComponentType.MOTOR -> "${name(c)}：电压 U=${fmt(abs(r.voltage))}V，" +
+                    "电流 I=${fmt(abs(r.current))}A，功率 P=${fmt(abs(r.power))}W" +
+                    if (abs(r.current) > 0.01) "，电动机转动中" else "，电动机未转动"
+                ComponentType.BELL -> "${name(c)}：电压 U=${fmt(abs(r.voltage))}V，" +
+                    "电流 I=${fmt(abs(r.current))}A" +
+                    if (abs(r.current) > 0.02) "，电铃响铃中" else "，电铃未响铃"
                 else -> "${name(c)}：电压 U=${fmt(abs(r.voltage))}V（伏特），电流 I=${fmt(abs(r.current))}A（安培），功率 P=${fmt(abs(r.power))}W（瓦特）"
             }
         }
         val sourceCurrent = sources.firstNotNullOfOrNull { solution.results[it.id]?.current }
-        val sourceVoltage = sources.firstOrNull()?.voltage ?: 0.0
+        val sourceVoltage = sources.firstOrNull()?.sourceVoltage() ?: 0.0
         val equivalent = if (sourceCurrent != null && abs(sourceCurrent) > 1e-9 && sourceVoltage > 0) {
             sourceVoltage / abs(sourceCurrent)
         } else null
@@ -283,6 +297,12 @@ class AiTutorImpl : AiTutor {
             ComponentType.AMMETER -> "电流表"
             ComponentType.VOLTMETER -> "电压表"
             ComponentType.WIRE -> "导线"
+            ComponentType.MOTOR -> "电动机"
+            ComponentType.LED -> "LED发光二极管"
+            ComponentType.BELL -> "电铃"
+            ComponentType.SPDT_SWITCH -> "单刀双掷开关"
+            ComponentType.BATTERY_PACK -> "电池组"
+            ComponentType.RESISTANCE_BOX -> "电阻箱"
         }
 
         private fun name(c: com.circuitlab.app.domain.model.CircuitComponent): String =
@@ -299,6 +319,13 @@ class AiTutorImpl : AiTutor {
             ComponentType.RHEOSTAT ->
                 "最大电阻 ${fmt(c.maxResistance)}Ω，当前接入电阻 ${fmt(c.maxResistance * c.sliderPosition.coerceIn(0.0, 1.0))}Ω"
             ComponentType.SWITCH -> if (c.closed) "已闭合" else "已断开"
+            ComponentType.MOTOR, ComponentType.BELL, ComponentType.RESISTANCE_BOX ->
+                "等效电阻 ${fmt(c.resistance)}Ω"
+            ComponentType.LED ->
+                "导通电压约 ${fmt(c.ledForwardVoltage)}V，等效电阻 ${fmt(c.resistance)}Ω（简化模型）"
+            ComponentType.SPDT_SWITCH ->
+                if (c.spdtPosition == 1) "公共端接通 C 路" else "公共端接通 B 路"
+            ComponentType.BATTERY_PACK -> "${c.batteryCells} 节干电池，${fmt(c.sourceVoltage())}V"
             else -> ""
         }
     }

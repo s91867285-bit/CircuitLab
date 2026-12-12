@@ -1,8 +1,6 @@
 package com.circuitlab.app.ui.circuit
 
 import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.sqrt
 
 /**
  * 精修 P2 视觉状态词表（文档 4.5/4.7，关闭 L08–L10 的颜色语义部分）。
@@ -75,15 +73,16 @@ fun terminalVisual(
 /** 灯泡亮度视觉：[brightness] 为 sqrt(P/Prated) 钳 0–1，[overRated] 转警告色。 */
 data class LampVisual(val brightness: Float, val overRated: Boolean, val ratio: Float)
 
+/**
+ * 灯泡亮度判定：统一走 [powerVisual] 功率状态模型（子任务 J），
+ * 本函数只做旧字段映射，保证画布/面板/图例判定同源。
+ */
 fun lampVisual(power: Double?, ratedPower: Double): LampVisual {
-    val rated = if (ratedPower.isFinite() && ratedPower > 1e-9) ratedPower else 3.0
-    val p = power?.takeIf { it.isFinite() }?.let { abs(it) } ?: 0.0
-    val ratio = (p / rated).toFloat().let { if (it.isFinite()) it.coerceAtLeast(0f) else 0f }
-    return LampVisual(
-        brightness = sqrt(ratio.coerceAtMost(1f)),
-        overRated = ratio > VisualVocab.LAMP_OVER_RATED_RATIO,
-        ratio = ratio
-    )
+    val v = powerVisual(
+        com.circuitlab.app.domain.model.ComponentType.LAMP,
+        power = power, currentFromAToB = 0.0, ratedPower = ratedPower
+    )!!
+    return LampVisual(brightness = v.level, overRated = v.overRated, ratio = v.ratio)
 }
 
 /** 滑片位置钳 0–1（非有限值回中点，与画布/参数面板共用）。 */
@@ -113,6 +112,7 @@ val LEGEND_ENTRIES: List<LegendEntry> = listOf(
     LegendEntry("待连接端子", "橙色闪烁圆圈：已选一端，再点选另一端完成连接"),
     LegendEntry("可释放连接的位置", "青蓝色大圆圈，释放即可连接"),
     LegendEntry("导线", "灰蓝色未通电 · 青绿色通电 · 青蓝色加粗为选中 · 红色为短路"),
-    LegendEntry("灯泡亮度", "实际功率越大越亮；超过额定功率时变为橙色，提示可能损坏"),
+    LegendEntry("灯泡亮度", "实际功率越大越亮；超过额定功率时变为橙色并闪烁提示可能损坏"),
+    LegendEntry("用电器状态", "LED 越亮电流越大（反接不亮）；电动机功率越大转得越快；电铃功率越大振动和声波越强"),
     LegendEntry("橙色", "仅表示警告、电流过大或待连接端子，不表示选中")
 )

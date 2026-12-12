@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -68,6 +69,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.circuitlab.app.ai.AIService
@@ -81,8 +83,10 @@ import com.circuitlab.app.domain.model.CircuitNode
 import com.circuitlab.app.domain.model.ComponentType
 import com.circuitlab.app.recognition.AiCircuitParser
 import com.circuitlab.app.recognition.OcrEngine
+import com.circuitlab.app.recognition.RecognitionMode
 import com.circuitlab.app.recognition.RecognitionResult
 import com.circuitlab.app.ui.circuit.CircuitCanvas
+import com.circuitlab.app.ui.circuit.CircuitDiagnosticsOverlay
 import com.circuitlab.app.ui.circuit.textbookLabel
 import com.circuitlab.app.ui.common.EmptyState
 import com.circuitlab.app.ui.common.GlassCard
@@ -100,8 +104,9 @@ import kotlinx.coroutines.withContext
  * 内置离线例题（无 AI 可完整走完六步）+ Snackbar 提示 +
  * 六步折叠卡（点开哪步，电路图同步高亮哪步元件）。
  *
- * 流程不变：拍照/相册 -> 本地 OCR -> （用户主动点击才）AI 视觉解析 ->
- * 不确定确认/手动修正 -> 交互电路图（本地引擎）-> 六步讲解 -> 保存/收藏。
+ * 流程：先选识别方式（识别题目 / 只识别电路图）-> 拍照/相册 -> 本地 OCR ->
+ * （用户主动点击才）AI 视觉解析 -> 核对区直改数值/不确定确认 ->
+ * 交互电路图（本地引擎）-> 分步讲解 -> 保存/收藏。
  * 例题数值与讲解全部来自本地引擎+本地模板，不发网络、不依赖 AI 配置。
  */
 @Composable
@@ -118,6 +123,9 @@ fun AnalysisScreen(
     val engine = remember { CachingCircuitEngine(MnaCircuitEngine()) }
     val tutor = remember { AiTutorImpl() }
 
+    // 识别方式：先选模式再选图；切换时清旧识别结果防串台，图片保留可重识别
+    var recognitionMode by remember { mutableStateOf(RecognitionMode.PROBLEM) }
+    val isProblemMode = recognitionMode == RecognitionMode.PROBLEM
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
     var ocrText by remember { mutableStateOf("") }
     var problemText by remember { mutableStateOf(initialProblemText) }
@@ -131,6 +139,8 @@ fun AnalysisScreen(
     var expandedStep by remember { mutableIntStateOf(0) } // -1 全折叠
     var playing by remember { mutableStateOf(false) }
     var selectedId by remember { mutableStateOf<String?>(null) }
+    // 电路问题面板点条目定位时整组高亮的元件（短路通路等），电路变化即清
+    var diagnosticHighlightIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var snackText by remember { mutableStateOf<String?>(null) }
@@ -151,8 +161,31 @@ fun AnalysisScreen(
         snackText = null
     }
 
+    /** 切换识别方式：清旧 recognition/parseError（及由其得出的电路/讲解），保留图片可重新识别。 */
+    fun switchMode(mode: RecognitionMode) {
+        if (mode == recognitionMode || busy) return
+        recognitionMode = mode
+        if (recognition != null) {
+            circuit = null
+            selectedId = null
+            uncertainConfirmed = true
+        }
+        recognition = null
+        parseError = null
+        steps = emptyList(); stepIndex = 0; playing = false
+        status = if (bitmap != null) {
+            if (mode == RecognitionMode.PROBLEM) {
+                "已切换为「识别题目」，可直接点击下方按钮用当前图片重新识别。"
+            } else {
+                "已切换为「只识别电路图」，可直接点击下方按钮用当前图片重新识别，不需要题干。"
+            }
+        } else ""
+    }
+
     /** 内置离线例题：串联分压，本地引擎求解 + 本地模板六步，无 AI 完整体验。 */
     fun loadOfflineExample() {
+        recognitionMode = RecognitionMode.PROBLEM // 示例题是完整题目
+        parseError = null
         val example = offlineExampleCircuit()
         val exampleText = "如图所示，电源电压为 6V，R1=10Ω，R2=20Ω，两电阻串联，" +
             "电流表测电路电流，电压表测 R2 两端电压。求：(1) 电路中的电流；" +
@@ -187,25 +220,39 @@ fun AnalysisScreen(
         parseError = null
         recognition = null
         steps = emptyList(); stepIndex = 0; playing = false
-        status = "正在本地识别题目文字（OCR，图片不上传）…"
+        status = if (isProblemMode) {
+            "正在本地识别题目文字（OCR，图片不上传）…"
+        } else {
+            "正在本地读取图上文字（OCR，仅辅助核对数值标签，图片不上传）…"
+        }
         scope.launch {
             busy = true
             try {
                 val text = OcrEngine.recognize(bmp)
                 ocrText = text
-                if (problemText.isBlank()) problemText = text
+                // 只识别电路图时 OCR 仅作数值标签参考，不回填题干
+                if (isProblemMode && problemText.isBlank()) problemText = text
                 val lowResHint = if (maxOf(bmp.width, bmp.height) < 800) {
                     "注意：图片分辨率较低（${bmp.width}×${bmp.height}），电路细节可能不清晰，建议从相册选择原图。"
                 } else ""
-                status = (if (text.isBlank()) {
-                    "未识别到题目文字，可手动输入题目；点击「AI 识别电路」后才会将图片发送给 AI 服务。"
-                } else {
-                    "题目文字识别完成。点击「AI 识别电路」后才会将图片发送给 AI 服务进行电路结构识别。"
+                status = (when {
+                    !isProblemMode ->
+                        "图片已就绪。点击「AI 识别电路图」后才会将图片发送给 AI 服务，" +
+                            "识别元件、连接和数值；图上没标的数值会先给默认值，可在核对区修改。"
+                    text.isBlank() ->
+                        "未识别到题目文字，可手动输入题目；点击「AI 识别题目与电路」后才会将图片发送给 AI 服务。"
+                    else ->
+                        "题目文字识别完成。点击「AI 识别题目与电路」后才会将图片发送给 AI 服务，" +
+                            "提取已知条件、所求并识别电路结构。"
                 }) + lowResHint
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                status = "题目文字识别失败，可手动输入题目。"
+                status = if (isProblemMode) {
+                    "题目文字识别失败，可手动输入题目。"
+                } else {
+                    "图上文字读取失败，不影响识别电路图，可直接点击「AI 识别电路图」。"
+                }
             } finally {
                 busy = false
             }
@@ -328,9 +375,11 @@ fun AnalysisScreen(
     }
 
     val solution = remember(circuit) { circuit?.let { engine.solve(it) } }
-    val highlightIds = remember(steps, stepIndex, selectedId) {
+    // 电路变化后旧的问题定位高亮失效，清掉避免误导
+    LaunchedEffect(circuit) { diagnosticHighlightIds = emptySet() }
+    val highlightIds = remember(steps, stepIndex, selectedId, diagnosticHighlightIds) {
         (steps.getOrNull(stepIndex)?.highlightComponentIds
-            ?: listOfNotNull(selectedId)).toSet()
+            ?: listOfNotNull(selectedId)).toSet() + diagnosticHighlightIds
     }
     // 步骤条当前阶段：0 导入 / 1 确认 / 2 电路 / 3 讲解
     val stage = when {
@@ -345,22 +394,39 @@ fun AnalysisScreen(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            SectionTitle("题目分析", "拍照或从相册选图 → 本地识别题目文字 → AI 识别电路 → 核对 → 分步讲解")
+            SectionTitle(
+                if (isProblemMode) "题目分析" else "电路图分析",
+                if (isProblemMode) {
+                    "选识别方式 → 拍照/相册 → 提取已知与所求、识别电路 → 核对 → 针对所求讲解"
+                } else {
+                    "选识别方式 → 拍照/相册 → 识别元件、连接和数值 → 核对改值 → 电路讲解"
+                }
+            )
             StepBar(stage = stage)
+            ModeSelector(
+                mode = recognitionMode,
+                enabled = !busy,
+                onSelect = { switchMode(it) }
+            )
 
             // 空状态主次按钮：主=拍照，次=相册，例题为离线入口
             if (bitmap == null && circuit == null) {
                 GlassCard(Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            "从电路题开始",
+                            if (isProblemMode) "从电路题开始" else "从电路图开始",
                             style = MaterialTheme.typography.titleMedium,
                             color = LabColors.TextPrimary,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            "拍照或从相册选择电路题图片，先在本地识别题目文字，不上传；" +
-                                "也可使用示例题，无需联网完成六步讲解。",
+                            if (isProblemMode) {
+                                "拍照或从相册选择带题干的电路题图片，先在本地识别题目文字，不上传；" +
+                                    "也可使用示例题，无需联网完成六步讲解。"
+                            } else {
+                                "拍照或从相册选择只有电路图的图片，不需要题干；" +
+                                    "识别出的元件数值可在核对区直接修改。"
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = LabColors.TextSecondary
                         )
@@ -421,23 +487,35 @@ fun AnalysisScreen(
             if (bmp != null) {
                 GlassCard(Modifier.fillMaxWidth()) {
                     Column {
-                        Text("题目图片", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
+                        Text(
+                            if (isProblemMode) "题目图片" else "电路图图片",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = LabColors.TextPrimary
+                        )
                         Spacer(Modifier.height(8.dp))
                         Image(
                             bitmap = bmp.asImageBitmap(),
-                            contentDescription = "题目图片",
+                            contentDescription = if (isProblemMode) "题目图片" else "电路图图片",
                             modifier = Modifier.fillMaxWidth().height(240.dp),
                             contentScale = ContentScale.Fit
                         )
                     }
                 }
             } else if (circuit == null) {
-                EmptyState("尚无题目图片", "拍照或从相册选择电路题图片；先在本地识别题目文字，不上传。")
+                EmptyState(
+                    if (isProblemMode) "尚无题目图片" else "尚无电路图图片",
+                    if (isProblemMode) {
+                        "先选识别方式，再拍照或从相册选择电路题图片；先在本地识别题目文字，不上传。"
+                    } else {
+                        "先选识别方式，再拍照或从相册选择电路图图片；不需要题干。"
+                    }
+                )
             }
             if (status.isNotBlank()) {
                 Text(status, style = MaterialTheme.typography.bodyMedium, color = LabColors.Secondary)
             }
-            if (ocrText.isNotBlank()) {
+            // 只识别电路图时不展示 OCR 题干卡（OCR 仅辅助数值标签）
+            if (isProblemMode && ocrText.isNotBlank()) {
                 GlassCard(Modifier.fillMaxWidth()) {
                     Column {
                         Text("识别到的题目文字", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
@@ -446,27 +524,37 @@ fun AnalysisScreen(
                     }
                 }
             }
-            OutlinedTextField(
-                value = problemText,
-                onValueChange = { problemText = it },
-                label = { Text("题目（可修正识别错误）") },
-                modifier = Modifier.fillMaxWidth(),
-                minLines = 2
-            )
+            if (isProblemMode) {
+                OutlinedTextField(
+                    value = problemText,
+                    onValueChange = { problemText = it },
+                    label = { Text("题目（可修正识别错误）") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2
+                )
+            }
 
             Button(
                 onClick = {
                     val img = bitmap ?: return@Button
+                    val modeAtStart = recognitionMode
                     scope.launch {
                         busy = true
                         parseError = null
                         try {
-                            status = "正在将图片发送给 AI 服务，识别电路结构…"
-                            AiCircuitParser.parse(img, ocrText)
+                            status = if (modeAtStart == RecognitionMode.PROBLEM) {
+                                "正在将图片发送给 AI 服务，提取已知条件、所求并识别电路结构…"
+                            } else {
+                                "正在将图片发送给 AI 服务，识别电路图中的元件、连接和数值…"
+                            }
+                            AiCircuitParser.parse(img, ocrText, modeAtStart)
                                 .onSuccess { result ->
                                     recognition = result
                                     circuit = result.circuit
-                                    if (result.problemText.isNotBlank()) {
+                                    // 只识别电路图不回填题干，避免与题目模式串台
+                                    if (modeAtStart == RecognitionMode.PROBLEM &&
+                                        result.problemText.isNotBlank()
+                                    ) {
                                         problemText = result.problemText
                                     }
                                     uncertainConfirmed =
@@ -508,7 +596,15 @@ fun AnalysisScreen(
                     }
                 },
                 enabled = bitmap != null && !busy
-            ) { Text(if (busy) "识别中…" else "AI 识别电路（图片将发送给 AI 服务）") }
+            ) {
+                Text(
+                    when {
+                        busy -> "识别中…"
+                        isProblemMode -> "AI 识别题目与电路（图片将发送给 AI 服务）"
+                        else -> "AI 识别电路图（图片将发送给 AI 服务）"
+                    }
+                )
+            }
 
             parseError?.let { err ->
                 GlassCard(Modifier.fillMaxWidth()) {
@@ -541,7 +637,9 @@ fun AnalysisScreen(
             }
 
             recognition?.let { r ->
-                if (r.knownConditions.isNotEmpty() || r.askedQuantities.isNotEmpty()) {
+                if (r.mode == RecognitionMode.PROBLEM &&
+                    (r.knownConditions.isNotEmpty() || r.askedQuantities.isNotEmpty())
+                ) {
                     GlassCard(Modifier.fillMaxWidth()) {
                         Column {
                             if (r.knownConditions.isNotEmpty()) {
@@ -560,20 +658,51 @@ fun AnalysisScreen(
                         }
                     }
                 }
-                if (r.uncertainties.isNotEmpty()) {
+                // 核对区：不确定项 + 可直接修改的数值（改完本页实时重算，不跳实验室）
+                val verifyCircuit = circuit
+                if (r.uncertainties.isNotEmpty() ||
+                    (verifyCircuit != null &&
+                        (!uncertainConfirmed ||
+                            verifyCircuit.components.any { it.isValueEditable() }))
+                ) {
                     GlassCard(Modifier.fillMaxWidth()) {
-                        Column {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                "识别不确定项（请核对，不作推测）",
+                                if (r.uncertainties.isNotEmpty()) {
+                                    "核对识别结果（不确定项请核对，不作推测）"
+                                } else {
+                                    "核对识别结果"
+                                },
                                 style = MaterialTheme.typography.titleMedium,
-                                color = LabColors.Danger
+                                color = if (r.uncertainties.isNotEmpty()) {
+                                    LabColors.Danger
+                                } else LabColors.TextPrimary,
+                                fontWeight = FontWeight.Bold
                             )
-                            Spacer(Modifier.height(6.dp))
                             r.uncertainties.forEach {
-                                Text("· $it", color = LabColors.TextSecondary, style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "· $it",
+                                    color = LabColors.TextSecondary,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
                             }
-                            if (!uncertainConfirmed && circuit != null) {
-                                Spacer(Modifier.height(8.dp))
+                            if (verifyCircuit != null) Text(
+                                "对照原图检查下面的数值，标有「请核对」的是识别不确定或图上未标、" +
+                                    "先用默认值填的。直接改数字即可，下方电路图会马上重新计算；" +
+                                    "改错了再改回来就行。",
+                                color = LabColors.TextSecondary,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            if (verifyCircuit != null) VerifyValueFields(
+                                circuit = verifyCircuit,
+                                keyPrefix = System.identityHashCode(r).toString(),
+                                onCircuitChange = { fixed ->
+                                    // 核对直改只更新本页电路并清旧讲解，不跳实验室
+                                    circuit = fixed
+                                    steps = emptyList(); stepIndex = 0; playing = false
+                                }
+                            )
+                            if (!uncertainConfirmed && verifyCircuit != null) {
                                 Button(onClick = {
                                     circuit = circuit?.let { c ->
                                         c.copy(
@@ -583,7 +712,7 @@ fun AnalysisScreen(
                                         )
                                     }
                                     uncertainConfirmed = true
-                                    showSnack("核对完成，可生成分步讲解。")
+                                    showSnack("核对完成，可生成讲解。")
                                 }) { Text("已核对，无误") }
                             }
                         }
@@ -596,13 +725,25 @@ fun AnalysisScreen(
             if (cur != null && solution != null) {
                 GlassCard(Modifier.fillMaxWidth()) {
                     Column {
-                        CircuitCanvas(
-                            circuit = cur,
-                            solution = solution,
-                            highlightedIds = highlightIds,
-                            selectedId = selectedId,
-                            onComponentClick = { id -> selectedId = id }
-                        )
+                        // 画布右上角电路问题警示（无问题不显示），点条目定位高亮
+                        Box {
+                            CircuitCanvas(
+                                circuit = cur,
+                                solution = solution,
+                                highlightedIds = highlightIds,
+                                selectedId = selectedId,
+                                onComponentClick = { id -> selectedId = id }
+                            )
+                            CircuitDiagnosticsOverlay(
+                                circuit = cur,
+                                solution = solution,
+                                modifier = Modifier.align(Alignment.TopEnd)
+                                    .padding(10.dp)
+                            ) { issue ->
+                                diagnosticHighlightIds = issue.componentIds.toSet()
+                                issue.componentIds.firstOrNull()?.let { selectedId = it }
+                            }
+                        }
                         Spacer(Modifier.height(8.dp))
                         if (!solution.isValid && solution.message.isNotBlank()) {
                             Text(
@@ -638,9 +779,9 @@ fun AnalysisScreen(
                     selectedId = selectedId,
                     onSelect = { selectedId = it },
                     onApply = { fixed ->
+                        // 页内改参只更新本页并重算，不跳实验室（手动编辑按钮才跳）
                         circuit = fixed
                         steps = emptyList(); stepIndex = 0; playing = false
-                        onEditCircuit(fixed)
                         showSnack("电路已修改并重新计算，请重新生成讲解。")
                     }
                 )
@@ -661,7 +802,14 @@ fun AnalysisScreen(
                 }
             }
 
-            SectionTitle("分步讲解", "数值以本地计算为准；AI 未启用时使用本地分步讲解")
+            SectionTitle(
+                "分步讲解",
+                if (isProblemMode) {
+                    "针对题目所求讲解；数值以本地计算为准，AI 未启用时使用本地分步讲解"
+                } else {
+                    "讲解该电路的连接与各元件电压、电流；数值以本地计算为准"
+                }
+            )
             Button(
                 onClick = {
                     val c = circuit ?: return@Button
@@ -673,7 +821,20 @@ fun AnalysisScreen(
                                 val cfg = AIService.config()
                                 cfg.enabled && cfg.apiKey.isNotBlank()
                             }.getOrDefault(false)
-                            steps = tutor.explain(problemText, c, s)
+                            // PROBLEM 针对所求；CIRCUIT_ONLY 不传空串/旧题干，给中性描述
+                            val effectiveProblemText = when {
+                                !isProblemMode ->
+                                    "分析该电路中各元件的电压、电流和电功率，并说明连接方式。"
+                                problemText.isBlank() ->
+                                    "分析该电路中各元件的电压、电流和电功率，并说明连接方式。"
+                                else -> {
+                                    val asked = recognition?.askedQuantities.orEmpty()
+                                        .filter { it.isNotBlank() && it !in problemText }
+                                    if (asked.isEmpty()) problemText
+                                    else problemText + "\n所求：" + asked.joinToString("；")
+                                }
+                            }
+                            steps = tutor.explain(effectiveProblemText, c, s)
                             stepIndex = 0; playing = false
                             showSnack(
                                 if (aiOn) "AI 讲解已生成（数值由本地计算）。"
@@ -691,7 +852,7 @@ fun AnalysisScreen(
                     }
                 },
                 enabled = circuit != null && uncertainConfirmed && !busy
-            ) { Text("生成六步讲解") }
+            ) { Text(if (isProblemMode) "生成六步讲解" else "生成电路讲解") }
             if (circuit != null && !uncertainConfirmed) {
                 Text(
                     "请先核对识别不确定的元件，再生成讲解，避免讲解错误。",
@@ -754,20 +915,22 @@ fun AnalysisScreen(
                 }
             }
 
+            val saveTitle = if (isProblemMode) titleOf(problemText) else "电路图分析"
+            val saveText = if (isProblemMode) problemText else ""
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedButton(
                     onClick = {
-                        onSaveHistory(titleOf(problemText), problemText, circuit, steps)
+                        onSaveHistory(saveTitle, saveText, circuit, steps)
                         showSnack("已保存到历史题目。")
                     },
-                    enabled = circuit != null || problemText.isNotBlank()
+                    enabled = circuit != null || saveText.isNotBlank()
                 ) { Text("保存历史") }
                 OutlinedButton(
                     onClick = {
-                        onFavorite(titleOf(problemText), problemText, circuit, steps)
+                        onFavorite(saveTitle, saveText, circuit, steps)
                         showSnack("已加入错题收藏。")
                     },
-                    enabled = circuit != null || problemText.isNotBlank()
+                    enabled = circuit != null || saveText.isNotBlank()
                 ) { Text("收藏") }
             }
             Spacer(Modifier.height(24.dp))
@@ -1032,6 +1195,338 @@ private fun offlineExampleCircuit(): Circuit {
 private fun titleOf(problemText: String): String =
     problemText.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(30)
         ?.takeIf { it.isNotEmpty() } ?: "电路题"
+
+
+// ==================== 识别方式选择 / 核对区直改数值 ====================
+
+/**
+ * 识别方式入口（在拍照/相册之前二选一，选中态描边+底色+对勾）：
+ * 识别题目 = 题干+电路图，提取已知/所求再识别电路，讲解针对所求；
+ * 只识别电路图 = 只有电路图，识别元件/连接/数值，未知先给默认值可改，不要求题干。
+ */
+@Composable
+private fun ModeSelector(
+    mode: RecognitionMode,
+    enabled: Boolean,
+    onSelect: (RecognitionMode) -> Unit
+) {
+    GlassCard(Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                "先选识别方式",
+                style = MaterialTheme.typography.titleMedium,
+                color = LabColors.TextPrimary,
+                fontWeight = FontWeight.Bold
+            )
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ModeOption(
+                    modifier = Modifier.weight(1f),
+                    title = "识别题目",
+                    description = "图片里有题干和电路图：先提取已知条件和所求，再识别电路，" +
+                        "讲解对着所求讲。",
+                    selected = mode == RecognitionMode.PROBLEM,
+                    enabled = enabled,
+                    onClick = { onSelect(RecognitionMode.PROBLEM) }
+                )
+                ModeOption(
+                    modifier = Modifier.weight(1f),
+                    title = "只识别电路图",
+                    description = "图片里只有电路图：识别元件、连接和数值；图上没标的" +
+                        "先给默认值，可在核对区改，不需要题干。",
+                    selected = mode == RecognitionMode.CIRCUIT_ONLY,
+                    enabled = enabled,
+                    onClick = { onSelect(RecognitionMode.CIRCUIT_ONLY) }
+                )
+            }
+            Text(
+                "选好后再拍照或从相册选图；切换方式会清掉上一次识别结果，图片保留可重新识别。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = LabColors.TextSecondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModeOption(
+    modifier: Modifier = Modifier,
+    title: String,
+    description: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(16.dp)
+    val accent = Color(0xFF38BDF8)
+    Column(
+        modifier
+            .clip(shape)
+            .background(
+                if (selected) accent.copy(alpha = 0.16f)
+                else Color.White.copy(alpha = 0.05f)
+            )
+            .border(
+                if (selected) 1.5.dp else 1.dp,
+                if (selected) accent.copy(alpha = 0.85f)
+                else Color.White.copy(alpha = 0.14f),
+                shape
+            )
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleMedium,
+                color = LabColors.TextPrimary,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            if (selected) {
+                Icon(
+                    Icons.Filled.Check,
+                    contentDescription = "已选",
+                    tint = accent,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    "已选",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = accent,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+        Text(
+            description,
+            style = MaterialTheme.typography.bodyMedium,
+            color = LabColors.TextSecondary
+        )
+    }
+}
+
+/** 核对区可直改数值的元件：电源电压、定值电阻/灯泡阻值、变阻器最大+接入阻值。 */
+private fun CircuitComponent.isValueEditable(): Boolean = when (type) {
+    ComponentType.POWER_SOURCE, ComponentType.RESISTOR,
+    ComponentType.LAMP, ComponentType.RHEOSTAT -> true
+    else -> false
+}
+
+private fun verifyTitle(c: CircuitComponent): String {
+    val name = textbookLabel(c.label.ifBlank { c.id })
+    val type = AiTutorImpl.typeName(c.type)
+    return if (name == type) name else "$name $type"
+}
+
+/**
+ * 核对区数值直改：每个可改数值一个输入框，合法输入即时回调更新 circuit
+ * （solution 已 remember(circuit) 重算）；非法输入只提示、不应用。
+ * 改过的元件 confidence 置 1（该数值已由用户确认，「请核对」标记消失）。
+ */
+@Composable
+private fun VerifyValueFields(
+    circuit: Circuit,
+    keyPrefix: String,
+    onCircuitChange: (Circuit) -> Unit
+) {
+    fun update(id: String, change: (CircuitComponent) -> CircuitComponent) {
+        onCircuitChange(
+            circuit.copy(
+                components = circuit.components.map {
+                    if (it.id == id) change(it).copy(confidence = 1.0) else it
+                }
+            )
+        )
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        circuit.components.filter { it.isValueEditable() }.forEach { c ->
+            val needCheck = c.confidence < 0.8
+            when (c.type) {
+                ComponentType.POWER_SOURCE -> VerifyValueField(
+                    fieldKey = "$keyPrefix:${c.id}:voltage",
+                    title = verifyTitle(c),
+                    label = "电源电压",
+                    unit = "V",
+                    value = c.voltage,
+                    maxValue = 1000.0,
+                    needCheck = needCheck || c.voltage <= 0.0,
+                    onValidChange = { v -> update(c.id) { it.copy(voltage = v) } }
+                )
+                ComponentType.RESISTOR, ComponentType.LAMP -> VerifyValueField(
+                    fieldKey = "$keyPrefix:${c.id}:resistance",
+                    title = verifyTitle(c),
+                    label = if (c.type == ComponentType.LAMP) "灯泡阻值" else "电阻值",
+                    unit = "Ω",
+                    value = c.resistance,
+                    maxValue = 100_000.0,
+                    needCheck = needCheck || c.resistance <= 0.0,
+                    onValidChange = { v -> update(c.id) { it.copy(resistance = v) } }
+                )
+                ComponentType.RHEOSTAT -> {
+                    val inserted = c.maxResistance * c.sliderPosition.coerceIn(0.0, 1.0)
+                    VerifyValueField(
+                        fieldKey = "$keyPrefix:${c.id}:maxResistance",
+                        title = verifyTitle(c),
+                        label = "最大阻值（铭牌上的数值）",
+                        unit = "Ω",
+                        value = c.maxResistance,
+                        maxValue = 100_000.0,
+                        needCheck = needCheck || c.maxResistance <= 0.0,
+                        onValidChange = { v ->
+                            // 改最大值时尽量保持接入阻值不变（超过新最大值则滑到最大）
+                            update(c.id) {
+                                val oldInserted = it.maxResistance *
+                                    it.sliderPosition.coerceIn(0.0, 1.0)
+                                it.copy(
+                                    maxResistance = v,
+                                    sliderPosition = if (v > 0.0) {
+                                        (oldInserted / v).coerceIn(0.0, 1.0)
+                                    } else it.sliderPosition
+                                )
+                            }
+                        }
+                    )
+                    VerifyValueField(
+                        fieldKey = "$keyPrefix:${c.id}:insertedResistance",
+                        title = verifyTitle(c),
+                        label = "接入电路的阻值（滑片位置）",
+                        unit = "Ω",
+                        value = inserted,
+                        maxValue = 100_000.0,
+                        needCheck = needCheck || c.maxResistance <= 0.0,
+                        hint = if (c.maxResistance > 0.0) {
+                            "滑片约在 ${AiTutorImpl.fmt(c.sliderPosition.coerceIn(0.0, 1.0) * 100)}% 处" +
+                                "（0% 接入为 0，100% 为最大阻值 ${AiTutorImpl.fmt(c.maxResistance)}Ω）"
+                        } else {
+                            "请先填写上面的最大阻值，再填接入阻值。"
+                        },
+                        extraError = { v ->
+                            when {
+                                c.maxResistance <= 0.0 ->
+                                    "请先填写最大阻值，再填接入阻值，未应用。"
+                                v > c.maxResistance + 1e-9 ->
+                                    "接入阻值不能超过最大阻值 " +
+                                        "${AiTutorImpl.fmt(c.maxResistance)}Ω，未应用。"
+                                else -> null
+                            }
+                        },
+                        onValidChange = { v ->
+                            update(c.id) {
+                                it.copy(
+                                    sliderPosition = if (it.maxResistance > 0.0) {
+                                        (v / it.maxResistance).coerceIn(0.0, 1.0)
+                                    } else it.sliderPosition
+                                )
+                            }
+                        }
+                    )
+                }
+                else -> Unit
+            }
+        }
+    }
+}
+
+/**
+ * 单个数值输入框：输入合法（非空、数字、>0、不过大）才实时应用；
+ * 空/负/0/过大/非数字只在框下提示且不应用，电路保持原值。
+ * 外部改值（如页内快速修正）会同步回输入框，自己输入触发的回写不打断打字。
+ */
+@Composable
+private fun VerifyValueField(
+    fieldKey: String,
+    title: String,
+    label: String,
+    unit: String,
+    value: Double,
+    maxValue: Double,
+    needCheck: Boolean,
+    hint: String? = null,
+    extraError: (Double) -> String? = { null },
+    onValidChange: (Double) -> Unit
+) {
+    var text by remember(fieldKey) { mutableStateOf(AiTutorImpl.fmt(value)) }
+    var error by remember(fieldKey) { mutableStateOf<String?>(null) }
+    var lastApplied by remember(fieldKey) { mutableStateOf(value) }
+    LaunchedEffect(value) {
+        if (value != lastApplied) {
+            lastApplied = value
+            text = AiTutorImpl.fmt(value)
+            error = null
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = LabColors.TextPrimary,
+                fontWeight = FontWeight.Bold
+            )
+            if (needCheck) {
+                val badgeShape = RoundedCornerShape(999.dp)
+                Box(
+                    Modifier.clip(badgeShape)
+                        .background(LabColors.Danger.copy(alpha = 0.16f))
+                        .border(1.dp, LabColors.Danger.copy(alpha = 0.6f), badgeShape)
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        "请核对",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = LabColors.Danger,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+        OutlinedTextField(
+            value = text,
+            onValueChange = { input ->
+                text = input
+                val v = input.trim().toDoubleOrNull()
+                error = when {
+                    input.isBlank() -> "不能为空，未应用，电路保持原值。"
+                    v == null || !v.isFinite() -> "请输入数字，未应用，电路保持原值。"
+                    v <= 0.0 -> "数值须大于 0，未应用，电路保持原值。"
+                    v > maxValue ->
+                        "数值过大（上限 ${AiTutorImpl.fmt(maxValue)}$unit），" +
+                            "请检查单位，未应用。"
+                    else -> extraError(v)
+                }
+                if (error == null && v != null) {
+                    lastApplied = v
+                    onValidChange(v)
+                }
+            },
+            label = { Text(label) },
+            suffix = { Text(unit) },
+            isError = error != null,
+            supportingText = (error ?: hint)?.let { msg ->
+                {
+                    Text(
+                        msg,
+                        color = if (error != null) LabColors.Danger
+                        else LabColors.TextSecondary
+                    )
+                }
+            },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
 
 /** 页内快速修正：选元件 -> 改主参数/开关状态 -> 应用后重算。 */
 @Composable

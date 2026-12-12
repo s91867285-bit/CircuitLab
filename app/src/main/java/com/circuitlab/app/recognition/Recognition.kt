@@ -11,6 +11,15 @@ import com.circuitlab.app.domain.model.Circuit
  */
 data class RecognizedText(val text: String, val confidence: Double)
 
+/**
+ * 识别模式：
+ * - [PROBLEM] 题目模式：提取题干/已知条件/所求量 + 电路结构；
+ * - [CIRCUIT_ONLY] 只认电路模式：图片只有电路图（无题干）时只识别元件、
+ *   连接与标称数值，[RecognitionResult.problemText] / knownConditions /
+ *   askedQuantities 恒为空，不因「未提供题目文字」产生不确定提示。
+ */
+enum class RecognitionMode { PROBLEM, CIRCUIT_ONLY }
+
 data class RecognitionResult(
     val problemText: String,
     val knownConditions: List<String>,
@@ -22,7 +31,9 @@ data class RecognitionResult(
      * AI 回复无法解析为电路 JSON（非 JSON/被截断/无有效元件）时为 true。
      * UI 据此与「识别成功但有不确定项」区分提示，并保留手动搭建入口。
      */
-    val parseFailed: Boolean = false
+    val parseFailed: Boolean = false,
+    /** 本次识别模式，默认题目模式（放末尾保既有构造兼容）。 */
+    val mode: RecognitionMode = RecognitionMode.PROBLEM
 )
 
 interface CircuitRecognizer {

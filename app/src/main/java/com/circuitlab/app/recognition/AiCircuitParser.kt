@@ -52,40 +52,138 @@ object AiCircuitParser {
     /** 带图解析超时下限（秒）。 */
     private const val MIN_PARSE_TIMEOUT_SEC = 90L
 
-    private const val SYSTEM_PROMPT = """
-你是初中物理电路题结构识别器。仅根据图片和 OCR 文字识别电路结构，不解题、不计算。
+    /**
+     * 分模式系统提示词。共同部分强化实机翻车点：先数元件再追踪导线定节点、
+     * 电压表并联支路与串联主回路严格区分、未知数值省略绝不填 0（旧提示词
+     * 要求填 0 是数值全 0 短路的根因）、输出前自检。
+     */
+    internal fun systemPromptFor(mode: RecognitionMode): String {
+        val head = when (mode) {
+            RecognitionMode.PROBLEM -> """
+你是初中物理电路题结构识别器。图片是带题干的电路题：提取题目文字、已知条件、
+所求量，并识别电路结构。不解题、不计算。
 严格只输出一个 JSON 对象，不要 Markdown 代码块，不要解释文字。格式：
 {
   "problemText": "题目原文（依据 OCR 文字修正，无法辨认处用□占位）",
   "knownConditions": ["已知条件，如 电源电压6V、R1=10Ω"],
   "asked": ["所求量，如 电路电流"],
   "groundNodeId": "电源负极端连接位置名称",
-  "components": [
-    {"id":"P","type":"POWER_SOURCE","nodeA":"pos","nodeB":"gnd","label":"电源","voltage":6,"confidence":0.95},
-    {"id":"R1","type":"RESISTOR","nodeA":"pos","nodeB":"gnd","label":"R1","resistance":10,"confidence":0.9}
-  ],
-  "uncertainties": ["识别不确定项，表述准确简洁、九年级学生可理解，如 R2 电阻值无法辨认，请核对"]
+  "components": [ 元件对象，见下 ],
+  "uncertainties": ["识别不确定项，如 R2 电阻值无法辨认，请核对"]
 }
-type 只能取：POWER_SOURCE 电源 / SWITCH 开关 / RESISTOR 定值电阻 / LAMP 灯泡 /
-RHEOSTAT 滑动变阻器 / AMMETER 电流表 / VOLTMETER 电压表 / WIRE 导线。
-规则：
-1. nodeA/nodeB 为元件两端连接位置名称，可自拟但须一致：相连位置使用同一名称；电源 nodeA 为正极端、nodeB 为负极端。
-2. 数值字段按需给出纯数字（不带单位）：resistance 电阻Ω、voltage 电源电压V、closed 开关是否闭合、
-   sliderPosition 滑片位置0~1、maxResistance 变阻器最大电阻Ω、
-   ratedVoltage/ratedPower 灯泡额定电压/额定功率。无法辨认的数值不得推测，填 0 并在 uncertainties 中说明，同时调低 confidence。
-3. 连接关系无法辨认时不得编造：调低该元件 confidence，并写入 uncertainties。
-4. confidence 为 0~1 的识别置信度；低于 0.8 表示需学生核对。
-5. knownConditions、asked、uncertainties 直接面向九年级学生：表述准确简洁，术语规范，
-   不使用节点、置信度、参数、拓扑等术语；单位齐全，如 6V、10Ω；
-   uncertainties 中说明无法辨认之处与需核对内容，不得推测。
+题干里给出的数值（如电源电压、R1 阻值）必须同时填进对应元件的数值字段，
+不能只写进 knownConditions。
 """
+            RecognitionMode.CIRCUIT_ONLY -> """
+你是初中物理电路图结构识别器。图片只有电路图、没有题目文字：只识别元件、
+连接关系与图中标出的数值，不需要题干，不要编造已知条件和所求量。
+严格只输出一个 JSON 对象，不要 Markdown 代码块，不要解释文字。格式：
+{
+  "problemText": "",
+  "knownConditions": [],
+  "asked": [],
+  "groundNodeId": "电源负极端连接位置名称",
+  "components": [ 元件对象，见下 ],
+  "uncertainties": ["识别不确定项，如 R2 电阻值无法辨认，请核对"]
+}
+uncertainties 只写元件、连接、数值方面的不确定，不要写未提供题目文字、
+缺少已知条件之类的话。
+"""
+        }
+        return head + COMMON_PROMPT
+    }
+
+    private const val COMMON_PROMPT = """
+元件对象格式示例：{"id":"R1","type":"RESISTOR","nodeA":"n2","nodeB":"n3","label":"R1","resistance":10,"confidence":0.9}
+type 只能取：POWER_SOURCE 电源 / SWITCH 开关 / RESISTOR 定值电阻 / LAMP 灯泡 /
+RHEOSTAT 滑动变阻器 / AMMETER 电流表 / VOLTMETER 电压表 / WIRE 导线 /
+MOTOR 电动机（圆圈内 M）/ LED 发光二极管（三角形+竖线+发光箭头，nodeA 为正极）/
+BELL 电铃 / SPDT_SWITCH 单刀双掷开关（nodeA 公共端、nodeB 一路触点，另一路触点填 nodeC，
+spdtPosition 填 0 表示接 nodeB、1 表示接 nodeC，看不清填 0 并降低 confidence）/
+BATTERY_PACK 电池组（多节干电池，batteryCells 填节数）/ RESISTANCE_BOX 电阻箱（resistance 填档位阻值）。
+识别步骤（必须按顺序在心里做完再输出）：
+1. 先数元件清单：逐个清点图中电源、开关、电流表、电压表、电阻、灯泡、
+   滑动变阻器的个数和标号（S、A、V1、V2、R1、R2…），一个不多一个不少。
+2. 再逐个追踪导线定节点：沿每根导线从一个元件端子走到下一个元件端子，
+   同一根导线连通的位置用同一个节点名（pos、n1、n2、gnd…自拟但须一致）；
+   导线交叉处有黑点才算连接，无黑点只是跨过、不连接。
+   电源 nodeA 为正极端、nodeB 为负极端，groundNodeId 填电源负极端节点名。
+3. 严格区分串联主回路与并联支路：
+   - 电压表永远是并联支路：它的两端分别接在被测元件的两端，
+     绝不能串进主回路、绝不能出现在主回路的串联链条里。
+     例如 V1 测 R1，V1 的 nodeA/nodeB 就必须与 R1 的 nodeA/nodeB 完全相同。
+   - 电流表串联在被测支路中，绝不能并联在任何元件两端。
+   - 开关串联在它控制的支路中。
+   - 滑动变阻器有三个接线柱，但只取接入电路的两端输出：
+     一个固定端 + 滑片端，未接入的固定端忽略；
+     maxResistance 填铭牌最大阻值（如标有“20Ω 1A”填 20），
+     sliderPosition 按滑片位置估接入比例 0~1（滑片在中间填 0.5）。
+4. 数值字段给纯数字（不带单位）：resistance 电阻Ω、voltage 电源电压V、
+   closed 开关是否闭合、sliderPosition 滑片位置0~1、
+   maxResistance 变阻器最大电阻Ω、ratedVoltage/ratedPower 灯泡额定电压/功率
+   （灯泡标有“6V 3W”就填 ratedVoltage 6、ratedPower 3）。
+   图中或题干标出的数值必须填；看不清或未标出的数值直接省略该字段或填 null，
+   绝不填 0、绝不猜测，并在 uncertainties 中说明、调低该元件 confidence。
+5. 连接关系无法辨认时不得编造：调低该元件 confidence，并写入 uncertainties。
+   confidence 为 0~1；低于 0.8 表示需学生核对。
+6. 输出前逐项自检，不合格先改再输出：
+   □ 元件个数与第 1 步清单一致；□ 每个元件两端都有节点名；
+   □ 从电源正极出发沿主回路能走回负极（主回路闭合）；
+   □ 每只电压表都并联在被测元件两端、不在主回路串联链上；
+   □ 电流表没有并联在任何元件两端；□ 没有任何数值字段是 0；
+   □ 相连位置节点名完全一致。
+节点命名结构示例（只是结构示例，元件个数和数值勿照抄，必须按图填写）：
+电源+开关S+电流表A+R1+滑动变阻器R2 串联，V1 并联 R1、V2 并联 R2 时：
+P(POWER_SOURCE) pos-gnd，S(SWITCH) pos-n1，A(AMMETER) n1-n2，
+R1(RESISTOR) n2-n3，R2(RHEOSTAT) n3-gnd，
+V1(VOLTMETER) n2-n3（与 R1 两端相同），V2(VOLTMETER) n3-gnd（与 R2 两端相同）。
+uncertainties 直接面向九年级学生：表述准确简洁，术语规范，
+不使用节点、置信度、参数、拓扑等术语；单位齐全，如 6V、10Ω；
+说明无法辨认之处与需核对内容，不得推测。
+"""
+
+    /** 分模式用户提示词（OCR 文字在只认电路模式下仅供辨认标号与标称数值）。 */
+    internal fun userPromptFor(mode: RecognitionMode, ocrText: String): String =
+        buildString {
+            when (mode) {
+                RecognitionMode.PROBLEM ->
+                    appendLine("请识别图片中初中物理电路题的题干、已知条件、所求量与电路结构，按系统要求只输出 JSON。")
+                RecognitionMode.CIRCUIT_ONLY ->
+                    appendLine("图片只有电路图，请只识别元件、连接与图中标出的数值，不要整理题干、已知条件和所求量，按系统要求只输出 JSON。")
+            }
+            if (ocrText.isNotBlank()) {
+                if (mode == RecognitionMode.PROBLEM) {
+                    appendLine("本地 OCR 识别的题目文字（可能有误，请对照图片修正）：")
+                } else {
+                    appendLine("本地 OCR 识别的图中文字（可能有误，仅供辨认元件标号与标称数值）：")
+                }
+                appendLine(ocrText)
+            } else {
+                appendLine("本地 OCR 未识别到文字，请仅依据图片识别，无法辨认处如实写入 uncertainties。")
+            }
+        }
+
+    /** 只认电路模式下过滤「未提供题目文字/已知条件」类不确定提示。 */
+    internal fun isProblemTextUncertainty(s: String): Boolean =
+        PROBLEM_TEXT_UNCERTAINTY.containsMatchIn(s)
+
+    private val PROBLEM_TEXT_UNCERTAINTY = Regex(
+        "未提供|没有提供|缺少|缺乏|无题目|没有题目|未给出|没有给出|" +
+            "题目文字(未|无法|缺|不清)|题干(未|无法|缺|不清)|" +
+            "已知条件(未|无法|缺|不清|不明)|所求量?(未|无法|缺|不明)|" +
+            "无法(得知|确定).{0,6}(题目|已知|所求)|题目.{0,4}(未提供|缺失)"
+    )
 
     /**
      * 解析一张题目图片。调用前 UI 应已取得用户主动确认（发图给 AI 服务商）。
      * @param bitmap 原图（内部压缩缩放后 base64）
      * @param ocrText 本地 OCR 文字（可为空串）
      */
-    suspend fun parse(bitmap: Bitmap, ocrText: String): Result<RecognitionResult> {
+    suspend fun parse(
+        bitmap: Bitmap,
+        ocrText: String,
+        mode: RecognitionMode = RecognitionMode.PROBLEM
+    ): Result<RecognitionResult> {
         // 任何漏网异常（编码 OOM、AIService 抛错、JSON 解析等）都转 Result.failure
         // 由 UI 提示，绝不冒泡到协程闪退；外部取消必须重抛。
         return try {
@@ -115,19 +213,10 @@ RHEOSTAT 滑动变阻器 / AMMETER 电流表 / VOLTMETER 电压表 / WIRE 导线
                 ?: return Result.failure(
                     IllegalArgumentException("图片处理失败，请更换图片重试，或手动搭建电路")
                 )
-            val userPrompt = buildString {
-                appendLine("请识别图片中初中物理电路题的电路结构，按系统要求只输出 JSON。")
-                if (ocrText.isNotBlank()) {
-                    appendLine("本地 OCR 识别的题目文字（可能有误，请对照图片修正）：")
-                    appendLine(ocrText)
-                } else {
-                    appendLine("本地 OCR 未识别到文字，请仅依据图片识别电路，无法辨认处如实写入 uncertainties。")
-                }
-            }
             val response = AIService.chat(
                 AIRequest(
-                    systemPrompt = SYSTEM_PROMPT,
-                    userPrompt = userPrompt,
+                    systemPrompt = systemPromptFor(mode),
+                    userPrompt = userPromptFor(mode, ocrText),
                     jsonMode = true,
                     imageBase64 = base64,
                     imageMime = "image/jpeg",
@@ -136,7 +225,7 @@ RHEOSTAT 滑动变阻器 / AMMETER 电流表 / VOLTMETER 电压表 / WIRE 导线
                 )
             )
             return withContext(Dispatchers.Default) {
-                response.mapCatching { parseJson(it.text, ocrText) }
+                response.mapCatching { parseJson(it.text, ocrText, mode) }
             }
         } catch (e: CancellationException) {
             throw e
@@ -153,7 +242,10 @@ RHEOSTAT 滑动变阻器 / AMMETER 电流表 / VOLTMETER 电压表 / WIRE 导线
     }
 
     /** 实现既有 [CircuitRecognizer] 契约：bytes 解码（含 EXIF 摆正）+ 本地 OCR + AI 解析。 */
-    suspend fun recognize(imageBytes: ByteArray): RecognitionResult {
+    suspend fun recognize(
+        imageBytes: ByteArray,
+        mode: RecognitionMode = RecognitionMode.PROBLEM
+    ): RecognitionResult {
         // 采样解码 + EXIF 在 Default：大图全分辨率解码既卡主线程又易 OOM，
         // 横拍图不摆正 OCR/AI 全错。
         val bitmap = withContext(Dispatchers.Default) {
@@ -166,7 +258,7 @@ RHEOSTAT 滑动变阻器 / AMMETER 电流表 / VOLTMETER 电压表 / WIRE 导线
         } catch (e: Throwable) {
             "" // OCR 降级：无文字时仍可让 AI 仅依据图片解析
         }
-        return parse(bitmap, ocr).getOrThrow()
+        return parse(bitmap, ocr, mode).getOrThrow()
     }
 
     // ==================== JSON 容错解析 ====================
@@ -177,26 +269,38 @@ RHEOSTAT 滑动变阻器 / AMMETER 电流表 / VOLTMETER 电压表 / WIRE 导线
      * 数值（"10Ω"/"6V"）、百分比（"50%"/95）、类型同义词（BATTERY/电阻…）、
      * components 为对象表、knownConditions 为单字符串等常见模型输出变体。
      * JSON 损坏或无有效元件时 circuit=null + parseFailed=true 并说明，不抛假成功。
+     * 解析出的元件一律经 [CircuitValidator] 校验修正（数值提取/默认、
+     * 电压表误串联改接、短路/孤立/悬空点名）后才组装电路。
+     * [RecognitionMode.CIRCUIT_ONLY] 时题干/已知/所求恒为空，AI 返回的
+     * 「未提供题目文字」类 uncertainties 被过滤（其已知/题干文本仍可作
+     * 数值提取来源，如图中标号数值被 AI 写进了 knownConditions）。
      */
-    fun parseJson(raw: String, ocrText: String = ""): RecognitionResult {
+    fun parseJson(
+        raw: String,
+        ocrText: String = "",
+        mode: RecognitionMode = RecognitionMode.PROBLEM
+    ): RecognitionResult {
+        val circuitOnly = mode == RecognitionMode.CIRCUIT_ONLY
         val jsonText = extractJsonObjectText(raw)
             ?: return RecognitionResult(
-                problemText = ocrText,
+                problemText = if (circuitOnly) "" else ocrText,
                 knownConditions = emptyList(),
                 askedQuantities = emptyList(),
                 circuit = null,
                 uncertainties = listOf(
                     "识别失败：AI 返回内容无法解析。请更换清晰图片重试，或手动搭建电路。"
                 ),
-                parseFailed = true
+                parseFailed = true,
+                mode = mode
             )
         val root = try {
             JSONObject(jsonText)
         } catch (e: Exception) {
             return RecognitionResult(
-                ocrText, emptyList(), emptyList(), null,
+                if (circuitOnly) "" else ocrText, emptyList(), emptyList(), null,
                 listOf("识别失败，请更换清晰图片重试，或手动搭建电路"),
-                parseFailed = true
+                parseFailed = true,
+                mode = mode
             )
         }
         // 部分模型把结果包一层 {"circuit":{...}} / {"data":{...}} / {"result":{...}}
@@ -204,7 +308,8 @@ RHEOSTAT 滑动变阻器 / AMMETER 电流表 / VOLTMETER 电压表 / WIRE 导线
 
         val uncertainties = stringList(
             obj.opt("uncertainties") ?: obj.opt("uncertain") ?: obj.opt("notes")
-        ).toMutableList()
+        ).filterNot { circuitOnly && isProblemTextUncertainty(it) }
+            .toMutableList()
         val components = mutableListOf<CircuitComponent>()
         val nodeIds = linkedSetOf<String>()
         val usedIds = mutableSetOf<String>()
@@ -228,9 +333,7 @@ RHEOSTAT 滑动变阻器 / AMMETER 电流表 / VOLTMETER 电压表 / WIRE 导线
                 uncertainties += "元件 $id 两端连接不完整，已跳过，请补全其连接"
                 continue
             }
-            if (a == b) {
-                uncertainties += "元件 $id 两端接于同一位置，该元件不发挥作用，可能接线有误，请核对"
-            }
+            // 自环（a == b）由 CircuitValidator 移除并点名提示，这里不重复报。
             usedIds += id
             val confidence = ratioValue(
                 o.opt("confidence") ?: o.opt("置信度"), default = 0.5
@@ -249,52 +352,94 @@ RHEOSTAT 滑动变阻器 / AMMETER 电流表 / VOLTMETER 电压表 / WIRE 导线
                     o.opt("voltage") ?: o.opt("voltageV") ?: o.opt("电压"), 0.0
                 ),
                 closed = booleanValue(o.opt("closed") ?: o.opt("isClosed") ?: o.opt("闭合"), true),
-                sliderPosition = ratioValue(
-                    o.opt("sliderPosition") ?: o.opt("slider") ?: o.opt("position"), 0.5
-                ),
+                // 滑片缺失用 -1 哨兵交给校验器暂按中间位置并提示，
+                // 不能在这里静默默认 0.5 冒充识别值。
+                sliderPosition = sliderValue(o),
                 maxResistance = numberValue(
                     o.opt("maxResistance") ?: o.opt("最大阻值"), 0.0
                 ),
                 ratedVoltage = numberValue(o.opt("ratedVoltage") ?: o.opt("额定电压"), 0.0),
                 ratedPower = numberValue(o.opt("ratedPower") ?: o.opt("额定功率"), 0.0),
-                confidence = confidence
+                confidence = confidence,
+                // 新元件字段（旧模型输出缺失时用模型默认值，不编造）
+                nodeC = firstString(o, "nodeC", "terminalC", "另一路触点")
+                    .takeIf { it.isNotBlank() && type == ComponentType.SPDT_SWITCH },
+                spdtPosition = numberValue(o.opt("spdtPosition"), 0.0).toInt()
+                    .coerceIn(0, 1),
+                batteryCells = numberValue(
+                    o.opt("batteryCells") ?: o.opt("节数"), 4.0
+                ).toInt().coerceIn(1, 16),
+                ledForwardVoltage = numberValue(
+                    o.opt("ledForwardVoltage") ?: o.opt("导通电压"), 2.0
+                )
             )
             nodeIds += a; nodeIds += b
+            components.last().nodeC?.let { nodeIds += it }
             if (confidence < CONFIDENCE_THRESHOLD) {
                 uncertainties += "「$label」识别不确定，请确认元件类型、连接关系与数值"
             }
         }
 
+        val aiProblemText = firstString(
+            obj, "problemText", "problem", "question", "题目", "题干"
+        )
+        val aiKnown = stringList(
+            obj.opt("knownConditions") ?: obj.opt("known") ?: obj.opt("已知条件")
+        )
+        val aiAsked = stringList(
+            obj.opt("asked") ?: obj.opt("askedQuantities") ?: obj.opt("所求量")
+        )
+
         val circuit: Circuit? = if (components.isEmpty()) {
             uncertainties += "未识别出任何元件，请更换清晰图片重试；也可能是当前模型不支持图像输入。或手动搭建电路"
             null
         } else {
-            val ground = firstString(
+            val ground0 = firstString(
                 obj, "groundNodeId", "groundNode", "ground", "负极节点"
             ).ifBlank {
                 components.firstOrNull { it.type == ComponentType.POWER_SOURCE }?.nodeB
                     ?: nodeIds.first()
             }
-            nodeIds += ground
-            if (components.none { it.type == ComponentType.POWER_SOURCE }) {
-                uncertainties += "未识别出电源，请确认图中是否有电源，如无请手动添加"
+            // 校验/修正：数值提取与默认、电压表误串联改接、短路/孤立/悬空点名。
+            // 提取来源含 OCR 文字（图中标号数值常只出现在 OCR 里）；
+            // 只认电路模式下 AI 的题干/已知不展示，但仍可作提取来源。
+            val validated = CircuitValidator.validate(
+                components = components,
+                groundNodeId = ground0,
+                knownConditions = aiKnown,
+                problemText = listOf(aiProblemText, ocrText)
+                    .filter { it.isNotBlank() }.joinToString("；")
+            )
+            uncertainties += validated.uncertainties
+            if (validated.components.isEmpty()) {
+                uncertainties += "未识别出任何元件，请更换清晰图片重试；也可能是当前模型不支持图像输入。或手动搭建电路"
+                null
+            } else {
+                if (validated.components.none {
+                        it.type == ComponentType.POWER_SOURCE
+                    }
+                ) {
+                    uncertainties += "未识别出电源，请确认图中是否有电源，如无请手动添加"
+                }
+                val nodes = linkedSetOf<String>()
+                validated.components.forEach { nodes += it.nodeA; nodes += it.nodeB }
+                nodes += validated.groundNodeId
+                Circuit(
+                    nodes.map { CircuitNode(it) },
+                    validated.components,
+                    validated.groundNodeId
+                )
             }
-            Circuit(nodeIds.map { CircuitNode(it) }, components, ground)
         }
 
         return RecognitionResult(
-            problemText = firstString(
-                obj, "problemText", "problem", "question", "题目", "题干"
-            ).ifBlank { ocrText },
-            knownConditions = stringList(
-                obj.opt("knownConditions") ?: obj.opt("known") ?: obj.opt("已知条件")
-            ),
-            askedQuantities = stringList(
-                obj.opt("asked") ?: obj.opt("askedQuantities") ?: obj.opt("所求量")
-            ),
+            problemText = if (circuitOnly) "" else aiProblemText.ifBlank { ocrText },
+            knownConditions = if (circuitOnly) emptyList() else aiKnown,
+            askedQuantities = if (circuitOnly) emptyList() else aiAsked,
             circuit = circuit,
             uncertainties = uncertainties.distinct(),
-            parseFailed = circuit == null
+            parseFailed = circuit == null,
+            mode = mode
         )
     }
 
@@ -349,6 +494,12 @@ RHEOSTAT 滑动变阻器 / AMMETER 电流表 / VOLTMETER 电压表 / WIRE 导线
             "电流表" -> ComponentType.AMMETER
             "电压表" -> ComponentType.VOLTMETER
             "导线", "连接线" -> ComponentType.WIRE
+            "电动机", "马达" -> ComponentType.MOTOR
+            "发光二极管", "二极管" -> ComponentType.LED
+            "电铃", "铃" -> ComponentType.BELL
+            "单刀双掷开关", "单刀双掷", "双掷开关" -> ComponentType.SPDT_SWITCH
+            "电池组", "干电池组" -> ComponentType.BATTERY_PACK
+            "电阻箱" -> ComponentType.RESISTANCE_BOX
             else -> null
         }
     }
@@ -418,6 +569,12 @@ RHEOSTAT 滑动变阻器 / AMMETER 电流表 / VOLTMETER 电压表 / WIRE 导线
         var v = numberValue(raw, default)
         if (isPercent || v > 1.0) v /= 100.0
         return v.coerceIn(0.0, 1.0)
+    }
+
+    /** 滑片位置：字段缺失/null 返回 -1 哨兵（校验器暂按 0.5 并提示），有值走比例容错。 */
+    private fun sliderValue(o: JSONObject): Double {
+        val raw = o.opt("sliderPosition") ?: o.opt("slider") ?: o.opt("position")
+        return if (raw == null || raw == JSONObject.NULL) -1.0 else ratioValue(raw, -1.0)
     }
 
     /** 布尔容错：true/false、"true"/"闭合"/"closed"/1、"断开"/"open"/0。 */

@@ -18,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
@@ -69,6 +70,7 @@ import com.circuitlab.app.ui.editor.WireLink
 import com.circuitlab.app.ui.theme.LabColors
 import com.circuitlab.app.ui.theme.Tokens
 import java.util.Locale
+import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.min
@@ -88,6 +90,10 @@ import kotlin.math.sqrt
  * 本层把归一化坐标 + 显式导线组装成 EditorState 交给 builder，
  * 拖动回调再把 scene 世界坐标换算回归一化坐标。
  * 相机变换：screenPx = canvasCenter + (worldDp * density - canvasCenter) * scale + pan。
+ * 换算唯一来源 [CanvasCoordinates]（绘制/命中/放置/拖动共用，含逆变换）。
+ * 元件拖动期间不回写坐标：视觉层在动态层跟手平移被拖元件与相连导线，
+ * 静态层只在拖动开始/结束各重建一次，松手吸附 24dp 网格后回写一次
+ * [onComponentDrag] + [onComponentDragEnd]（避免逐帧全场景重算卡顿）。
  *
  * @param layoutMode KEEP_POSITIONS 按归一化坐标排布（可带 [orientations]）；
  *        RECTANGULAR_LOOP 矩形回路自动整理（示例/自动整理），整理结果经
@@ -106,7 +112,7 @@ fun CircuitCanvas(
     animationPhase: Float? = null,
     showValues: Boolean = true,
     interactive: Boolean = true,
-    pendingTerminal: Pair<String, Boolean>? = null,
+    pendingTerminal: Pair<String, Int>? = null,
     explicitWires: List<CanvasWire>? = null,
     selectedWireId: String? = null,
     placementActive: Boolean = false,
@@ -135,14 +141,20 @@ fun CircuitCanvas(
     onUnplacedLabelsChanged: ((List<String>) -> Unit)? = null,
     onRectangularLayoutSync: ((Map<String, Offset>, Map<String, ComponentOrientation>) -> Unit)? = null,
     onComponentClick: ((String) -> Unit)? = null,
-    onTerminalClick: ((String, Boolean) -> Unit)? = null,
+    onTerminalClick: ((String, Int) -> Unit)? = null,
     onComponentDrag: ((String, Offset) -> Unit)? = null,
     onComponentDragEnd: ((String) -> Unit)? = null,
     onRheostatDrag: ((String, Double) -> Unit)? = null,
     onWireClick: ((String) -> Unit)? = null,
-    onTerminalDragConnect: ((String, Boolean, String, Boolean) -> Unit)? = null,
+    onTerminalDragConnect: ((String, Int, String, Int) -> Unit)? = null,
     onCanvasTapAt: ((Offset) -> Unit)? = null,
-    onBackgroundClick: (() -> Unit)? = null
+    onBackgroundClick: (() -> Unit)? = null,
+    /**
+     * 相机变换变化回调（scale, panPx）：画布外入口（工具箱拖放）换算落点时
+     * 必须叠加相机逆变换，否则缩放/平移后落点系统性偏移。回调在手势/动画
+     * 期间高频触发，调用方应只写不参与组合读取的持有者，避免整页重组。
+     */
+    onCameraTransformChanged: ((Float, Offset) -> Unit)? = null
 ) {
     val cache = remember { CanvasCache() }
     val densityValue = LocalDensity.current.density
@@ -182,19 +194,24 @@ fun CircuitCanvas(
                 label = c.label, resistance = c.resistance, voltage = c.voltage,
                 closed = c.closed, sliderPosition = c.sliderPosition,
                 maxResistance = c.maxResistance, ratedVoltage = c.ratedVoltage,
-                ratedPower = c.ratedPower, confidence = c.confidence
+                ratedPower = c.ratedPower, confidence = c.confidence,
+                spdtPosition = c.spdtPosition, batteryCells = c.batteryCells,
+                ledForwardVoltage = c.ledForwardVoltage
             )
         }
         val wires = if (safeWires != null) {
             safeWires.map {
-                WireLink(it.id, it.fromComponent, it.fromTerminalA, it.toComponent, it.toTerminalA)
+                WireLink.of(it.id, it.fromComponent, it.fromIndex, it.toComponent, it.toIndex)
             }
         } else {
             // 无显式导线（分析页）：同节点端子链式连线，与 EditorState.fromCircuit 一致
-            val byNode = LinkedHashMap<String, MutableList<Pair<String, Boolean>>>()
+            val byNode = LinkedHashMap<String, MutableList<Pair<String, Int>>>()
             for (c in safeComponents) {
-                byNode.getOrPut(c.nodeA) { mutableListOf() }.add(c.id to true)
-                byNode.getOrPut(c.nodeB) { mutableListOf() }.add(c.id to false)
+                byNode.getOrPut(c.nodeA) { mutableListOf() }.add(c.id to 0)
+                byNode.getOrPut(c.nodeB) { mutableListOf() }.add(c.id to 1)
+                if (c.type == ComponentType.SPDT_SWITCH && c.nodeC != null) {
+                    byNode.getOrPut(c.nodeC) { mutableListOf() }.add(c.id to 2)
+                }
             }
             val out = mutableListOf<WireLink>()
             var seq = 0
@@ -202,7 +219,7 @@ fun CircuitCanvas(
                 if (terminals.size < 2) continue
                 val first = terminals[0]
                 for (t in terminals.drop(1)) {
-                    out += WireLink("w${seq++}", first.first, first.second, t.first, t.second)
+                    out += WireLink.of("w${seq++}", first.first, first.second, t.first, t.second)
                 }
             }
             out
@@ -302,6 +319,14 @@ fun CircuitCanvas(
     // 缩放/平移只在绘制期与手势回调中读写，不进组合期 -> 手势不触发重组
     val scaleState = remember { mutableFloatStateOf(1f) }
     val panState = remember { mutableStateOf(Offset.Zero) }
+    // 相机变换上报（工具箱拖放落点换算用）；snapshotFlow 只在值变化时发，
+    // 调用方写入非组合读取的持有者，平移/缩放不因此整页重组。
+    val latestOnCameraTransform by rememberUpdatedState(onCameraTransformChanged)
+    LaunchedEffect(scaleState, panState) {
+        snapshotFlow { scaleState.value to panState.value }.collect { (s, p) ->
+            latestOnCameraTransform?.invoke(s, p)
+        }
+    }
 
     // ---- 电流时钟（保留 V4 性能成果：单时钟、帧时间自适应粒子档位） ----
     val phaseAnim = remember { Animatable(0f) }
@@ -309,12 +334,37 @@ fun CircuitCanvas(
     val speedSafe = animationSpeed.let { if (it.isFinite()) it.coerceIn(0.1f, 4f) else 1f }
     val useInternalClock = animationPhase == null
     val pulseNeeded = pendingTerminal != null || wiringMode
+    // 用电器功率状态平滑收敛尾巴（子任务 J）：关开关/停拖变阻器后电流可能
+    // 已归零（hasCurrent=false 时钟本会停），但亮度/转速平滑还没到达目标；
+    // 只要有元件平滑未收敛就多跑 300ms 帧（>3τ+吸附阈），保证低帧率档下
+    // 松手后必达目标、不停留在旧亮度。目标值本身取最新 solution 即时更新，
+    // 这里只保画面过渡的帧供给，不延迟读数。
+    var powerSettling by remember { mutableStateOf(false) }
+    LaunchedEffect(solution, safeComponents) {
+        val unsettled = safeComponents.any { c ->
+            val target = powerVisual(c, solution?.results?.get(c.id)) ?: return@any false
+            val anim = cache.applianceAnims[c.id] ?: return@any false
+            // 短路时绘制目标为 0（熄灭），收敛判定与绘制口径一致
+            val goal = if (solution?.fault == CircuitFault.SHORT_CIRCUIT) {
+                0f
+            } else target.level
+            abs(anim.level - goal) >= PowerVocab.SMOOTH_SNAP_EPS
+        }
+        if (unsettled) {
+            powerSettling = true
+            delay(300)
+            powerSettling = false
+        } else {
+            // 已收敛及时复位，避免上一次尾巴被取消后时钟常跑
+            powerSettling = false
+        }
+    }
     LaunchedEffect(
         animationEnabled, animationRunning, speedSafe, hasCurrent,
-        useInternalClock, pulseNeeded
+        useInternalClock, pulseNeeded, powerSettling
     ) {
         if (!useInternalClock || !animationEnabled || !animationRunning ||
-            (!hasCurrent && !pulseNeeded)
+            (!hasCurrent && !pulseNeeded && !powerSettling)
         ) {
             return@LaunchedEffect
         }
@@ -438,6 +488,12 @@ fun CircuitCanvas(
     val wireDragState = remember { mutableStateOf<WireDragState?>(null) }
     // 滑片拖动气泡（4.7）：拖动中的变阻器 id，只在绘制期读
     val sliderDragState = remember { mutableStateOf<String?>(null) }
+    // 元件拖动视觉状态（只在绘制期读）：拖动中不回写坐标、不重建 scene，
+    // 动态层按 deltaBasePx 平移被拖元件与相连导线，静态层排除该元件；
+    // 触摸位置更新直达绘制失效，不经帧率门（粒子时钟才过门），跟手不被节流。
+    val componentDragState = remember { mutableStateOf<ComponentDragVisual?>(null) }
+    // 放置预览标记（按下/拖动中的手指屏幕位置，只在绘制期读）
+    val placementMarkerState = remember { mutableStateOf<Offset?>(null) }
 
     // ---- 适应视图（L05）：内容包围盒（元件 ∪ 导线 ∪ 标签）+ 24dp，缩放钳 0.5–3 ----
     val latestScene by rememberUpdatedState(scene)
@@ -542,6 +598,8 @@ fun CircuitCanvas(
     val latestOnTerminalDragConnect by rememberUpdatedState(onTerminalDragConnect)
     val latestOnCanvasTapAt by rememberUpdatedState(onCanvasTapAt)
     val latestOnBackgroundClick by rememberUpdatedState(onBackgroundClick)
+    val latestWiringMode by rememberUpdatedState(wiringMode)
+    val latestPendingTerminal by rememberUpdatedState(pendingTerminal)
 
     val shape = RoundedCornerShape(20.dp)
     var canvasModifier = modifier
@@ -571,35 +629,36 @@ fun CircuitCanvas(
                 val center = Offset(size.width / 2f, size.height / 2f)
                 return center + (base - center) * scaleState.value + panState.value
             }
-            fun hitTerminal(point: Offset): Pair<String, Boolean>? {
+            /** 最近端子及屏幕距离 px（无回调时不命中，距离裁决在 resolveGestureTarget）。 */
+            fun nearestTerminal(point: Offset): Pair<Pair<String, Int>, Float>? {
                 if (latestOnTerminalClick == null &&
                     latestOnTerminalDragConnect == null
                 ) return null
                 val rs = latestRender ?: return null
-                var best: Pair<String, Boolean>? = null
-                var bestDist = terminalHitPx
+                var best: Pair<String, Int>? = null
+                var bestDist = Float.MAX_VALUE
                 for (rc in rs.comps) {
-                    for (isA in listOf(true, false)) {
-                        val p = toScreen(if (isA) rc.aBase else rc.bBase)
+                    for (idx in rc.terminalIndices()) {
+                        val p = toScreen(rc.terminalBase(idx))
                         val d = (point - p).getDistance()
-                        if (d <= bestDist) { bestDist = d; best = rc.comp.id to isA }
+                        if (d < bestDist) { bestDist = d; best = rc.comp.id to idx }
                     }
                 }
-                return best
+                return best?.let { it to bestDist }
             }
             /** 拖拽连线吸附：24dp 内最近的端子（排除起点端子本身）。 */
             fun snapTerminal(
-                point: Offset, exclude: Pair<String, Boolean>
-            ): Pair<String, Boolean>? {
+                point: Offset, exclude: Pair<String, Int>
+            ): Pair<String, Int>? {
                 val rs = latestRender ?: return null
-                var best: Pair<String, Boolean>? = null
+                var best: Pair<String, Int>? = null
                 var bestDist = snapPx
                 for (rc in rs.comps) {
-                    for (isA in listOf(true, false)) {
-                        if (rc.comp.id == exclude.first && isA == exclude.second) continue
-                        val p = toScreen(if (isA) rc.aBase else rc.bBase)
+                    for (idx in rc.terminalIndices()) {
+                        if (rc.comp.id == exclude.first && idx == exclude.second) continue
+                        val p = toScreen(rc.terminalBase(idx))
                         val d = (point - p).getDistance()
-                        if (d <= bestDist) { bestDist = d; best = rc.comp.id to isA }
+                        if (d <= bestDist) { bestDist = d; best = rc.comp.id to idx }
                     }
                 }
                 return best
@@ -616,32 +675,46 @@ fun CircuitCanvas(
                 val pos = clampSliderPosition(rc.comp.sliderPosition.toFloat())
                 val along = (pos - 0.5f) * 2f * BodyHalfDp.toPx()
                 return toScreen(rc.centerBase) +
-                    (axis * along + perp * 28.dp.toPx()) * scaleState.value
+                    (axis * along + perp * 32.dp.toPx()) * scaleState.value
             }
-            fun hitSlider(point: Offset): String? {
+            /** 最近滑片柄及屏幕距离 px。 */
+            fun nearestSlider(point: Offset): Pair<String, Float>? {
                 if (latestOnRheostatDrag == null) return null
                 val rs = latestRender ?: return null
+                var best: String? = null
+                var bestDist = Float.MAX_VALUE
                 for (rc in rs.comps.asReversed()) {
                     if (rc.comp.type != ComponentType.RHEOSTAT) continue
-                    if ((point - sliderThumb(rc)).getDistance() <= sliderHitPx) {
-                        return rc.comp.id
-                    }
+                    val d = (point - sliderThumb(rc)).getDistance()
+                    if (d < bestDist) { bestDist = d; best = rc.comp.id }
                 }
-                return null
+                return best?.let { it to bestDist }
             }
-            fun hitComponent(point: Offset): String? {
+            /**
+             * 元件命中：返回 id to 是否在本体（scene 矩形，与绘制同源）内。
+             * 先找本体命中（上层优先），再找外扩区命中；外扩只补足 44dp
+             * 最小触控边长（[CanvasCoordinates.hitInflatePx]），不随缩放放大抢邻居。
+             */
+            fun hitComponent(point: Offset): Pair<String, Boolean>? {
                 val rs = latestRender ?: return null
-                val inflate = 14.dp.toPx() * scaleState.value.coerceAtLeast(0.8f)
+                var inflatedHit: String? = null
                 for (rc in rs.comps.asReversed()) {
                     val tl = toScreen(Offset(rc.rectBase.left, rc.rectBase.top))
                     val br = toScreen(Offset(rc.rectBase.right, rc.rectBase.bottom))
-                    if (point.x >= minOf(tl.x, br.x) - inflate &&
-                        point.x <= maxOf(tl.x, br.x) + inflate &&
-                        point.y >= minOf(tl.y, br.y) - inflate &&
-                        point.y <= maxOf(tl.y, br.y) + inflate
-                    ) return rc.comp.id
+                    val left = minOf(tl.x, br.x); val right = maxOf(tl.x, br.x)
+                    val top = minOf(tl.y, br.y); val bottom = maxOf(tl.y, br.y)
+                    if (point.x in left..right && point.y in top..bottom) {
+                        return rc.comp.id to true
+                    }
+                    if (inflatedHit == null) {
+                        val inflateX = CanvasCoordinates.hitInflatePx(right - left, density)
+                        val inflateY = CanvasCoordinates.hitInflatePx(bottom - top, density)
+                        if (point.x >= left - inflateX && point.x <= right + inflateX &&
+                            point.y >= top - inflateY && point.y <= bottom + inflateY
+                        ) inflatedHit = rc.comp.id
+                    }
                 }
-                return null
+                return inflatedHit?.let { it to false }
             }
             fun hitWire(point: Offset): String? {
                 if (latestOnWireClick == null) return null
@@ -675,17 +748,33 @@ fun CircuitCanvas(
             awaitPointerEventScope {
                 var downPos: Offset? = null
                 var lastPos = Offset.Zero
+                // 手势归属在按下时由 CanvasCoordinates.resolveGestureTarget
+                // 一次裁决、全程不变：本体拖动不被端子/滑片/平移中途抢走，
+                // 也不会因重组/pointerInput 重启丢失（key 恒为 Unit）。
+                var target: GestureTarget? = null
                 var hitId: String? = null
-                var hitTerm: Pair<String, Boolean>? = null
+                var hitTerm: Pair<String, Int>? = null
                 var hitWireId: String? = null
                 var sliderId: String? = null
-                var wireDragFrom: Pair<String, Boolean>? = null
+                var wireDragFrom: Pair<String, Int>? = null
                 var dragStartBase: Offset? = null
+                var lastSliderValue = Double.NaN
                 var moved = false
+                var ignoreUntilAllUp = false
                 var prevCentroid: Offset? = null
                 var prevDistance = 0f
                 var lastTapAt = 0L
                 var lastTapPos = Offset.Zero
+
+                fun resetGesture() {
+                    downPos = null; target = null; hitId = null; hitTerm = null
+                    hitWireId = null; sliderId = null; wireDragFrom = null
+                    dragStartBase = null; moved = false
+                    lastSliderValue = Double.NaN
+                    wireDragState.value = null; sliderDragState.value = null
+                    componentDragState.value = null; placementMarkerState.value = null
+                }
+
                 while (true) {
                     val event = awaitPointerEvent()
                     val pressed = event.changes.filter { it.pressed }
@@ -711,86 +800,135 @@ fun CircuitCanvas(
                             }
                             prevCentroid = centroid
                             prevDistance = distance
-                            downPos = null; hitId = null; hitTerm = null
-                            hitWireId = null; sliderId = null; wireDragFrom = null
-                            wireDragState.value = null; sliderDragState.value = null; moved = true
+                            // 双指接管：取消进行中的单指拖动/放置（不回写），
+                            // 且剩余单指抬起前不重新命中，避免松开一指后跳拖。
+                            resetGesture()
+                            ignoreUntilAllUp = true
                             pressed.forEach { it.consume() }
                         }
                         pressed.size == 1 -> {
                             prevCentroid = null; prevDistance = 0f
                             val change = pressed[0]
+                            if (ignoreUntilAllUp) {
+                                lastPos = change.position
+                                change.consume()
+                                continue
+                            }
                             if (downPos == null) {
                                 downPos = change.position
                                 lastPos = change.position
                                 moved = false
-                                hitTerm = hitTerminal(change.position)
-                                sliderId = if (hitTerm == null) hitSlider(change.position) else null
-                                hitId = hitComponent(change.position)
-                                hitWireId = if (hitId == null && hitTerm == null) {
-                                    hitWire(change.position)
-                                } else null
+                                val term = nearestTerminal(change.position)
+                                val slider = nearestSlider(change.position)
+                                val comp = hitComponent(change.position)
+                                val wire = hitWire(change.position)
+                                target = CanvasCoordinates.resolveGestureTarget(
+                                    placementActive = latestPlacement &&
+                                        latestOnCanvasTapAt != null,
+                                    wiringOrPending = latestWiringMode ||
+                                        latestPendingTerminal != null,
+                                    insideComponentBody = comp?.second == true,
+                                    terminalDistanceDp = term?.let { it.second / density }
+                                        ?: -1f,
+                                    sliderDistanceDp = slider?.let { it.second / density }
+                                        ?: -1f,
+                                    componentHit = comp != null,
+                                    wireHit = wire != null,
+                                    terminalRadiusDp = terminalHitPx / density,
+                                    sliderRadiusDp = sliderHitPx / density
+                                )
+                                hitTerm = term?.first
+                                sliderId = slider?.first
+                                hitId = comp?.first
+                                hitWireId = wire
                                 dragStartBase = hitId?.let { id ->
                                     latestRender?.comps?.firstOrNull { it.comp.id == id }
                                         ?.centerBase
                                 }
+                                if (target == GestureTarget.PLACEMENT) {
+                                    placementMarkerState.value = change.position
+                                }
                             } else {
                                 val delta = change.position - lastPos
                                 lastPos = change.position
-                                if ((change.position - downPos!!).getDistance() >
+                                // 元件拖动用半个 touchSlop 激活：跟手更早，
+                                // 轻微抖动的点选仍判点击（松手吸附回原格）。
+                                val slop = if (target == GestureTarget.COMPONENT) {
+                                    viewConfiguration.touchSlop * 0.5f
+                                } else {
                                     viewConfiguration.touchSlop
-                                ) moved = true
-                                if (moved) {
-                                    val scale = scaleState.value
-                                    when {
-                                        hitTerm != null &&
-                                            latestOnTerminalDragConnect != null -> {
+                                }
+                                if ((change.position - downPos!!).getDistance() > slop) {
+                                    moved = true
+                                }
+                                val scale = scaleState.value
+                                when (target) {
+                                    GestureTarget.PLACEMENT ->
+                                        placementMarkerState.value = change.position
+                                    GestureTarget.TERMINAL -> if (moved) {
+                                        if (hitTerm != null &&
+                                            latestOnTerminalDragConnect != null
+                                        ) {
                                             wireDragFrom = hitTerm
                                             val snap = snapTerminal(
                                                 change.position, hitTerm!!
                                             )
                                             wireDragState.value = WireDragState(
                                                 fromId = hitTerm!!.first,
-                                                fromA = hitTerm!!.second,
+                                                fromIndex = hitTerm!!.second,
                                                 current = change.position,
                                                 snapId = snap?.first,
-                                                snapA = snap?.second ?: true
+                                                snapIndex = snap?.second ?: 0
+                                            )
+                                        } else if (delta.x.isFinite() && delta.y.isFinite()) {
+                                            panState.value = clampPan(
+                                                panState.value + delta, size.width, size.height
                                             )
                                         }
-                                        sliderId != null -> {
-                                            sliderDragState.value = sliderId
-                                            sliderPositionAt(sliderId!!, change.position)?.let { v ->
+                                    }
+                                    GestureTarget.SLIDER -> if (moved && sliderId != null) {
+                                        sliderDragState.value = sliderId
+                                        sliderPositionAt(sliderId!!, change.position)?.let { v ->
+                                            // 值变化足够大才回写，避免逐像素全场景重算
+                                            if (lastSliderValue.isNaN() ||
+                                                abs(v - lastSliderValue) >= 0.002
+                                            ) {
+                                                lastSliderValue = v
                                                 runCatching {
                                                     latestOnRheostatDrag?.invoke(sliderId!!, v)
                                                 }
                                             }
                                         }
-                                        hitId != null && hitTerm == null &&
+                                    }
+                                    GestureTarget.COMPONENT -> if (moved) {
+                                        if (hitId != null &&
                                             latestOnComponentDrag != null &&
-                                            size.width > 0 && size.height > 0 &&
-                                            scale.isFinite() && scale > 0f -> {
-                                            // scene 世界坐标拖动，回调换算回归一化（存档不变）
-                                            val start = dragStartBase
-                                                ?: Offset(size.width / 2f, size.height / 2f)
-                                            val total = change.position - downPos!!
-                                            val newBase = start + total / scale
-                                            val nx = newBase.x / size.width
-                                            val ny = newBase.y / size.height
-                                            if (nx.isFinite() && ny.isFinite()) {
-                                                runCatching {
-                                                    latestOnComponentDrag?.invoke(
-                                                        hitId!!,
-                                                        Offset(
-                                                            nx.coerceIn(0.03f, 0.97f),
-                                                            ny.coerceIn(0.04f, 0.96f)
-                                                        )
-                                                    )
-                                                }
+                                            scale.isFinite() && scale > 0f
+                                        ) {
+                                            // 只更新绘制期视觉状态：不回写坐标、
+                                            // 不重建 scene/整页，位置直达下一帧绘制
+                                            // （不经帧率门），松手才吸附回写一次。
+                                            val deltaBase =
+                                                (change.position - downPos!!) / scale
+                                            if (deltaBase.x.isFinite() &&
+                                                deltaBase.y.isFinite()
+                                            ) {
+                                                componentDragState.value =
+                                                    ComponentDragVisual(hitId!!, deltaBase)
                                             }
-                                        }
-                                        delta.x.isFinite() && delta.y.isFinite() ->
+                                        } else if (delta.x.isFinite() && delta.y.isFinite()) {
                                             panState.value = clampPan(
                                                 panState.value + delta, size.width, size.height
                                             )
+                                        }
+                                    }
+                                    else -> if (moved &&
+                                        delta.x.isFinite() && delta.y.isFinite()
+                                    ) {
+                                        // 空白/导线处拖动 = 画布平移（元件上拖元件）
+                                        panState.value = clampPan(
+                                            panState.value + delta, size.width, size.height
+                                        )
                                     }
                                 }
                             }
@@ -798,76 +936,166 @@ fun CircuitCanvas(
                         }
                         else -> {
                             prevCentroid = null; prevDistance = 0f
+                            if (ignoreUntilAllUp) {
+                                ignoreUntilAllUp = false
+                                resetGesture()
+                                continue
+                            }
                             val down = downPos
-                            if (down != null && moved && wireDragFrom != null) {
-                                val drag = wireDragState.value
-                                val from = wireDragFrom!!
-                                if (drag?.snapId != null) {
-                                    runCatching {
-                                        latestOnTerminalDragConnect?.invoke(
-                                            from.first, from.second,
-                                            drag.snapId, drag.snapA
-                                        )
-                                    }
-                                }
-                                wireDragState.value = null
-                            } else if (down != null && moved) {
-                                val endId = sliderId ?: hitId
-                                if (endId != null) {
-                                    runCatching { latestOnComponentDragEnd?.invoke(endId) }
-                                }
-                            } else if (down != null) {
-                                val scale = scaleState.value
+                            val upPos = event.changes.firstOrNull()?.position ?: lastPos
+                            if (down != null) {
                                 runCatching {
-                                    when {
-                                        latestPlacement && latestOnCanvasTapAt != null &&
-                                            size.width > 0 && size.height > 0 && scale > 0f -> {
-                                            val center = Offset(
-                                                size.width / 2f, size.height / 2f
-                                            )
-                                            val base = center +
-                                                (down - center - panState.value) / scale
-                                            latestOnCanvasTapAt?.invoke(
-                                                Offset(
-                                                    (base.x / size.width).coerceIn(0f, 1f),
-                                                    (base.y / size.height).coerceIn(0f, 1f)
-                                                )
-                                            )
-                                        }
-                                        hitTerm != null -> latestOnTerminalClick
-                                            ?.invoke(hitTerm!!.first, hitTerm!!.second)
-                                        sliderId != null ->
-                                            latestOnComponentClick?.invoke(sliderId!!)
-                                        hitId != null ->
-                                            latestOnComponentClick?.invoke(hitId!!)
-                                        hitWireId != null ->
-                                            latestOnWireClick?.invoke(hitWireId!!)
-                                        else -> {
-                                            val now = System.currentTimeMillis()
-                                            if (now - lastTapAt < 320L &&
-                                                (down - lastTapPos).getDistance() < 48.dp.toPx()
+                                    when (target) {
+                                        GestureTarget.PLACEMENT -> {
+                                            // 落点 = 松手手指位置经相机逆变换的
+                                            // 世界坐标，元件中心对准手指；
+                                            // 网格吸附在 Lab 层按 24dp 世界网格做。
+                                            val marginPx = 44.dp.toPx()
+                                            if (size.width > 0 && size.height > 0 &&
+                                                upPos.x >= -marginPx &&
+                                                upPos.x <= size.width + marginPx &&
+                                                upPos.y >= -marginPx &&
+                                                upPos.y <= size.height + marginPx
                                             ) {
-                                                scaleState.value = 1f
-                                                panState.value = Offset.Zero
-                                                lastTapAt = 0L
-                                            } else {
-                                                lastTapAt = now; lastTapPos = down
-                                                latestOnBackgroundClick?.invoke()
+                                                val normalized =
+                                                    CanvasCoordinates.screenToNormalized(
+                                                        CanvasVec(upPos.x, upPos.y),
+                                                        size.width.toFloat(),
+                                                        size.height.toFloat(),
+                                                        scaleState.value,
+                                                        CanvasVec(
+                                                            panState.value.x,
+                                                            panState.value.y
+                                                        )
+                                                    )
+                                                latestOnCanvasTapAt?.invoke(
+                                                    Offset(
+                                                        normalized.x.coerceIn(0f, 1f),
+                                                        normalized.y.coerceIn(0f, 1f)
+                                                    )
+                                                )
+                                            }
+                                        }
+                                        GestureTarget.TERMINAL -> {
+                                            if (moved && wireDragFrom != null) {
+                                                val drag = wireDragState.value
+                                                val from = wireDragFrom!!
+                                                if (drag?.snapId != null) {
+                                                    latestOnTerminalDragConnect?.invoke(
+                                                        from.first, from.second,
+                                                        drag.snapId, drag.snapIndex
+                                                    )
+                                                }
+                                            } else if (!moved && hitTerm != null) {
+                                                latestOnTerminalClick?.invoke(
+                                                    hitTerm!!.first, hitTerm!!.second
+                                                )
+                                            }
+                                        }
+                                        GestureTarget.SLIDER -> {
+                                            if (moved && sliderId != null) {
+                                                sliderPositionAt(sliderId!!, upPos)?.let { v ->
+                                                    latestOnRheostatDrag?.invoke(sliderId!!, v)
+                                                }
+                                                latestOnComponentDragEnd?.invoke(sliderId!!)
+                                            } else if (!moved && sliderId != null) {
+                                                latestOnComponentClick?.invoke(sliderId!!)
+                                            }
+                                        }
+                                        GestureTarget.COMPONENT -> {
+                                            val visual = componentDragState.value
+                                            if (moved && hitId != null && visual != null &&
+                                                dragStartBase != null &&
+                                                size.width > 0 && size.height > 0
+                                            ) {
+                                                // 松手全量整理：吸附 24dp 世界网格
+                                                // （偏移 ≤ 半格）+ 夹回视口内，
+                                                // 回写一次归一化坐标。
+                                                val rc = latestRender?.comps
+                                                    ?.firstOrNull { it.comp.id == hitId }
+                                                val vpWdp = size.width / density
+                                                val vpHdp = size.height / density
+                                                val centerBase = CanvasCoordinates
+                                                    .dragCenterBasePx(
+                                                        CanvasVec(
+                                                            dragStartBase!!.x,
+                                                            dragStartBase!!.y
+                                                        ),
+                                                        CanvasVec(down.x, down.y),
+                                                        CanvasVec(upPos.x, upPos.y),
+                                                        scaleState.value
+                                                    )
+                                                var world = CanvasCoordinates.snapWorldDp(
+                                                    CanvasVec(
+                                                        centerBase.x / density,
+                                                        centerBase.y / density
+                                                    )
+                                                )
+                                                val halfW = (rc?.rectBase?.width ?: 0f) /
+                                                    density / 2f
+                                                val halfH = (rc?.rectBase?.height ?: 0f) /
+                                                    density / 2f
+                                                world = CanvasVec(
+                                                    if (halfW * 2f < vpWdp) {
+                                                        world.x.coerceIn(halfW, vpWdp - halfW)
+                                                    } else vpWdp / 2f,
+                                                    if (halfH * 2f < vpHdp) {
+                                                        world.y.coerceIn(halfH, vpHdp - halfH)
+                                                    } else vpHdp / 2f
+                                                )
+                                                val finalNormalized = Offset(
+                                                    (world.x / vpWdp).coerceIn(0f, 1f),
+                                                    (world.y / vpHdp).coerceIn(0f, 1f)
+                                                )
+                                                val startNormalized = Offset(
+                                                    dragStartBase!!.x / size.width,
+                                                    dragStartBase!!.y / size.height
+                                                )
+                                                if (abs(finalNormalized.x - startNormalized.x) >
+                                                    0.001f ||
+                                                    abs(finalNormalized.y - startNormalized.y) >
+                                                    0.001f
+                                                ) {
+                                                    latestOnComponentDrag?.invoke(
+                                                        hitId!!, finalNormalized
+                                                    )
+                                                }
+                                                latestOnComponentDragEnd?.invoke(hitId!!)
+                                            } else if (!moved && hitId != null) {
+                                                latestOnComponentClick?.invoke(hitId!!)
+                                            }
+                                        }
+                                        GestureTarget.WIRE -> {
+                                            if (!moved && hitWireId != null) {
+                                                latestOnWireClick?.invoke(hitWireId!!)
+                                            }
+                                        }
+                                        else -> {
+                                            if (!moved) {
+                                                val now = System.currentTimeMillis()
+                                                if (now - lastTapAt < 320L &&
+                                                    (down - lastTapPos).getDistance() <
+                                                    48.dp.toPx()
+                                                ) {
+                                                    scaleState.value = 1f
+                                                    panState.value = Offset.Zero
+                                                    lastTapAt = 0L
+                                                } else {
+                                                    lastTapAt = now; lastTapPos = down
+                                                    latestOnBackgroundClick?.invoke()
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
-                            downPos = null; hitId = null; hitTerm = null
-                            hitWireId = null; sliderId = null; wireDragFrom = null
-                            wireDragState.value = null; sliderDragState.value = null
-                            dragStartBase = null
-                            moved = false
+                            resetGesture()
                         }
                     }
                 }
             }
         }
+
     }
 
     val banner = remember(solution, safeComponents.isEmpty(), showStatusOverlays) {
@@ -891,6 +1119,10 @@ fun CircuitCanvas(
         val phase = (externalPhaseState.value?.let { it * 1.6f } ?: phaseAnim.value)
             .let { if (it.isFinite()) it.mod(600f) else 0f }
         val wireDrag = wireDragState.value
+        // 拖动视觉/放置标记只在绘制期读：触摸更新只失效绘制、不重组，
+        // 且不经帧率门（帧门只管粒子/动画时钟），跟手直达下一 vsync。
+        val compDrag = componentDragState.value
+        val placementMarker = placementMarkerState.value
         val changedA = changedAlpha.value
         val pulse = selectPulse.value
         val grow = wireGrow.value
@@ -903,7 +1135,10 @@ fun CircuitCanvas(
             showGrid, wiringMode, placementActive, terminalClickable, banner,
             scale, pan,
             (pulse * 200f).roundToInt(), (grow * 100f).roundToInt(), newestWireId,
-            (delAlpha * 50f).roundToInt()
+            (delAlpha * 50f).roundToInt(),
+            // 被拖元件 id：拖动开始/结束各使静态层重建一次（排除/恢复），
+            // 拖动中 id 不变、delta 不进指纹，静态 Bitmap 全程复用。
+            compDrag?.id
         )
         val pxW = size.width.roundToInt().coerceAtLeast(1)
         val pxH = size.height.roundToInt().coerceAtLeast(1)
@@ -918,7 +1153,9 @@ fun CircuitCanvas(
         }
         // 静态层：优先贴离屏 Bitmap；连续拖动/缩放期间直绘，停稳后补缓存
         val settled = System.nanoTime() - cache.lastRebuildNanos > 120_000_000L
-        if (canCache && !cache.bitmapValid && (cache.rebuildStreak < 2 || settled)) {
+        if (canCache && !cache.bitmapValid &&
+            (cache.rebuildStreak < 2 || settled || compDrag != null)
+        ) {
             runCatching {
                 var bmp = cache.bitmap
                 if (bmp == null || bmp.width != pxW || bmp.height != pxH) {
@@ -931,7 +1168,8 @@ fun CircuitCanvas(
                     drawStaticScene(
                         rs, camera, banner, showGrid, wiringMode, placementActive,
                         terminalClickable, pulse, grow, newestWireId, delAlpha,
-                        textMeasurer, cache, showPlacementPill = showStatusOverlays
+                        textMeasurer, cache, showPlacementPill = showStatusOverlays,
+                        excludeCompId = compDrag?.id
                     )
                 }
                 cache.bitmapValid = true
@@ -946,18 +1184,27 @@ fun CircuitCanvas(
             drawStaticScene(
                 rs, camera, banner, showGrid, wiringMode, placementActive,
                 terminalClickable, pulse, grow, newestWireId, delAlpha,
-                textMeasurer, cache, showPlacementPill = showStatusOverlays
+                textMeasurer, cache, showPlacementPill = showStatusOverlays,
+                excludeCompId = compDrag?.id
             )
         }
 
         // 动态层：电流粒子 + 待连脉冲 + 橡皮筋 + 变化高亮（每帧增量，零分配）
         drawDynamicScene(
             rs, camera, phase, animationEnabled, cache,
+            // 用电器功率状态：动画关/暂停时强度直接吸附最新目标（状态即时），
+            // 动画开时平滑过渡（子任务 J）
+            powerAnimRunning = animationEnabled && animationRunning,
+            deletingAlpha = delAlpha,
+            selectPulse = pulse,
             wireDrag = wireDrag,
             changedId = changedComponentId,
             changedAlpha = changedA,
             sliderDragId = sliderDragState.value,
-            textMeasurer = textMeasurer
+            textMeasurer = textMeasurer,
+            compDrag = compDrag,
+            placementMarker = placementMarker,
+            terminalClickable = terminalClickable
         )
     }
 }
@@ -968,8 +1215,14 @@ data class CanvasWire(
     val fromComponent: String,
     val fromTerminalA: Boolean,
     val toComponent: String,
-    val toTerminalA: Boolean
-)
+    val toTerminalA: Boolean,
+    /** 端子序号（0=A、1=B、2=C 单刀双掷）；布尔字段为兼容保留。 */
+    val fromTerminalIndex: Int = if (fromTerminalA) 0 else 1,
+    val toTerminalIndex: Int = if (toTerminalA) 0 else 1
+) {
+    val fromIndex: Int get() = fromTerminalIndex.coerceIn(0, 2)
+    val toIndex: Int get() = toTerminalIndex.coerceIn(0, 2)
+}
 
 /**
  * 课本标签风格：字母+数字编号转斜体下标形式，如 R1→R₁、V2→V₂、RP1→RP₁、S1→S₁。
@@ -1063,6 +1316,12 @@ private class TextCache {
 /** 一根导线的预计算绘制数据（几何/电流/颜色来自 scene，每帧零计算）。 */
 private class RenderWire(
     val id: String,
+    val fromComponentId: String,
+    val fromTerminalA: Boolean,
+    val toComponentId: String,
+    val toTerminalA: Boolean,
+    val fromTerminalIndex: Int = if (fromTerminalA) 0 else 1,
+    val toTerminalIndex: Int = if (toTerminalA) 0 else 1,
     val pointsBase: FloatArray,  // x,y,x,y... 基础像素
     val cumLen: FloatArray,      // 每段起点累计长度（基础像素）
     val totalLen: Float,
@@ -1079,6 +1338,8 @@ private class RenderComp(
     val centerBase: Offset,
     val aBase: Offset,
     val bBase: Offset,
+    /** C 端子基础像素（仅单刀双掷；其余为 null）。 */
+    val cBase: Offset? = null,
     val rectBase: Rect,
     val energized: Boolean,
     val connectedCount: Int,
@@ -1090,20 +1351,62 @@ private class RenderComp(
     val uncertain: Boolean,
     val pendingA: Boolean,
     val pendingB: Boolean,
+    val pendingC: Boolean = false,
     val termAConnected: Boolean,
     val termBConnected: Boolean,
+    val termCConnected: Boolean = false,
     val deleting: Boolean,
     val labelText: String?,
     val labelRectBase: Rect?,
     val labelValueLine: Int,
     val leaderStartBase: Offset?,
     val leaderEndBase: Offset?
-)
+) {
+    /** 端子序号集合（单刀双掷含 C=2）。 */
+    fun terminalIndices(): IntRange =
+        if (comp.type == ComponentType.SPDT_SWITCH) 0..2 else 0..1
+
+    /** 按序号取端子基础像素（C 不存在时回退 B）。 */
+    fun terminalBase(index: Int): Offset = when (index) {
+        0 -> aBase
+        2 -> cBase ?: bBase
+        else -> bBase
+    }
+
+    /** 拖动视觉平移副本：全部几何（中心/端子/矩形/标签/引线）同量平移。 */
+    fun translated(deltaBasePx: Offset): RenderComp = RenderComp(
+        comp = comp, orientation = orientation,
+        centerBase = centerBase + deltaBasePx,
+        aBase = aBase + deltaBasePx, bBase = bBase + deltaBasePx,
+        cBase = cBase?.plus(deltaBasePx),
+        rectBase = Rect(
+            rectBase.left + deltaBasePx.x, rectBase.top + deltaBasePx.y,
+            rectBase.right + deltaBasePx.x, rectBase.bottom + deltaBasePx.y
+        ),
+        energized = energized, connectedCount = connectedCount,
+        resultPower = resultPower, currentFromAToB = currentFromAToB,
+        isSelected = isSelected, isHighlighted = isHighlighted,
+        uncertain = uncertain, pendingA = pendingA, pendingB = pendingB,
+        pendingC = pendingC,
+        termAConnected = termAConnected, termBConnected = termBConnected,
+        termCConnected = termCConnected,
+        deleting = deleting, labelText = labelText,
+        labelRectBase = labelRectBase?.let {
+            Rect(
+                it.left + deltaBasePx.x, it.top + deltaBasePx.y,
+                it.right + deltaBasePx.x, it.bottom + deltaBasePx.y
+            )
+        },
+        labelValueLine = labelValueLine,
+        leaderStartBase = leaderStartBase?.plus(deltaBasePx),
+        leaderEndBase = leaderEndBase?.plus(deltaBasePx)
+    )
+}
 
 /** 整幅渲染场景：scene 的像素化快照，静态层据此渲染进离屏 Bitmap。 */
 private class RenderScene(
     val wires: List<RenderWire>,
-    val crossings: List<Pair<Offset, Boolean>>, // 基础像素点 to 导线是否水平
+    val crossings: List<Triple<Offset, Boolean, String>>, // 基础像素点/是否水平/所属导线 id
     val junctions: List<Offset>,
     val comps: List<RenderComp>,
     val shortCircuit: Boolean,
@@ -1128,15 +1431,43 @@ private class CanvasCache {
     var quality: Int = 0
     var frameEmaMs: Float = 16f
     var qualityCooldown: Int = 0
+
+    /**
+     * 用电器功率状态动画持有者（子任务 J，按元件 id）：平滑后的视觉强度、
+     * 电机已转角度、电铃声波相位。只在绘制期读写，不进组合期；
+     * 目标值每帧由最新 solution 经 [powerVisual] 即时算出，此处只存过渡量。
+     */
+    val applianceAnims = HashMap<String, ApplianceAnim>()
+    /** 上一动态层绘制的相位秒（电机/电铃积分 dt；NaN=首帧）。 */
+    var lastPhaseSec: Float = Float.NaN
+    /** 上一动态层绘制的真实时刻（亮度平滑按真实 dt，与帧率档/动画倍速无关）。 */
+    var lastDrawNanos: Long = 0L
 }
+
+/** 单个用电器过渡状态：[level] 为平滑后强度（目标见 [PowerVisual.level]）。 */
+private class ApplianceAnim(
+    var level: Float,
+    var motorAngleDeg: Float = 0f,
+    var bellPhaseCycles: Float = 0f
+)
 
 /** 拖拽连线橡皮筋状态（只在绘制期读，拖动不触发重组）。 */
 private class WireDragState(
     val fromId: String,
-    val fromA: Boolean,
+    val fromIndex: Int,
     val current: Offset,
     val snapId: String?,
-    val snapA: Boolean
+    val snapIndex: Int
+)
+
+/**
+ * 元件拖动视觉状态（只在绘制期读）：[deltaBasePx] 为相对 scene 中心的
+ * 基础像素位移（手指位移 / scale，抓取偏移全程保留）。拖动中不回写坐标，
+ * 动态层按此平移绘制，松手吸附后回写一次。
+ */
+private class ComponentDragVisual(
+    val id: String,
+    val deltaBasePx: Offset
 )
 
 /** 把 [CircuitScene]（dp）像素化为 [RenderScene]（基础像素）；不做任何几何推算。 */
@@ -1145,7 +1476,7 @@ private fun buildRenderScene(
     components: List<CircuitComponent>,
     solution: CircuitSolution?,
     connectedKeys: Set<String>,
-    pendingTerminal: Pair<String, Boolean>?,
+    pendingTerminal: Pair<String, Int>?,
     highlightedIds: Set<String>,
     deletingIds: Set<String>,
     deletingWireIds: Set<String>,
@@ -1178,7 +1509,11 @@ private fun buildRenderScene(
             energizedWireCount++
         }
         RenderWire(
-            id = w.id, pointsBase = flat, cumLen = cum, totalLen = total,
+            id = w.id,
+            fromComponentId = w.fromComponentId, fromTerminalA = w.fromTerminalA,
+            toComponentId = w.toComponentId, toTerminalA = w.toTerminalA,
+            fromTerminalIndex = w.fromTerminalIndex, toTerminalIndex = w.toTerminalIndex,
+            pointsBase = flat, cumLen = cum, totalLen = total,
             current = w.current, colorRole = w.colorRole,
             selected = w.selected, deleting = w.id in deletingWireIds
         )
@@ -1202,7 +1537,7 @@ private fun buildRenderScene(
                 }
             }
         }
-        arc.point.toBase() to horizontal
+        Triple(arc.point.toBase(), horizontal, arc.overWireId)
     }
     val comps = scene.components.mapNotNull { sc ->
         val c = byId[sc.id] ?: return@mapNotNull null
@@ -1211,24 +1546,29 @@ private fun buildRenderScene(
         val label = scene.labelFor(c.id)
         val connA = "${c.id}#A" in connectedKeys
         val connB = "${c.id}#B" in connectedKeys
+        val connC = "${c.id}#C" in connectedKeys
         RenderComp(
             comp = c,
             orientation = sc.orientation,
             centerBase = sc.center.toBase(),
             aBase = sc.terminalA.toBase(),
             bBase = sc.terminalB.toBase(),
+            cBase = sc.terminalC?.toBase(),
             rectBase = sc.rect.toBase(),
             energized = !shortCircuit && abs(iAb) > 1e-4,
-            connectedCount = (if (connA) 1 else 0) + (if (connB) 1 else 0),
+            connectedCount = (if (connA) 1 else 0) + (if (connB) 1 else 0) +
+                (if (connC) 1 else 0),
             resultPower = result?.power,
             currentFromAToB = iAb,
             isSelected = sc.selected,
             isHighlighted = c.id in highlightedIds,
             uncertain = c.confidence.isFinite() && c.confidence < 0.8,
-            pendingA = pendingTerminal?.first == c.id && pendingTerminal.second,
-            pendingB = pendingTerminal?.first == c.id && !pendingTerminal.second,
+            pendingA = pendingTerminal?.first == c.id && pendingTerminal.second == 0,
+            pendingB = pendingTerminal?.first == c.id && pendingTerminal.second == 1,
+            pendingC = pendingTerminal?.first == c.id && pendingTerminal.second == 2,
             termAConnected = connA,
             termBConnected = connB,
+            termCConnected = connC,
             deleting = c.id in deletingIds,
             labelText = label?.text,
             labelRectBase = label?.rect?.toBase(),
@@ -1335,6 +1675,12 @@ private fun nominalText(c: CircuitComponent): String = when (c.type) {
         else "${fmtUnit(c.ratedVoltage, "V", 2)} · ${fmtUnit(c.ratedPower, "W", 2)}"
     ComponentType.RHEOSTAT ->
         "0–${fmtNum(c.maxResistance, 1)}\u00A0Ω"
+    ComponentType.MOTOR, ComponentType.BELL, ComponentType.RESISTANCE_BOX ->
+        fmtUnit(c.resistance, "Ω", 0)
+    ComponentType.LED -> fmtUnit(c.ledForwardVoltage, "V", 1)
+    ComponentType.BATTERY_PACK ->
+        "${c.batteryCells}节 ${fmtUnit(c.sourceVoltage(), "V", 1)}"
+    ComponentType.SPDT_SWITCH -> if (c.spdtPosition == 1) "接C路" else "接B路"
     ComponentType.SWITCH, ComponentType.AMMETER,
     ComponentType.VOLTMETER, ComponentType.WIRE -> ""
 }
@@ -1343,12 +1689,24 @@ private fun nominalText(c: CircuitComponent): String = when (c.type) {
 private fun valueText(c: CircuitComponent, solution: CircuitSolution?): String? {
     val r = solution?.results?.get(c.id)
     return when (c.type) {
-        ComponentType.POWER_SOURCE -> r?.let { fmtUnit(abs(it.current), "A", 2) }
+        ComponentType.POWER_SOURCE, ComponentType.BATTERY_PACK ->
+            r?.let { fmtUnit(abs(it.current), "A", 2) }
         ComponentType.AMMETER -> r?.let { fmtUnit(abs(it.current), "A", 2) }
         ComponentType.VOLTMETER -> r?.let { fmtUnit(abs(it.voltage), "V", 2) }
-        ComponentType.RESISTOR, ComponentType.LAMP -> r?.let {
+        ComponentType.RESISTOR, ComponentType.LAMP, ComponentType.MOTOR,
+        ComponentType.BELL, ComponentType.RESISTANCE_BOX -> r?.let {
             "${fmtUnit(abs(it.voltage), "V", 2)} · ${fmtUnit(abs(it.current), "A", 2)}"
         }
+        ComponentType.LED -> r?.let {
+            // 亮度百分比与画布发光强度同源（powerVisual），反接/截止不亮
+            val v = powerVisual(c, it)
+            if (v != null && v.active) {
+                "发光 ${(v.level * 100).roundToInt()}% · ${fmtUnit(abs(it.current), "A", 2)}"
+            } else {
+                "截止 ${fmtUnit(abs(it.voltage), "V", 2)}"
+            }
+        }
+        ComponentType.SPDT_SWITCH -> r?.let { fmtUnit(abs(it.current), "A", 2) }
         ComponentType.RHEOSTAT -> {
             val eff = c.effectiveResistance() ?: 0.0
             if (r != null) "${fmtUnit(eff, "Ω", 1)} · ${fmtUnit(abs(r.current), "A", 2)}"
@@ -1383,7 +1741,9 @@ private fun DrawScope.drawStaticScene(
     deletingAlpha: Float,
     textMeasurer: TextMeasurer,
     cache: CanvasCache,
-    showPlacementPill: Boolean = true
+    showPlacementPill: Boolean = true,
+    /** 拖动中的元件 id：静态层排除它与相连导线，由动态层跟手绘制。 */
+    excludeCompId: String? = null
 ) {
     val scale = camera.scale
     val strokeScale = sqrt(scale).coerceIn(0.8f, 1.6f)
@@ -1421,9 +1781,17 @@ private fun DrawScope.drawStaticScene(
         }
     }
 
+    // 拖动排除集：被拖元件的相连导线改由动态层按跟手位置重绘
+    val excludedWireIds: Set<String> = if (excludeCompId == null) emptySet() else {
+        rs.wires.filter {
+            it.fromComponentId == excludeCompId || it.toComponentId == excludeCompId
+        }.map { it.id }.toSet()
+    }
+
     // 导线（颜色角色来自 scene：未通电灰蓝/通电青绿/选中青蓝加粗/短路红）
     val wireWidth = 2.dp.toPx() * strokeScale
     for (wire in rs.wires) {
+        if (wire.id in excludedWireIds) continue
         val alpha = if (wire.deleting) deletingAlpha else 1f
         val color = when (wire.colorRole) {
             WireColorRole.SELECTED -> SelectedOutline
@@ -1448,7 +1816,8 @@ private fun DrawScope.drawStaticScene(
     }
 
     // 交叉跨线弧：不同电位交叉处后布导线跳过（scene 已标记）
-    for ((base, horizontal) in rs.crossings) {
+    for ((base, horizontal, wireId) in rs.crossings) {
+        if (wireId in excludedWireIds) continue
         val p = camera.toScreen(base)
         val r = 7.dp.toPx() * strokeScale
         drawCircle(CanvasBg, r, p)
@@ -1462,108 +1831,21 @@ private fun DrawScope.drawStaticScene(
         )
     }
 
-    // 连接节点：仅 ≥3 线汇合处实心圆点（scene 已判定，课本节点）
-    for (base in rs.junctions) {
+    // 连接节点：仅 ≥3 线汇合处实心圆点（scene 已判定，课本节点）。
+    // 拖动期间相连导线已排除，节点位置暂时失真，整层隐藏、松手恢复。
+    for (base in if (excludeCompId == null) rs.junctions else emptyList()) {
         val p = camera.toScreen(base)
         drawCircle(CanvasBg, 5.6.dp.toPx() * strokeScale, p)
         drawCircle(IdleWireColor, 4.2.dp.toPx() * strokeScale, p)
     }
 
-    // 元件
+    // 元件（被拖元件由动态层跟手绘制，静态层排除）
     for (rc in rs.comps) {
-        val c = rc.comp
-        val center = camera.toScreen(rc.centerBase)
-        val alpha = if (rc.deleting) deletingAlpha else 1f
-        val compScale = scale * if (rc.isSelected) selectPulse else 1f
-
-        // 灯泡亮度（词表 4.5）：暖黄柔光 sqrt(P/Prated)，实色填充表达（画布禁 blur）；
-        // 超额定柔光与警告环转警告橙（红色只留短路）。
-        if (c.type == ComponentType.LAMP && rc.resultPower != null) {
-            val lamp = lampVisual(rc.resultPower, c.ratedPower)
-            if (lamp.ratio > 0.01f) {
-                val glow = if (lamp.overRated) Tokens.Colors.Warning else Tokens.Colors.LampWarm
-                drawCircle(
-                    glow.copy(alpha = 0.22f * lamp.brightness * alpha),
-                    (20f + 10f * lamp.brightness).dp.toPx() * compScale, center
-                )
-            }
-            if (lamp.overRated) {
-                drawCircle(
-                    Tokens.Colors.Warning.copy(alpha = 0.9f * alpha),
-                    23.dp.toPx() * compScale, center,
-                    style = Stroke(2.dp.toPx())
-                )
-            }
-        }
-
-        // 状态底衬框：scene 元件矩形外扩（短路红 / 未连接灰虚线 / 选中青蓝描边）
-        // 不再画右上角状态点（L04 蓝色孤点来源，已删除）
-        val rectTl = camera.toScreen(Offset(rc.rectBase.left, rc.rectBase.top))
-        val rectBr = camera.toScreen(Offset(rc.rectBase.right, rc.rectBase.bottom))
-        val boxTopLeft = Offset(
-            minOf(rectTl.x, rectBr.x) - 16.dp.toPx() * scale,
-            minOf(rectTl.y, rectBr.y) - 12.dp.toPx() * scale
+        if (rc.comp.id == excludeCompId) continue
+        drawRenderComp(
+            rc, rs, camera, selectPulse, deletingAlpha,
+            terminalClickable, textMeasurer, cache
         )
-        val boxSize = Size(
-            abs(rectBr.x - rectTl.x) + 32.dp.toPx() * scale,
-            abs(rectBr.y - rectTl.y) + 24.dp.toPx() * scale
-        )
-        when {
-            rs.shortCircuit -> drawRoundRect(
-                LabColors.Danger.copy(alpha = 0.10f * alpha), boxTopLeft, boxSize,
-                CornerRadius(14.dp.toPx(), 14.dp.toPx())
-            )
-            rc.connectedCount == 0 && rs.comps.size > 1 -> drawRoundRect(
-                color = Color.White.copy(alpha = 0.16f * alpha),
-                topLeft = boxTopLeft, size = boxSize,
-                cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
-                style = Stroke(1.2.dp.toPx(), pathEffect = DashBox)
-            )
-        }
-        if (rc.isHighlighted || rc.isSelected || rc.uncertain) {
-            // 选中词表：2dp 青蓝描边 + 8dp 圆角外框；识别不确定 = 警告橙虚线。
-            val corner = VisualVocab.SELECTED_CORNER_DP.dp.toPx()
-            drawRoundRect(
-                color = when {
-                    rc.isSelected -> SelectedOutline
-                    rc.uncertain -> Tokens.Colors.Warning
-                    else -> SelectedOutline.copy(alpha = 0.75f)
-                }.copy(alpha = alpha),
-                topLeft = boxTopLeft, size = boxSize,
-                cornerRadius = CornerRadius(corner, corner),
-                style = Stroke(
-                    width = if (rc.isSelected) {
-                        VisualVocab.SELECTED_STROKE_DP.dp.toPx()
-                    } else 1.7.dp.toPx(),
-                    pathEffect = if (rc.uncertain && !rc.isSelected) DashUncertain else null
-                )
-            )
-        }
-
-        drawComponentSymbol(rc, camera, compScale, alpha, strokeScale, textMeasurer, cache)
-
-        // 端子：已连接实心 / 空闲空心环 / 待连脉冲在动态层
-        drawTerminal(rc, isA = true, camera, alpha, terminalClickable,
-            strokeScale, textMeasurer, textCache)
-        drawTerminal(rc, isA = false, camera, alpha, terminalClickable,
-            strokeScale, textMeasurer, textCache)
-
-        // 标签（LabelPlacer 输出：矩形即绘制区，引线指回锚点）
-        if (rc.labelText != null && rc.labelRectBase != null) {
-            if (rc.leaderStartBase != null && rc.leaderEndBase != null) {
-                drawLine(
-                    LabColors.TextTertiary.copy(alpha = 0.7f * alpha),
-                    camera.toScreen(rc.leaderStartBase),
-                    camera.toScreen(rc.leaderEndBase),
-                    1.dp.toPx(), StrokeCap.Round
-                )
-            }
-            drawSceneLabel(
-                textMeasurer, textCache, rc.labelText, rc.labelValueLine,
-                rc.labelRectBase, camera, alpha,
-                shortCircuit = rs.shortCircuit
-            )
-        }
     }
 
     if (rs.empty) {
@@ -1599,23 +1881,129 @@ private fun DrawScope.drawStaticScene(
     }
 }
 
+/**
+ * 单个元件的完整绘制（符号/端子/标签/状态框）：静态层与拖动动态层共用，
+ * 保证拖动中看到的与静止时完全一致（只是几何平移）。
+ */
+private fun DrawScope.drawRenderComp(
+    rc: RenderComp,
+    rs: RenderScene,
+    camera: Camera,
+    selectPulse: Float,
+    deletingAlpha: Float,
+    terminalClickable: Boolean,
+    textMeasurer: TextMeasurer,
+    cache: CanvasCache,
+    forceSelectedOutline: Boolean = false
+) {
+    val scale = camera.scale
+    val strokeScale = sqrt(scale).coerceIn(0.8f, 1.6f)
+    val textCache = cache.textCache
+    val selected = rc.isSelected || forceSelectedOutline
+    val c = rc.comp
+    val alpha = if (rc.deleting) deletingAlpha else 1f
+    val compScale = scale * if (selected) selectPulse else 1f
+
+    // 灯泡/LED 亮度柔光与填充在动态层绘制（子任务 J）：静态层进离屏 Bitmap
+    // 缓存，若亮度画在这里，拖变阻器时要么逐帧重建 Bitmap、要么亮度滞后；
+    // 动态层每帧按最新 solution 的目标值平滑跟随（见 drawApplianceStates）。
+    // 静态层只画未点亮符号本体 + 超额定「!」（solution 变化即重建，警告即时）。
+
+    // 状态底衬框：scene 元件矩形外扩（短路红 / 未连接灰虚线 / 选中青蓝描边）
+    // 不再画右上角状态点（L04 蓝色孤点来源，已删除）
+    val rectTl = camera.toScreen(Offset(rc.rectBase.left, rc.rectBase.top))
+    val rectBr = camera.toScreen(Offset(rc.rectBase.right, rc.rectBase.bottom))
+    val boxTopLeft = Offset(
+        minOf(rectTl.x, rectBr.x) - 16.dp.toPx() * scale,
+        minOf(rectTl.y, rectBr.y) - 12.dp.toPx() * scale
+    )
+    val boxSize = Size(
+        abs(rectBr.x - rectTl.x) + 32.dp.toPx() * scale,
+        abs(rectBr.y - rectTl.y) + 24.dp.toPx() * scale
+    )
+    when {
+        rs.shortCircuit -> drawRoundRect(
+            LabColors.Danger.copy(alpha = 0.10f * alpha), boxTopLeft, boxSize,
+            CornerRadius(14.dp.toPx(), 14.dp.toPx())
+        )
+        rc.connectedCount == 0 && rs.comps.size > 1 -> drawRoundRect(
+            color = Color.White.copy(alpha = 0.16f * alpha),
+            topLeft = boxTopLeft, size = boxSize,
+            cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
+            style = Stroke(1.2.dp.toPx(), pathEffect = DashBox)
+        )
+    }
+    if (rc.isHighlighted || selected || rc.uncertain) {
+        // 选中词表：2dp 青蓝描边 + 8dp 圆角外框；识别不确定 = 警告橙虚线。
+        val corner = VisualVocab.SELECTED_CORNER_DP.dp.toPx()
+        drawRoundRect(
+            color = when {
+                selected -> SelectedOutline
+                rc.uncertain -> Tokens.Colors.Warning
+                else -> SelectedOutline.copy(alpha = 0.75f)
+            }.copy(alpha = alpha),
+            topLeft = boxTopLeft, size = boxSize,
+            cornerRadius = CornerRadius(corner, corner),
+            style = Stroke(
+                width = if (selected) {
+                    VisualVocab.SELECTED_STROKE_DP.dp.toPx()
+                } else 1.7.dp.toPx(),
+                pathEffect = if (rc.uncertain && !selected) DashUncertain else null
+            )
+        )
+    }
+
+    drawComponentSymbol(rc, camera, compScale, alpha, strokeScale, textMeasurer, cache)
+
+    // 端子：已连接实心 / 空闲空心环 / 待连脉冲在动态层（单刀双掷含 C 端）
+    for (idx in rc.terminalIndices()) {
+        drawTerminal(rc, idx, camera, alpha, terminalClickable,
+            strokeScale, textMeasurer, textCache)
+    }
+
+    // 标签（LabelPlacer 输出：矩形即绘制区，引线指回锚点）
+    if (rc.labelText != null && rc.labelRectBase != null) {
+        if (rc.leaderStartBase != null && rc.leaderEndBase != null) {
+            drawLine(
+                LabColors.TextTertiary.copy(alpha = 0.7f * alpha),
+                camera.toScreen(rc.leaderStartBase),
+                camera.toScreen(rc.leaderEndBase),
+                1.dp.toPx(), StrokeCap.Round
+            )
+        }
+        drawSceneLabel(
+            textMeasurer, textCache, rc.labelText, rc.labelValueLine,
+            rc.labelRectBase, camera, alpha,
+            shortCircuit = rs.shortCircuit
+        )
+    }
+}
+
 private fun DrawScope.drawTerminal(
-    rc: RenderComp, isA: Boolean, camera: Camera, alpha: Float,
+    rc: RenderComp, index: Int, camera: Camera, alpha: Float,
     terminalClickable: Boolean,
     strokeScale: Float, textMeasurer: TextMeasurer, textCache: TextCache
 ) {
-    val point = camera.toScreen(if (isA) rc.aBase else rc.bBase)
-    val connected = if (isA) rc.termAConnected else rc.termBConnected
-    val pending = if (isA) rc.pendingA else rc.pendingB
+    val point = camera.toScreen(rc.terminalBase(index))
+    val connected = when (index) {
+        0 -> rc.termAConnected; 2 -> rc.termCConnected; else -> rc.termBConnected
+    }
+    val pending = when (index) {
+        0 -> rc.pendingA; 2 -> rc.pendingC; else -> rc.pendingB
+    }
+    // 单刀双掷未选触点无电流：即使已连接也不画通电色
+    val terminalEnergized = rc.energized &&
+        (rc.comp.type != ComponentType.SPDT_SWITCH ||
+            index == 0 || index == rc.comp.spdtPosition + 1)
     val r = TerminalVisualRadiusDp.toPx() // 视觉直径 10dp（触控 44dp 在手势层）
     // 端子词表（4.5）：空闲灰蓝空心环（不再橙色警告化）、已连接实心
     // （青绿有电流/灰蓝无电流）、待连橙脉冲在动态层、吸附放大在动态层。
-    when (terminalVisual(connected, rc.energized, pending)) {
+    when (terminalVisual(connected, terminalEnergized, pending)) {
         TerminalVisual.PENDING_PULSE -> Unit // 脉冲环+实心点在动态层绘制
         TerminalVisual.CONNECTED_ENERGIZED, TerminalVisual.CONNECTED_NO_CURRENT -> {
             drawCircle(CanvasBg, r + 1.6.dp.toPx(), point)
             drawCircle(
-                (if (rc.energized) LiveWireColor else IdleWireColor).copy(alpha = alpha),
+                (if (terminalEnergized) LiveWireColor else IdleWireColor).copy(alpha = alpha),
                 r, point
             )
         }
@@ -1641,7 +2029,8 @@ private fun DrawScope.drawTerminal(
         }
         val perp = Offset(axis.y, -axis.x)
         drawCenteredText(
-            textMeasurer, textCache, if (isA) "A" else "B",
+            textMeasurer, textCache,
+            when (index) { 0 -> "A"; 2 -> "C"; else -> "B" },
             point + perp * 15.dp.toPx() * camera.scale,
             fontSizeSp = 10f * camera.scale.coerceIn(0.8f, 1.5f),
             weight = FontWeight.Bold, italic = true,
@@ -1856,24 +2245,18 @@ private fun DrawScope.drawSymbolHorizontal(
         ComponentType.LAMP -> {
             leads()
             val r = 18.dp.toPx() * scale // 直径 36dp
-            // 暖黄内填充 + 柔光（静态层）同源 sqrt(P/Prated)；超额定转警告橙。
+            // 未点亮底图（静态层）：暖黄填充/柔光/灯丝着色由动态层按
+            // 功率状态平滑叠加（子任务 J）；超额定「!」在此即时标示。
             val lamp = lampVisual(rc.resultPower, c.ratedPower)
-            val lit = lamp.ratio > 0.01f
-            val warm = if (lamp.overRated) Tokens.Colors.Warning else Tokens.Colors.LampWarm
-            drawCircle(
-                if (lit) warm.copy(alpha = (0.12f + 0.45f * lamp.brightness) * alpha)
-                else CanvasBg.copy(alpha = alpha),
-                r, center
-            )
+            drawCircle(CanvasBg.copy(alpha = alpha), r, center)
             drawCircle(ink, r, center, style = Stroke(w))
-            val cross = if (lit) warm.copy(alpha = alpha) else ink
             val d = r * 0.68f
             drawLine(
-                cross, center + Offset(-d, -d), center + Offset(d, d),
+                ink, center + Offset(-d, -d), center + Offset(d, d),
                 w * 0.95f, StrokeCap.Round
             )
             drawLine(
-                cross, center + Offset(-d, d), center + Offset(d, -d),
+                ink, center + Offset(-d, d), center + Offset(d, -d),
                 w * 0.95f, StrokeCap.Round
             )
             if (drawText && lamp.overRated) {
@@ -1901,6 +2284,176 @@ private fun DrawScope.drawSymbolHorizontal(
                 )
             }
         }
+
+        ComponentType.MOTOR -> {
+            // 课本符号：圆圈内 M；通电时动态层画与电流成正比转速的旋转指示
+            leads()
+            val r = 18.dp.toPx() * scale
+            drawCircle(CanvasBg.copy(alpha = alpha), r, center)
+            drawCircle(ink, r, center, style = Stroke(w))
+            if (drawText) {
+                drawCenteredText(
+                    textMeasurer, textCache, "M", center,
+                    fontSizeSp = 16f * textScale, weight = FontWeight.Bold, italic = true,
+                    color = LabColors.TextPrimary
+                )
+            }
+        }
+
+        ComponentType.LED -> {
+            // 二极管符号：三角形（阳极 A）指向竖线（阴极 B）+ 两支发光箭头。
+            // 未点亮底图（静态层）：发光晕/三角形暖黄填充/箭头着色由动态层
+            // 按正向电流亮度平滑叠加（子任务 J）；反接/截止动态层不叠加。
+            leads()
+            val triHalf = 13.dp.toPx() * scale
+            val tipX = center.x + 6.dp.toPx() * scale
+            val baseX = center.x - 10.dp.toPx() * scale
+            val path = cache.arrowPath
+            path.reset()
+            path.moveTo(baseX, center.y - triHalf)
+            path.lineTo(baseX, center.y + triHalf)
+            path.lineTo(tipX, center.y)
+            path.close()
+            drawPath(path, ink, style = Stroke(w))
+            drawLine(
+                ink, Offset(tipX, center.y - triHalf),
+                Offset(tipX, center.y + triHalf), w + 0.6f, StrokeCap.Round
+            )
+            drawLine(lead, left, Offset(baseX, center.y), w, StrokeCap.Round)
+            drawLine(lead, Offset(tipX, center.y), right, w, StrokeCap.Round)
+            // 发光箭头（右上两支斜箭头，课本 LED 符号）
+            val arrowInk = ink
+            for (dx in listOf(-2f, 8f)) {
+                val sx = center.x + dx.dp.toPx() * scale
+                val sy = center.y - 14.dp.toPx() * scale
+                val ex = sx + 7.dp.toPx() * scale
+                val ey = sy - 7.dp.toPx() * scale
+                drawLine(arrowInk, Offset(sx, sy), Offset(ex, ey), w * 0.9f, StrokeCap.Round)
+                drawLine(
+                    arrowInk, Offset(ex, ey),
+                    Offset(ex - 5.dp.toPx() * scale, ey), w * 0.9f, StrokeCap.Round
+                )
+                drawLine(
+                    arrowInk, Offset(ex, ey),
+                    Offset(ex, ey + 5.dp.toPx() * scale), w * 0.9f, StrokeCap.Round
+                )
+            }
+        }
+
+        ComponentType.BELL -> {
+            // 电铃符号：半圆铃罩 + 铃锤；通电响铃时动态层画声波弧
+            leads()
+            val r = 15.dp.toPx() * scale
+            drawArc(
+                color = ink,
+                startAngle = 180f, sweepAngle = 180f, useCenter = false,
+                topLeft = center - Offset(r, r),
+                size = Size(r * 2, r * 2),
+                style = Stroke(w)
+            )
+            drawLine(
+                ink, center + Offset(-r, 0f), center + Offset(r, 0f),
+                w, StrokeCap.Round
+            )
+            drawLine(
+                ink, center, center + Offset(0f, 9.dp.toPx() * scale),
+                w, StrokeCap.Round
+            )
+            drawCircle(ink, 3.4.dp.toPx() * strokeScale,
+                center + Offset(0f, 12.dp.toPx() * scale))
+            drawLine(lead, left, center + Offset(-r, 0f), w, StrokeCap.Round)
+            drawLine(lead, center + Offset(r, 0f), right, w, StrokeCap.Round)
+        }
+
+        ComponentType.SPDT_SWITCH -> {
+            // 单刀双掷：A 公共端（左）闸刀切换接通 B（右上）/ C（右下）触点
+            drawLine(lead, a, left, w, StrokeCap.Round)
+            val contactB = right + Offset(0f, -18.dp.toPx() * scale)
+            val contactC = right + Offset(0f, 18.dp.toPx() * scale)
+            drawLine(
+                lead, contactB,
+                center + Offset(halfPx, -18.dp.toPx() * scale), w, StrokeCap.Round
+            )
+            drawLine(
+                lead, contactC,
+                center + Offset(halfPx, 18.dp.toPx() * scale), w, StrokeCap.Round
+            )
+            drawCircle(ink, 3.dp.toPx() * strokeScale, left)
+            drawCircle(ink, 3.dp.toPx() * strokeScale, contactB)
+            drawCircle(ink, 3.dp.toPx() * strokeScale, contactC)
+            val bladeEnd = if (c.spdtPosition == 1) contactC else contactB
+            drawLine(ink, left, bladeEnd, 2.6.dp.toPx() * strokeScale, StrokeCap.Round)
+        }
+
+        ComponentType.BATTERY_PACK -> {
+            // 电池组：多节长（正）短（负）极板串联，节数多时最多画 4 节示意（标签标实际节数）
+            leads()
+            val cellsShown = c.batteryCells.coerceIn(1, 4)
+            val span = 34.dp.toPx() * scale
+            val step = span / cellsShown
+            var x = center.x - span / 2
+            drawLine(lead, left, Offset(x, center.y), w, StrokeCap.Round)
+            repeat(cellsShown) {
+                drawLine(
+                    ink, Offset(x, center.y - 17.dp.toPx() * scale),
+                    Offset(x, center.y + 17.dp.toPx() * scale),
+                    2.2.dp.toPx() * strokeScale, StrokeCap.Round
+                )
+                val shortX = x + step * 0.45f
+                drawLine(
+                    ink, Offset(shortX, center.y - 9.dp.toPx() * scale),
+                    Offset(shortX, center.y + 9.dp.toPx() * scale),
+                    5.dp.toPx() * strokeScale, StrokeCap.Round
+                )
+                drawLine(
+                    lead, Offset(x, center.y), Offset(shortX, center.y),
+                    w, StrokeCap.Round
+                )
+                x += step
+                drawLine(
+                    lead, Offset(shortX, center.y), Offset(x, center.y),
+                    w, StrokeCap.Round
+                )
+            }
+            drawLine(lead, Offset(center.x + span / 2, center.y), right, w, StrokeCap.Round)
+            if (drawText) {
+                drawCenteredText(
+                    textMeasurer, textCache, "+",
+                    center + Offset(-span / 2 - 9.dp.toPx() * scale, -15.dp.toPx() * scale),
+                    fontSizeSp = 14f * textScale, weight = FontWeight.Bold, italic = false,
+                    color = LabColors.TextPrimary
+                )
+                drawCenteredText(
+                    textMeasurer, textCache, "−",
+                    center + Offset(span / 2 + 9.dp.toPx() * scale, -15.dp.toPx() * scale),
+                    fontSizeSp = 14f * textScale, weight = FontWeight.Bold, italic = false,
+                    color = LabColors.TextPrimary
+                )
+            }
+        }
+
+        ComponentType.RESISTANCE_BOX -> {
+            // 电阻箱：矩形框 + 旋钮圆盘与刻度（阻值在标签/参数面板，档位可调）
+            leads()
+            val rectSize = Size(bodyHalf * 2, 32.dp.toPx() * scale)
+            val rectTopLeft = center - Offset(rectSize.width / 2, rectSize.height / 2)
+            drawRect(CanvasBg.copy(alpha = alpha), rectTopLeft, rectSize)
+            drawRect(ink, rectTopLeft, rectSize, style = Stroke(w))
+            val dialR = 9.dp.toPx() * scale
+            drawCircle(ink, dialR, center, style = Stroke(w))
+            drawLine(
+                ink, center,
+                center + Offset(dialR * 0.7f, -dialR * 0.7f), w, StrokeCap.Round
+            )
+            for (tick in -2..2) {
+                val tx = center.x + tick * 7.dp.toPx() * scale
+                drawLine(
+                    ink, Offset(tx, rectTopLeft.y + 3.dp.toPx() * scale),
+                    Offset(tx, rectTopLeft.y + 7.dp.toPx() * scale),
+                    w * 0.8f, StrokeCap.Round
+                )
+            }
+        }
     }
 }
 
@@ -1923,7 +2476,12 @@ private fun DrawScope.drawSymbolUprightText(
             fontSizeSp = 16f * textScale, weight = FontWeight.Bold, italic = true,
             color = LabColors.TextPrimary
         )
-        ComponentType.POWER_SOURCE -> {
+        ComponentType.MOTOR -> drawCenteredText(
+            textMeasurer, textCache, "M", center,
+            fontSizeSp = 16f * textScale, weight = FontWeight.Bold, italic = true,
+            color = LabColors.TextPrimary
+        )
+        ComponentType.POWER_SOURCE, ComponentType.BATTERY_PACK -> {
             // A 正极在上、B 负极在下，+/− 标在右侧
             drawCenteredText(
                 textMeasurer, textCache, "+",
@@ -1959,12 +2517,33 @@ private fun DrawScope.drawSymbolUprightText(
 private fun DrawScope.drawDynamicScene(
     rs: RenderScene, camera: Camera, phase: Float, animationEnabled: Boolean,
     cache: CanvasCache,
+    powerAnimRunning: Boolean = true,
+    deletingAlpha: Float = 1f,
+    selectPulse: Float = 1f,
     wireDrag: WireDragState? = null,
     changedId: String? = null,
     changedAlpha: Float = 0f,
     sliderDragId: String? = null,
-    textMeasurer: TextMeasurer? = null
+    textMeasurer: TextMeasurer? = null,
+    compDrag: ComponentDragVisual? = null,
+    placementMarker: Offset? = null,
+    terminalClickable: Boolean = false
 ) {
+    // 用电器状态 dt（子任务 J）：亮度平滑按真实流逝时间（与帧率档/动画
+    // 倍速无关，低帧率单步比例自动变大）；电机/电铃运动按相位时间
+    // （随动画倍速、暂停即冻结）。两者都在此统一取一次，常规层与拖动
+    // 覆盖层共用，避免同帧两次绘制把 dt 吃掉。
+    val nowNanos = System.nanoTime()
+    val dtRealSec = if (cache.lastDrawNanos == 0L) 0f else {
+        ((nowNanos - cache.lastDrawNanos) / 1_000_000_000f).coerceIn(0f, 0.1f)
+    }
+    cache.lastDrawNanos = nowNanos
+    val dtPhaseSec = if (cache.lastPhaseSec.isNaN()) 0f else {
+        var d = phase - cache.lastPhaseSec
+        if (d < -300f) d += 600f // phase mod 600 回绕
+        d.coerceIn(0f, 0.25f)
+    }
+    cache.lastPhaseSec = phase
     // phase 为累计秒数：粒子位移 = 时间 × 速度，沿弧长匀速（cumLen 定位）
     if (animationEnabled && !rs.shortCircuit) {
         val quality = cache.quality
@@ -1986,6 +2565,10 @@ private fun DrawScope.drawDynamicScene(
         for (wire in rs.wires) {
             val current = wire.current ?: continue
             if (abs(current) <= 1e-6 || wire.deleting) continue
+            // 被拖元件的相连导线改由下方覆盖层跟手绘制，粒子不在旧位置残留
+            if (compDrag != null &&
+                (wire.fromComponentId == compDrag.id || wire.toComponentId == compDrag.id)
+            ) continue
             drawCurrentParticles(
                 wire.pointsBase, wire.cumLen, wire.totalLen,
                 forward = current > 0,
@@ -2000,6 +2583,9 @@ private fun DrawScope.drawDynamicScene(
         // 方向由 currentFromAToB 决定（电源内部 B->A，与外电路同绕向）。
         for (rc in rs.comps) {
             if (rc.deleting || abs(rc.currentFromAToB) <= 1e-6) continue
+            // 单刀双掷引线为三端，A->B 引线粒子会误示未选路，跳过（导线粒子仍真实显示）
+            if (rc.comp.type == ComponentType.SPDT_SWITCH) continue
+            if (compDrag != null && rc.comp.id == compDrag.id) continue
             drawLeadParticles(
                 rc, camera, forward = rc.currentFromAToB > 0,
                 offsetBase = phase * particleSpeedPx(rc.currentFromAToB) / scale,
@@ -2009,9 +2595,23 @@ private fun DrawScope.drawDynamicScene(
             )
         }
     }
+    // 用电器功率状态（子任务 J）：灯泡/LED 亮度、电动机转速、电铃振动
+    // 全部由最新 solution 的功率/电流经 powerVisual 实时驱动；动画关/暂停
+    // 时也绘制（强度吸附目标、运动冻结），不随粒子层一起消失。
+    drawApplianceStates(
+        rs, camera, phase, cache,
+        powerAnimRunning = powerAnimRunning,
+        deletingAlpha = deletingAlpha,
+        compDrag = compDrag,
+        onlyDragged = false,
+        selectPulse = selectPulse,
+        dtRealSec = dtRealSec,
+        dtPhaseSec = dtPhaseSec
+    )
     // 待连端子脉冲环（连线中三态）
     for (rc in rs.comps) {
-        if (!rc.pendingA && !rc.pendingB) continue
+        if (!rc.pendingA && !rc.pendingB && !rc.pendingC) continue
+        if (compDrag != null && rc.comp.id == compDrag.id) continue
         val pulse = 10.dp.toPx() + 2.5.dp.toPx() *
             sin(phase * 2f * PI.toFloat() / 0.8f).let { if (it.isFinite()) it else 0f }
         if (rc.pendingA) {
@@ -2024,17 +2624,22 @@ private fun DrawScope.drawDynamicScene(
             drawCircle(Tokens.Colors.Warning, pulse, p, style = Stroke(2.4.dp.toPx()))
             drawCircle(Tokens.Colors.Warning, TerminalVisualRadiusDp.toPx(), p)
         }
+        if (rc.pendingC && rc.cBase != null) {
+            val p = camera.toScreen(rc.cBase)
+            drawCircle(Tokens.Colors.Warning, pulse, p, style = Stroke(2.4.dp.toPx()))
+            drawCircle(Tokens.Colors.Warning, TerminalVisualRadiusDp.toPx(), p)
+        }
     }
     // 拖拽连线橡皮筋：起点端子 -> 手指/吸附端子（正交折线），吸附成功变青蓝
     if (wireDrag != null) {
         val from = rs.comps.firstOrNull { it.comp.id == wireDrag.fromId }
         if (from != null) {
-            val start = camera.toScreen(if (wireDrag.fromA) from.aBase else from.bBase)
+            val start = camera.toScreen(from.terminalBase(wireDrag.fromIndex))
             val snapComp = wireDrag.snapId?.let { id ->
                 rs.comps.firstOrNull { it.comp.id == id }
             }
             val end = if (snapComp != null) {
-                camera.toScreen(if (wireDrag.snapA) snapComp.aBase else snapComp.bBase)
+                camera.toScreen(snapComp.terminalBase(wireDrag.snapIndex))
             } else wireDrag.current
             val corner = Offset(end.x, start.y)
             val path = cache.arrowPath
@@ -2069,7 +2674,7 @@ private fun DrawScope.drawDynamicScene(
         }
     }
     // 参数变化高亮环（300ms 淡出，Lab 层触发）
-    if (changedId != null && changedAlpha > 0.01f) {
+    if (changedId != null && changedAlpha > 0.01f && changedId != compDrag?.id) {
         val rc = rs.comps.firstOrNull { it.comp.id == changedId }
         if (rc != null) {
             val tl = camera.toScreen(Offset(rc.rectBase.left, rc.rectBase.top))
@@ -2105,7 +2710,7 @@ private fun DrawScope.drawDynamicScene(
             val perp = Offset(axis.y, -axis.x) // 横向朝上、竖向朝右（滑柄一侧）
             val pos = clampSliderPosition(rc.comp.sliderPosition.toFloat())
             val along = (pos - 0.5f) * 2f * BodyHalfDp.toPx()
-            val thumbBase = rc.centerBase + axis * along + perp * 28.dp.toPx()
+            val thumbBase = rc.centerBase + axis * along + perp * 32.dp.toPx()
             val thumb = camera.toScreen(thumbBase)
             val bubble = thumb + perp * 30.dp.toPx()
             val margin = 58.dp.toPx()
@@ -2119,6 +2724,365 @@ private fun DrawScope.drawDynamicScene(
                 fontSizeSp = 12f, weight = FontWeight.Bold, italic = false,
                 color = SelectedOutline, alpha = 1f
             )
+        }
+    }
+    // ---- 元件拖动覆盖层：跟手元件 + 相连导线 + 吸附落点幽灵框 ----
+    // 静态层已排除被拖元件与相连导线（Bitmap 复用），此处每帧只重绘
+    // 被拖元件与受影响导线；位置来自触摸直达的绘制期状态，不经帧率门。
+    if (compDrag != null && textMeasurer != null) {
+        val rc = rs.comps.firstOrNull { it.comp.id == compDrag.id }
+        if (rc != null) {
+            val delta = compDrag.deltaBasePx
+            val strokeScale = sqrt(camera.scale).coerceIn(0.8f, 1.6f)
+            // 吸附落点幽灵框：松手将吸附到的 24dp 网格中心（偏移 ≤ 半格）
+            val snappedCenterBase = CanvasCoordinates.snapWorldDp(
+                CanvasVec(
+                    (rc.centerBase.x + delta.x) / density,
+                    (rc.centerBase.y + delta.y) / density
+                )
+            ).let { Offset(it.x * density, it.y * density) }
+            val ghostDelta = snappedCenterBase - rc.centerBase
+            val ghostTl = camera.toScreen(
+                Offset(rc.rectBase.left + ghostDelta.x, rc.rectBase.top + ghostDelta.y)
+            )
+            val ghostBr = camera.toScreen(
+                Offset(rc.rectBase.right + ghostDelta.x, rc.rectBase.bottom + ghostDelta.y)
+            )
+            drawRoundRect(
+                color = SelectedOutline.copy(alpha = 0.55f),
+                topLeft = Offset(minOf(ghostTl.x, ghostBr.x), minOf(ghostTl.y, ghostBr.y)),
+                size = Size(abs(ghostBr.x - ghostTl.x), abs(ghostBr.y - ghostTl.y)),
+                cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx()),
+                style = Stroke(1.6.dp.toPx(), pathEffect = DashBox)
+            )
+            // 相连导线：被拖端子 -> 肘点 -> 对端端子（先沿元件轴向出线）
+            val wireWidth = 2.dp.toPx() * strokeScale
+            for (wire in rs.wires) {
+                val dragIsFrom = wire.fromComponentId == compDrag.id
+                val dragIsTo = wire.toComponentId == compDrag.id
+                if (!dragIsFrom && !dragIsTo) continue
+                val otherId = if (dragIsFrom) wire.toComponentId else wire.fromComponentId
+                val other = rs.comps.firstOrNull { it.comp.id == otherId } ?: continue
+                val dragTerm = rc.terminalBase(
+                    if (dragIsFrom) wire.fromTerminalIndex else wire.toTerminalIndex
+                ) + delta
+                val otherTerm = other.terminalBase(
+                    if (dragIsFrom) wire.toTerminalIndex else wire.fromTerminalIndex
+                )
+                val elbow = if (rc.orientation == ComponentOrientation.VERTICAL) {
+                    Offset(dragTerm.x, otherTerm.y)
+                } else {
+                    Offset(otherTerm.x, dragTerm.y)
+                }
+                val color = when (wire.colorRole) {
+                    WireColorRole.SELECTED -> SelectedOutline
+                    WireColorRole.SHORT_CIRCUIT -> LabColors.Danger
+                    WireColorRole.ENERGIZED -> LiveWireColor
+                    WireColorRole.UNPOWERED -> IdleWireColor
+                }
+                drawPolyline(
+                    floatArrayOf(
+                        dragTerm.x, dragTerm.y, elbow.x, elbow.y,
+                        otherTerm.x, otherTerm.y
+                    ),
+                    camera, color,
+                    if (wire.selected) {
+                        wireWidth * VisualVocab.SELECTED_WIRE_WIDTH_FACTOR
+                    } else wireWidth,
+                    dash = if (rs.shortCircuit) DashShort else null, cache = cache
+                )
+            }
+            // 被拖元件本体（与静态层同绘制函数，几何平移、选中描边）
+            drawRenderComp(
+                rc.translated(delta), rs, camera,
+                selectPulse = 1f, deletingAlpha = 1f,
+                terminalClickable = terminalClickable,
+                textMeasurer = textMeasurer, cache = cache,
+                forceSelectedOutline = true
+            )
+            // 被拖用电器功率状态叠加在本体之上（亮度/转速跟手，子任务 J）
+            drawApplianceStates(
+                rs, camera, phase, cache,
+                powerAnimRunning = powerAnimRunning,
+                deletingAlpha = deletingAlpha,
+                compDrag = compDrag,
+                onlyDragged = true,
+                selectPulse = 1f,
+                dtRealSec = dtRealSec,
+                dtPhaseSec = dtPhaseSec
+            )
+        }
+    }
+
+    // ---- 放置预览标记：手指十字 + 吸附后元件占位框（中心对准落点） ----
+    if (placementMarker != null) {
+        val world = CanvasCoordinates.screenToWorldDp(
+            CanvasVec(placementMarker.x, placementMarker.y),
+            size.width, size.height, density, camera.scale,
+            CanvasVec(camera.pan.x, camera.pan.y)
+        )
+        val snapped = CanvasCoordinates.snapWorldDp(world)
+        val snappedScreen = CanvasCoordinates.worldDpToScreen(
+            snapped, size.width, size.height, density, camera.scale,
+            CanvasVec(camera.pan.x, camera.pan.y)
+        ).let { Offset(it.x, it.y) }
+        val boxW = 72.dp.toPx() * camera.scale
+        val boxH = 48.dp.toPx() * camera.scale
+        drawRoundRect(
+            color = LabColors.Primary.copy(alpha = 0.75f),
+            topLeft = snappedScreen - Offset(boxW / 2f, boxH / 2f),
+            size = Size(boxW, boxH),
+            cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx()),
+            style = Stroke(1.8.dp.toPx(), pathEffect = DashBox)
+        )
+        drawCircle(LabColors.Primary, 3.5.dp.toPx(), snappedScreen)
+        val arm = 10.dp.toPx()
+        drawLine(
+            LabColors.Primary.copy(alpha = 0.9f),
+            placementMarker - Offset(arm, 0f), placementMarker + Offset(arm, 0f),
+            1.8.dp.toPx(), StrokeCap.Round
+        )
+        drawLine(
+            LabColors.Primary.copy(alpha = 0.9f),
+            placementMarker - Offset(0f, arm), placementMarker + Offset(0f, arm),
+            1.8.dp.toPx(), StrokeCap.Round
+        )
+    }
+}
+
+/**
+ * 用电器功率状态动态绘制（子任务 J，分析页与实验室共用 CircuitCanvas 一并生效）：
+ * 灯泡暖黄填充+柔光、LED 发光晕、电动机旋转弧、电铃振动声波，强度全部来自
+ * [powerVisual] 对最新 solution 的即时目标值；视觉强度经 [smoothLevel] 按真实
+ * dt 平滑（拖变阻器/改电压连续跟随不跳格，低帧率单步比例自动变大、停拖后
+ * 由时钟收敛尾巴保帧必达目标）。动画关/暂停时强度直接吸附目标、运动冻结，
+ * 状态值永不滞后于读数。短路时不画状态（红色故障框已示警，避免误导亮度）。
+ *
+ * [onlyDragged] 区分常规层（跳过被拖元件）与拖动覆盖层（只画被拖元件、
+ * 中心跟手平移），保证拖动中亮度不被静态符号底图盖住。
+ */
+private fun DrawScope.drawApplianceStates(
+    rs: RenderScene,
+    camera: Camera,
+    phase: Float,
+    cache: CanvasCache,
+    powerAnimRunning: Boolean,
+    deletingAlpha: Float,
+    compDrag: ComponentDragVisual?,
+    onlyDragged: Boolean,
+    selectPulse: Float,
+    dtRealSec: Float,
+    dtPhaseSec: Float
+) {
+    // 已删除元件的过渡状态及时回收（id 长期累积防泄漏）
+    if (cache.applianceAnims.size > rs.comps.size + 16) {
+        val alive = rs.comps.mapTo(HashSet()) { it.comp.id }
+        cache.applianceAnims.keys.retainAll(alive)
+    }
+    val dtMotion = if (powerAnimRunning) dtPhaseSec else 0f
+    for (rc in rs.comps) {
+        val isDragged = compDrag != null && rc.comp.id == compDrag.id
+        if (onlyDragged != isDragged) continue
+        val target = powerVisual(
+            rc.comp.type,
+            power = rc.resultPower,
+            currentFromAToB = rc.currentFromAToB,
+            ratedPower = rc.comp.ratedPower
+        ) ?: continue
+        // 首次出现直接吸附目标（进页面/新放元件不从 0 淡入）；之后平滑跟随
+        val anim = cache.applianceAnims.getOrPut(rc.comp.id) {
+            ApplianceAnim(level = target.level)
+        }
+        val goal = if (rs.shortCircuit) 0f else target.level
+        anim.level = if (powerAnimRunning) {
+            smoothLevel(anim.level, goal, dtRealSec)
+        } else {
+            goal
+        }
+        val level = anim.level
+        val alpha = if (rc.deleting) deletingAlpha else 1f
+        if (alpha <= 0.01f) continue
+        val center = camera.toScreen(rc.centerBase) +
+            if (isDragged) compDrag!!.deltaBasePx * camera.scale else Offset.Zero
+        val compScale = camera.scale *
+            if (rc.isSelected && !onlyDragged) selectPulse else 1f
+        val strokeScale = sqrt(camera.scale).coerceIn(0.8f, 1.6f)
+        when (rc.comp.type) {
+            ComponentType.LAMP -> {
+                if (level > 0.01f) {
+                    val warm = if (target.overRated && !rs.shortCircuit) {
+                        Tokens.Colors.Warning
+                    } else Tokens.Colors.LampWarm
+                    // 柔光（实色填充表达，画布禁 blur）+ 暖黄内填充 + 灯丝着色
+                    drawCircle(
+                        warm.copy(alpha = 0.22f * level * alpha),
+                        (20f + 10f * level).dp.toPx() * compScale, center
+                    )
+                    val r = 18.dp.toPx() * compScale
+                    drawCircle(
+                        warm.copy(alpha = (0.12f + 0.45f * level) * alpha), r, center
+                    )
+                    val d = r * 0.68f
+                    val w = 2.dp.toPx() * strokeScale * 0.95f
+                    drawLine(
+                        warm.copy(alpha = alpha),
+                        center + Offset(-d, -d), center + Offset(d, d),
+                        w, StrokeCap.Round
+                    )
+                    drawLine(
+                        warm.copy(alpha = alpha),
+                        center + Offset(-d, d), center + Offset(d, -d),
+                        w, StrokeCap.Round
+                    )
+                }
+                // 超额定警告环：目标即时判定 + 呼吸闪烁（暂停时冻结常显）
+                if (target.overRated && !rs.shortCircuit) {
+                    drawCircle(
+                        Tokens.Colors.Warning.copy(
+                            alpha = 0.9f * warningFlashAlpha(phase) * alpha
+                        ),
+                        23.dp.toPx() * compScale, center,
+                        style = Stroke(2.2.dp.toPx())
+                    )
+                }
+            }
+            ComponentType.LED -> {
+                // 反接/截止 target.level=0：平滑熄灭后不叠加任何发光
+                if (level > 0.01f) {
+                    val warm = if (target.overRated) {
+                        Tokens.Colors.Warning
+                    } else Tokens.Colors.LampWarm
+                    drawCircle(
+                        warm.copy(alpha = 0.20f * level * alpha),
+                        (16f + 12f * level).dp.toPx() * compScale, center
+                    )
+                    val drawLedLit: DrawScope.() -> Unit = {
+                        val triHalf = 13.dp.toPx() * compScale
+                        val tipX = center.x + 6.dp.toPx() * compScale
+                        val baseX = center.x - 10.dp.toPx() * compScale
+                        val path = cache.arrowPath
+                        path.reset()
+                        path.moveTo(baseX, center.y - triHalf)
+                        path.lineTo(baseX, center.y + triHalf)
+                        path.lineTo(tipX, center.y)
+                        path.close()
+                        drawPath(
+                            path,
+                            warm.copy(alpha = (0.15f + 0.50f * level) * alpha)
+                        )
+                        // 发光箭头着色随亮度（静态层为墨色底图）
+                        val w = 2.dp.toPx() * strokeScale * 0.9f
+                        val arrowInk = warm.copy(
+                            alpha = (0.35f + 0.65f * level) * alpha
+                        )
+                        for (dx in listOf(-2f, 8f)) {
+                            val sx = center.x + dx.dp.toPx() * compScale
+                            val sy = center.y - 14.dp.toPx() * compScale
+                            val ex = sx + 7.dp.toPx() * compScale
+                            val ey = sy - 7.dp.toPx() * compScale
+                            drawLine(arrowInk, Offset(sx, sy), Offset(ex, ey), w, StrokeCap.Round)
+                            drawLine(
+                                arrowInk, Offset(ex, ey),
+                                Offset(ex - 5.dp.toPx() * compScale, ey), w, StrokeCap.Round
+                            )
+                            drawLine(
+                                arrowInk, Offset(ex, ey),
+                                Offset(ex, ey + 5.dp.toPx() * compScale), w, StrokeCap.Round
+                            )
+                        }
+                    }
+                    if (rc.orientation == ComponentOrientation.VERTICAL) {
+                        rotate(90f, center) { drawLedLit() }
+                    } else {
+                        drawLedLit()
+                    }
+                }
+                if (target.overRated && !rs.shortCircuit) {
+                    drawCircle(
+                        Tokens.Colors.Warning.copy(
+                            alpha = 0.9f * warningFlashAlpha(phase) * alpha
+                        ),
+                        21.dp.toPx() * compScale, center,
+                        style = Stroke(2.dp.toPx())
+                    )
+                }
+            }
+            ComponentType.MOTOR -> {
+                // 转速由平滑后强度驱动：改功率时角速度渐变、角度积分连续，
+                // 关开关后随强度衰减自然停转（不瞬停、不跳角）
+                val revPerSec = if (level > 0.02f) motorRevPerSec(level) else 0f
+                anim.motorAngleDeg = advanceMotorAngle(
+                    anim.motorAngleDeg, revPerSec, dtMotion
+                )
+                if (level > 0.02f) {
+                    val r = 23.dp.toPx() * compScale
+                    val sweep = 50f + 40f * level
+                    val width = (1.8f + 1.0f * level).dp.toPx()
+                    drawArc(
+                        color = LabColors.Primary.copy(
+                            alpha = (0.45f + 0.50f * level) * alpha
+                        ),
+                        startAngle = anim.motorAngleDeg, sweepAngle = sweep,
+                        useCenter = false,
+                        topLeft = center - Offset(r, r),
+                        size = Size(r * 2, r * 2),
+                        style = Stroke(width, cap = StrokeCap.Round)
+                    )
+                    drawArc(
+                        color = LabColors.Primary.copy(
+                            alpha = (0.22f + 0.28f * level) * alpha
+                        ),
+                        startAngle = anim.motorAngleDeg + 180f, sweepAngle = sweep,
+                        useCenter = false,
+                        topLeft = center - Offset(r, r),
+                        size = Size(r * 2, r * 2),
+                        style = Stroke(width, cap = StrokeCap.Round)
+                    )
+                }
+            }
+            ComponentType.BELL -> {
+                val bellHz = if (level > 0.02f) bellHzForLevel(level) else 0f
+                anim.bellPhaseCycles = advanceBellPhase(
+                    anim.bellPhaseCycles, bellHz, dtMotion
+                )
+                if (level > 0.02f) {
+                    val drawBellWaves: DrawScope.() -> Unit = {
+                        // 振动偏移：声波弧心随相位左右摆，幅度随强度
+                        val shake = sin(
+                            anim.bellPhaseCycles * 2f * PI.toFloat()
+                        ) * 2.5f * level
+                        val waveCenter = center + Offset(
+                            shake.dp.toPx() * compScale, 0f
+                        )
+                        for (i in 0..1) {
+                            val frac = (anim.bellPhaseCycles + i * 0.5f) % 1f
+                            // 扩散幅度随强度：弱响弧小而淡，强响弧大而亮
+                            val r = (19f + frac * (6f + 10f * level))
+                                .dp.toPx() * compScale
+                            drawArc(
+                                color = LabColors.Primary.copy(
+                                    alpha = (1f - frac) *
+                                        (0.25f + 0.65f * level) * alpha
+                                ),
+                                startAngle = -55f, sweepAngle = 110f,
+                                useCenter = false,
+                                topLeft = waveCenter - Offset(r, r),
+                                size = Size(r * 2, r * 2),
+                                style = Stroke(
+                                    (1.6f + 1.2f * level).dp.toPx(),
+                                    cap = StrokeCap.Round
+                                )
+                            )
+                        }
+                    }
+                    if (rc.orientation == ComponentOrientation.VERTICAL) {
+                        rotate(90f, center) { drawBellWaves() }
+                    } else {
+                        drawBellWaves()
+                    }
+                }
+            }
+            else -> Unit
         }
     }
 }

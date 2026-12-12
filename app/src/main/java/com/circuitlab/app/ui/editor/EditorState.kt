@@ -4,6 +4,7 @@ import com.circuitlab.app.domain.model.Circuit
 import com.circuitlab.app.domain.model.CircuitComponent
 import com.circuitlab.app.domain.model.CircuitNode
 import com.circuitlab.app.domain.model.ComponentType
+import com.circuitlab.app.domain.model.isSource
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -12,7 +13,9 @@ import kotlin.math.sin
  * 电路编辑器状态（第二阶段自由搭建 + 第五阶段识别结果修正的共同落点）。
  *
  * 坐标 [x]/[y] 为归一化坐标 0..1（相对画布宽高），与屏幕尺寸无关，可直接序列化保存。
- * 每个元件有两个端子 A / B（A 在左、B 在右；电源 A 为正极、B 为负极）。
+ * 每个元件有两个端子 A / B（A 在左、B 在右；电源 A 为正极、B 为负极）；
+ * 单刀双掷开关有三个端子：A 公共端（左）、B/C 两路触点（右上/右下），
+ * 端子序号 0=A、1=B、2=C（见 [PlacedComponent.terminalCount]）。
  * 导线连接用 [WireLink] 表达端子之间的连接；[EditorState.toCircuit] 用并查集把
  * 被导线连通的端子合并为同一电路节点，交给引擎求解。
  */
@@ -29,10 +32,20 @@ data class PlacedComponent(
     val maxResistance: Double = 20.0,
     val ratedVoltage: Double = 6.0,
     val ratedPower: Double = 3.0,
-    val confidence: Double = 1.0
+    val confidence: Double = 1.0,
+    /** 单刀双掷位置：0 = 公共端 A 接通 B，1 = 接通 C。 */
+    val spdtPosition: Int = 0,
+    /** 电池组节数（每节 1.5V，电压 = 节数 × 1.5）。 */
+    val batteryCells: Int = 4,
+    /** LED 正向导通电压 V（简化模型，约 2V）。 */
+    val ledForwardVoltage: Double = 2.0
 ) {
-    /** 端子键：并查集与导线引用统一用 "元件id#A" / "元件id#B"。 */
-    fun terminalKey(isA: Boolean): String = if (isA) "$id#A" else "$id#B"
+    /** 端子数：单刀双掷 3 个（A 公共/B/C 触点），其余 2 个。 */
+    val terminalCount: Int get() = if (type == ComponentType.SPDT_SWITCH) 3 else 2
+
+    /** 端子键：并查集与导线引用统一用 "元件id#A" / "#B" / "#C"（序号 0/1/2）。 */
+    fun terminalKey(index: Int): String = "$id#${terminalLetter(index)}"
+    fun terminalKey(isA: Boolean): String = terminalKey(if (isA) 0 else 1)
 
     /**
      * 数值净化：NaN/Infinity/越界值一律收敛到安全范围。
@@ -49,24 +62,77 @@ data class PlacedComponent(
         maxResistance = maxResistance.finiteOr(20.0).coerceIn(0.0, 1_000_000.0),
         ratedVoltage = ratedVoltage.finiteOr(6.0).coerceIn(0.0, 10_000.0),
         ratedPower = ratedPower.finiteOr(3.0).coerceIn(0.0, 100_000.0),
-        confidence = confidence.finiteOr(1.0).coerceIn(0.0, 1.0)
-    )
+        confidence = confidence.finiteOr(1.0).coerceIn(0.0, 1.0),
+        spdtPosition = spdtPosition.coerceIn(0, 1),
+        batteryCells = batteryCells.coerceIn(1, 16),
+        ledForwardVoltage = ledForwardVoltage.finiteOr(2.0).coerceIn(0.0, 10.0)
+    ).let { c ->
+        // 电池组电压与节数同步（显示/旧字段一致）；电阻箱阻值钳到档位范围 0–9999Ω
+        when (c.type) {
+            ComponentType.BATTERY_PACK -> c.copy(voltage = c.batteryCells * 1.5)
+            ComponentType.RESISTANCE_BOX ->
+                c.copy(resistance = c.resistance.coerceIn(0.0, 9999.0))
+            else -> c
+        }
+    }
 
     companion object {
         /** 按类型给出初中实验常用默认值，[label] 由调用方按计数生成（如 R1、L1）。 */
-        fun create(id: String, type: ComponentType, x: Float, y: Float, label: String): PlacedComponent =
-            PlacedComponent(id = id, type = type, x = x, y = y, label = label)
+        fun create(id: String, type: ComponentType, x: Float, y: Float, label: String): PlacedComponent {
+            val base = PlacedComponent(id = id, type = type, x = x, y = y, label = label)
+            return when (type) {
+                // 电动机等效电阻约 10Ω；电铃线圈等效电阻约 20Ω
+                ComponentType.MOTOR -> base.copy(resistance = 10.0)
+                ComponentType.BELL -> base.copy(resistance = 20.0)
+                // LED：导通电压约 2V + 等效电阻 10Ω（简化模型）
+                ComponentType.LED -> base.copy(resistance = 10.0, ledForwardVoltage = 2.0)
+                ComponentType.SPDT_SWITCH -> base.copy(spdtPosition = 0)
+                // 电池组默认 4 节干电池 = 6V（与电源默认值一致）
+                ComponentType.BATTERY_PACK -> base.copy(batteryCells = 4, voltage = 6.0)
+                // 电阻箱默认 100Ω（档位 0–9999Ω）
+                ComponentType.RESISTANCE_BOX -> base.copy(resistance = 100.0)
+                else -> base
+            }
+        }
     }
 }
 
-/** 导线连接：把 [fromComponent] 的一个端子与 [toComponent] 的一个端子连通（等电势）。 */
+/** 端子序号 -> 字母（0=A、1=B、2=C）。 */
+fun terminalLetter(index: Int): String = when (index) {
+    0 -> "A"; 2 -> "C"; else -> "B"
+}
+
+/**
+ * 导线连接：把 [fromComponent] 的一个端子与 [toComponent] 的一个端子连通（等电势）。
+ * 端子以序号为准（0=A、1=B、2=C，C 仅单刀双掷）；[fromTerminalA]/[toTerminalA]
+ * 为旧存档兼容字段（序号 0 时为 true），新代码读 [fromIndex]/[toIndex]。
+ */
 data class WireLink(
     val id: String,
     val fromComponent: String,
     val fromTerminalA: Boolean,
     val toComponent: String,
-    val toTerminalA: Boolean
-)
+    val toTerminalA: Boolean,
+    val fromTerminalIndex: Int = if (fromTerminalA) 0 else 1,
+    val toTerminalIndex: Int = if (toTerminalA) 0 else 1
+) {
+    val fromIndex: Int get() = fromTerminalIndex.coerceIn(0, 2)
+    val toIndex: Int get() = toTerminalIndex.coerceIn(0, 2)
+
+    companion object {
+        /** 按端子序号建线（布尔兼容字段同步写出）。 */
+        fun of(
+            id: String, fromComponent: String, fromIndex: Int,
+            toComponent: String, toIndex: Int
+        ): WireLink = WireLink(
+            id = id,
+            fromComponent = fromComponent, fromTerminalA = fromIndex == 0,
+            toComponent = toComponent, toTerminalA = toIndex == 0,
+            fromTerminalIndex = fromIndex.coerceIn(0, 2),
+            toTerminalIndex = toIndex.coerceIn(0, 2)
+        )
+    }
+}
 
 /** 并查集（路径压缩 + 按大小合并），端子分组用。 */
 internal class UnionFind {
@@ -126,25 +192,26 @@ data class EditorState(
         val known = components.map { it.id }.toSet()
         val out = HashSet<String>()
         for (w in wires) {
-            if (w.fromComponent in known) out += "${w.fromComponent}#${if (w.fromTerminalA) "A" else "B"}"
-            if (w.toComponent in known) out += "${w.toComponent}#${if (w.toTerminalA) "A" else "B"}"
+            if (w.fromComponent in known) out += "${w.fromComponent}#${terminalLetter(w.fromIndex)}"
+            if (w.toComponent in known) out += "${w.toComponent}#${terminalLetter(w.toIndex)}"
         }
         return out
     }
 
-    /** 尚未连接的端子（元件id to 是否A端），状态反馈/端子着色用。 */
-    fun unconnectedTerminals(): List<Pair<String, Boolean>> {
+    /** 尚未连接的端子（元件id to 端子序号），状态反馈/端子着色用。 */
+    fun unconnectedTerminals(): List<Pair<String, Int>> {
         val connected = connectedTerminalKeys()
         return components.flatMap { c ->
-            listOf(true, false).filter { isA -> c.terminalKey(isA) !in connected }
-                .map { isA -> c.id to isA }
+            (0 until c.terminalCount).filter { idx -> c.terminalKey(idx) !in connected }
+                .map { idx -> c.id to idx }
         }
     }
 
-    /** 某元件已连接端子数 0..2。 */
+    /** 某元件已连接端子数（单刀双掷上限 3，其余 2）。 */
     fun connectedTerminalCount(id: String): Int {
         val connected = connectedTerminalKeys()
-        return listOf(true, false).count { isA -> "$id#${if (isA) "A" else "B"}" in connected }
+        val count = component(id)?.terminalCount ?: 2
+        return (0 until count).count { idx -> "$id#${terminalLetter(idx)}" in connected }
     }
 
     /**
@@ -189,25 +256,28 @@ data class EditorState(
         }
         val uf = UnionFind()
         for (c in safeComponents) {
-            uf.add(c.terminalKey(true)); uf.add(c.terminalKey(false))
+            for (idx in 0 until c.terminalCount) uf.add(c.terminalKey(idx))
         }
-        val knownIds = safeComponents.map { it.id }.toSet()
+        val byId = safeComponents.associateBy { it.id }
         for (w in wires.take(MAX_WIRES)) {
-            if (w.fromComponent !in knownIds || w.toComponent !in knownIds) continue
+            val from = byId[w.fromComponent] ?: continue
+            val to = byId[w.toComponent] ?: continue
+            // C 端导线只对单刀双掷有意义，其余忽略（防损坏存档造出孤立节点）
+            if (w.fromIndex >= from.terminalCount || w.toIndex >= to.terminalCount) continue
             uf.union(
-                "${w.fromComponent}#${if (w.fromTerminalA) "A" else "B"}",
-                "${w.toComponent}#${if (w.toTerminalA) "A" else "B"}"
+                "${w.fromComponent}#${terminalLetter(w.fromIndex)}",
+                "${w.toComponent}#${terminalLetter(w.toIndex)}"
             )
         }
-        fun nodeIdOf(componentId: String, isA: Boolean): String =
-            "n_" + uf.find("$componentId#${if (isA) "A" else "B"}").replace('#', '_')
+        fun nodeIdOf(componentId: String, index: Int): String =
+            "n_" + uf.find("$componentId#${terminalLetter(index)}").replace('#', '_')
 
         val circuitComponents = safeComponents.map { c ->
             CircuitComponent(
                 id = c.id,
                 type = c.type,
-                nodeA = nodeIdOf(c.id, true),
-                nodeB = nodeIdOf(c.id, false),
+                nodeA = nodeIdOf(c.id, 0),
+                nodeB = nodeIdOf(c.id, 1),
                 label = c.label,
                 resistance = c.resistance,
                 voltage = c.voltage,
@@ -216,16 +286,21 @@ data class EditorState(
                 maxResistance = c.maxResistance,
                 ratedVoltage = c.ratedVoltage,
                 ratedPower = c.ratedPower,
-                confidence = c.confidence
+                confidence = c.confidence,
+                nodeC = if (c.type == ComponentType.SPDT_SWITCH) nodeIdOf(c.id, 2) else null,
+                spdtPosition = c.spdtPosition,
+                batteryCells = c.batteryCells,
+                ledForwardVoltage = c.ledForwardVoltage
             )
         }
-        val nodeIds = circuitComponents.flatMap { listOf(it.nodeA, it.nodeB) }.distinct()
-        val groundSource = safeComponents.firstOrNull { it.type == ComponentType.POWER_SOURCE }
+        val nodeIds = circuitComponents
+            .flatMap { listOfNotNull(it.nodeA, it.nodeB, it.nodeC) }.distinct()
+        val groundSource = safeComponents.firstOrNull { it.type.isSource }
             ?: safeComponents.first()
         return Circuit(
             nodes = nodeIds.map { CircuitNode(it) },
             components = circuitComponents,
-            groundNodeId = nodeIdOf(groundSource.id, false)
+            groundNodeId = nodeIdOf(groundSource.id, 1)
         )
     }
 
@@ -252,6 +327,9 @@ data class EditorState(
             sb.append(",\"ratedVoltage\":").append(c.ratedVoltage)
             sb.append(",\"ratedPower\":").append(c.ratedPower)
             sb.append(",\"confidence\":").append(c.confidence)
+            sb.append(",\"spdtPosition\":").append(c.spdtPosition)
+            sb.append(",\"batteryCells\":").append(c.batteryCells)
+            sb.append(",\"ledForwardVoltage\":").append(c.ledForwardVoltage)
             sb.append('}')
         }
         sb.append("],\"wires\":[")
@@ -260,9 +338,11 @@ data class EditorState(
             sb.append('{')
             sb.append("\"id\":").append(jsonString(w.id))
             sb.append(",\"fromComponent\":").append(jsonString(w.fromComponent))
-            sb.append(",\"fromTerminalA\":").append(w.fromTerminalA)
+            sb.append(",\"fromTerminalA\":").append(w.fromIndex == 0)
+            sb.append(",\"fromTerminalIndex\":").append(w.fromIndex)
             sb.append(",\"toComponent\":").append(jsonString(w.toComponent))
-            sb.append(",\"toTerminalA\":").append(w.toTerminalA)
+            sb.append(",\"toTerminalA\":").append(w.toIndex == 0)
+            sb.append(",\"toTerminalIndex\":").append(w.toIndex)
             sb.append('}')
         }
         sb.append("]}")
@@ -285,7 +365,7 @@ data class EditorState(
                 .distinctBy { it.id }
                 .take(MAX_COMPONENTS)
                 .sortedBy {
-                if (it.type == ComponentType.POWER_SOURCE) 0 else 1
+                if (it.type.isSource) 0 else 1
             }
             val n = ordered.size
             val placed = ordered.mapIndexed { i, c ->
@@ -300,14 +380,20 @@ data class EditorState(
                     resistance = c.resistance, voltage = c.voltage, closed = c.closed,
                     sliderPosition = c.sliderPosition, maxResistance = c.maxResistance,
                     ratedVoltage = c.ratedVoltage, ratedPower = c.ratedPower,
-                    confidence = c.confidence
+                    confidence = c.confidence,
+                    spdtPosition = c.spdtPosition,
+                    batteryCells = c.batteryCells,
+                    ledForwardVoltage = c.ledForwardVoltage
                 ).sanitized()
             }
-            // 同一节点的端子链式连线：第一个端子依次连其余端子
-            val terminalsByNode = LinkedHashMap<String, MutableList<Pair<String, Boolean>>>()
+            // 同一节点的端子链式连线：第一个端子依次连其余端子（含单刀双掷 C 端）
+            val terminalsByNode = LinkedHashMap<String, MutableList<Pair<String, Int>>>()
             for (c in ordered) {
-                terminalsByNode.getOrPut(c.nodeA) { mutableListOf() }.add(c.id to true)
-                terminalsByNode.getOrPut(c.nodeB) { mutableListOf() }.add(c.id to false)
+                terminalsByNode.getOrPut(c.nodeA) { mutableListOf() }.add(c.id to 0)
+                terminalsByNode.getOrPut(c.nodeB) { mutableListOf() }.add(c.id to 1)
+                if (c.type == ComponentType.SPDT_SWITCH && c.nodeC != null) {
+                    terminalsByNode.getOrPut(c.nodeC) { mutableListOf() }.add(c.id to 2)
+                }
             }
             val wires = mutableListOf<WireLink>()
             var seq = 0
@@ -316,10 +402,10 @@ data class EditorState(
                 if (terminals.size < 2) continue
                 val first = terminals[0]
                 for (t in terminals.drop(1)) {
-                    wires += WireLink(
+                    wires += WireLink.of(
                         id = "w${seq++}",
-                        fromComponent = first.first, fromTerminalA = first.second,
-                        toComponent = t.first, toTerminalA = t.second
+                        fromComponent = first.first, fromIndex = first.second,
+                        toComponent = t.first, toIndex = t.second
                     )
                 }
             }
@@ -350,25 +436,38 @@ data class EditorState(
                     maxResistance = m.num("maxResistance", 20.0),
                     ratedVoltage = m.num("ratedVoltage", 6.0),
                     ratedPower = m.num("ratedPower", 3.0),
-                    confidence = m.num("confidence", 1.0)
+                    confidence = m.num("confidence", 1.0),
+                    // 新字段缺失（旧存档）用默认值：单刀双掷接 B 路、电池组 4 节、LED 2V
+                    spdtPosition = m.num("spdtPosition", 0.0).toInt(),
+                    batteryCells = m.num("batteryCells", 4.0).toInt(),
+                    ledForwardVoltage = m.num("ledForwardVoltage", 2.0)
                 ).sanitized()
             }.distinctBy { it.id }.take(MAX_COMPONENTS)
             val wireItems = (root["wires"] as? List<*>) ?: emptyList<Any>()
             val knownIds = components.map { it.id }.toSet()
+            val typeById = components.associate { it.id to it.type }
             val wires = wireItems.take(MAX_WIRES * 2).mapNotNull { item ->
                 val m = item as? Map<*, *> ?: return@mapNotNull null
                 val from = m["fromComponent"] as? String ?: return@mapNotNull null
                 val to = m["toComponent"] as? String ?: return@mapNotNull null
                 if (from !in knownIds || to !in knownIds) return@mapNotNull null
-                val fromA = m["fromTerminalA"] as? Boolean ?: true
-                val toA = m["toTerminalA"] as? Boolean ?: true
-                if (from == to && fromA == toA) return@mapNotNull null // 同端子自连无意义
-                WireLink(
+                // 端子序号优先；旧存档只有布尔字段时按 A=0/B=1 还原
+                val fromIdx = (m["fromTerminalIndex"] as? Number)?.toInt()
+                    ?: if (m["fromTerminalA"] as? Boolean ?: true) 0 else 1
+                val toIdx = (m["toTerminalIndex"] as? Number)?.toInt()
+                    ?: if (m["toTerminalA"] as? Boolean ?: true) 0 else 1
+                if (fromIdx !in 0..2 || toIdx !in 0..2) return@mapNotNull null
+                if (fromIdx == 2 && typeById[from] != ComponentType.SPDT_SWITCH) {
+                    return@mapNotNull null
+                }
+                if (toIdx == 2 && typeById[to] != ComponentType.SPDT_SWITCH) {
+                    return@mapNotNull null
+                }
+                if (from == to && fromIdx == toIdx) return@mapNotNull null // 同端子自连无意义
+                WireLink.of(
                     id = m["id"] as? String ?: "w_${from}_$to",
-                    fromComponent = from,
-                    fromTerminalA = fromA,
-                    toComponent = to,
-                    toTerminalA = toA
+                    fromComponent = from, fromIndex = fromIdx,
+                    toComponent = to, toIndex = toIdx
                 )
             }.distinctBy { it.id }.take(MAX_WIRES)
             return EditorState(components, wires)
@@ -566,24 +665,24 @@ enum class TerminalState { IDLE, CONNECTED, WIRING }
 /** 某端子当前三态；[pending] 为点选连线的起始端子（连线中优先于已连接显示）。 */
 fun EditorState.terminalState(
     componentId: String,
-    isA: Boolean,
-    pending: Pair<String, Boolean>? = null
+    index: Int,
+    pending: Pair<String, Int>? = null
 ): TerminalState = when {
-    pending != null && pending.first == componentId && pending.second == isA ->
+    pending != null && pending.first == componentId && pending.second == index ->
         TerminalState.WIRING
-    "$componentId#${if (isA) "A" else "B"}" in connectedTerminalKeys() ->
+    "$componentId#${terminalLetter(index)}" in connectedTerminalKeys() ->
         TerminalState.CONNECTED
     else -> TerminalState.IDLE
 }
 
 /** 两端子之间是否已有导线（任一方向）。 */
 fun EditorState.hasWireBetween(
-    fromId: String, fromA: Boolean, toId: String, toA: Boolean
+    fromId: String, fromIndex: Int, toId: String, toIndex: Int
 ): Boolean = wires.any {
-    (it.fromComponent == fromId && it.fromTerminalA == fromA &&
-        it.toComponent == toId && it.toTerminalA == toA) ||
-        (it.fromComponent == toId && it.fromTerminalA == toA &&
-            it.toComponent == fromId && it.toTerminalA == fromA)
+    (it.fromComponent == fromId && it.fromIndex == fromIndex &&
+        it.toComponent == toId && it.toIndex == toIndex) ||
+        (it.fromComponent == toId && it.fromIndex == toIndex &&
+            it.toComponent == fromId && it.toIndex == fromIndex)
 }
 
 /**
@@ -592,12 +691,12 @@ fun EditorState.hasWireBetween(
  * 只做能由这一对端子直接判定的检查，不臆测整图拓扑（整图短路仍由引擎判定）。
  */
 fun EditorState.connectionWarning(
-    fromId: String, fromA: Boolean, toId: String, toA: Boolean
+    fromId: String, fromIndex: Int, toId: String, toIndex: Int
 ): String? {
     val from = component(fromId) ?: return null
     val to = component(toId) ?: return null
     if (fromId == toId) {
-        return if (from.type == ComponentType.POWER_SOURCE) {
+        return if (from.type.isSource) {
             "警告：这根导线直接连接电源正、负极，会造成短路（电流急剧增大）。连接已建立，可撤销。"
         } else {
             "警告：这根导线将 ${from.label} 两端直接短接，电流将绕过该元件使其不工作。连接已建立，可撤销。"
@@ -605,12 +704,13 @@ fun EditorState.connectionWarning(
     }
     val types = setOf(from.type, to.type)
     return when {
-        types == setOf(ComponentType.POWER_SOURCE, ComponentType.AMMETER) ->
+        from.type.isSource && to.type == ComponentType.AMMETER ||
+            to.type.isSource && from.type == ComponentType.AMMETER ->
             "警告：电流表内阻近似为 0，不能直接并联在电源两端，否则会造成短路。连接已建立，可撤销。"
-        types == setOf(ComponentType.POWER_SOURCE, ComponentType.WIRE) ->
+        from.type.isSource && to.type == ComponentType.WIRE ||
+            to.type.isSource && from.type == ComponentType.WIRE ->
             "警告：导线一端接电源一极时，另一端不得再接回电源另一极，否则会造成短路。连接已建立，可撤销。"
-        from.type == ComponentType.POWER_SOURCE &&
-            to.type == ComponentType.POWER_SOURCE ->
+        from.type.isSource && to.type.isSource ->
             "警告：两个电源直接相连，电压不一致时可能损坏电源。连接已建立，可撤销。"
         from.type == ComponentType.VOLTMETER && to.type == ComponentType.AMMETER ->
             "提醒：电压表应并联在被测元件两端，电流表应串联接入被测支路。连接已建立。"

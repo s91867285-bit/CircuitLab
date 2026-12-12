@@ -53,12 +53,20 @@ data class SceneComponent(
     val orientation: ComponentOrientation,
     /** A 端子点（横向在左、纵向在上；电源 A 为正极）。 */
     val terminalA: ScenePoint,
-    /** B 端子点（横向在右、纵向在下；电源 B 为负极）。 */
+    /** B 端子点（横向在右、纵向在下；电源 B 为负极；单刀双掷 B 为右上触点）。 */
     val terminalB: ScenePoint,
-    val selected: Boolean = false
+    val selected: Boolean = false,
+    /** C 端子点（仅单刀双掷：横向右下触点、纵向下左触点）；其余元件为 null。 */
+    val terminalC: ScenePoint? = null
 ) {
     val center: ScenePoint get() = rect.center
     fun terminal(isA: Boolean): ScenePoint = if (isA) terminalA else terminalB
+    /** 按序号取端子点（0=A、1=B、2=C；C 不存在时回退 B，调用方应先判类型）。 */
+    fun terminal(index: Int): ScenePoint = when (index) {
+        0 -> terminalA
+        2 -> terminalC ?: terminalB
+        else -> terminalB
+    }
 }
 
 /**
@@ -79,6 +87,9 @@ data class SceneWire(
     val fromTerminalA: Boolean,
     val toComponentId: String,
     val toTerminalA: Boolean,
+    /** 端子序号（0=A、1=B、2=C）；布尔字段为兼容保留。 */
+    val fromTerminalIndex: Int = if (fromTerminalA) 0 else 1,
+    val toTerminalIndex: Int = if (toTerminalA) 0 else 1,
     /** 等电位网络 id（同一网络的导线交叉是节点，不同网络交叉是跨线弧）。 */
     val netId: String,
     /** 正交折线顶点（相邻段必为水平或垂直），首尾即两端子点。 */
