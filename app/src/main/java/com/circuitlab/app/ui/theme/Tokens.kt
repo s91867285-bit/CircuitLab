@@ -33,11 +33,31 @@ object Tokens {
         val Secondary = Color(0xFF9CC3FF)    // 冰蓝
         val Accent = Color(0xFFF5B94C)       // 黄铜（灯泡/强调）
         val Danger = Color(0xFFFF7A7A)
+        // ---- 精修 P2 视觉状态词表（4.5）：全画布/图例/底栏共用，不再散写 ----
+        /** 选中：青蓝描边（元件外框、选中导线、吸附目标、模式高亮）。 */
+        val Selected = Color(0xFF38BDF8)
+        /** 警告橙：只用于警告/过载/待连端子，禁止用于选中与未连接状态。 */
+        val Warning = Color(0xFFFF9F43)
+        /** 导线未通电 / 已连接但无电流：灰蓝。 */
+        val WireIdle = Color(0xFF9FB2CC)
+        /** 导线通电：青绿。 */
+        val WireLive = Color(0xFF35C4B5)
+        /** 灯泡亮度暖黄（内填充+柔光，超额定改 [Warning]）。 */
+        val LampWarm = Color(0xFFFFC766)
+        /** 电路画布底色。 */
+        val CanvasBackground = Color(0xFF0D1526)
         val TextPrimary = Color(0xFFEEF1F8)
         val TextSecondary = Color(0xFFA3ADC4)
         val TextTertiary = Color(0xFF7B86A0)
         /** 选中胶囊/徽标的半透明底（叠在 Surface 上）。 */
         val SelectedContainer = Color(0xFF22304F)
+        // ---- 精修 P4（L18）：实验室页存量散色收编，色值与原直写一致，视觉不回归 ----
+        /** Snackbar 浮层底（实验室页底部提示条）。 */
+        val SnackbarSurface = Color(0xFF1E2A44)
+        /** 对话框/引导卡/工具箱符号衬底（略亮于 Surface 的卡面）。 */
+        val CardSurface = Color(0xFF131C30)
+        /** 画布状态胶囊底（近黑墨蓝，叠 alpha 用）。 */
+        val StatusPillSurface = Color(0xFF0B1220)
     }
 
     /** 间距阶梯：只允许取这几档，页面边距统一 [page]。 */
@@ -89,7 +109,8 @@ object Tokens {
         /** 电路导线/连接线统一线宽。 */
         val wire = 2.dp
         val emphasis = 2.dp
-        val selected = 3.dp
+        /** 选中描边（精修 4.5：2dp 青蓝 + 8dp 圆角外框）。 */
+        val selected = 2.dp
     }
 }
 

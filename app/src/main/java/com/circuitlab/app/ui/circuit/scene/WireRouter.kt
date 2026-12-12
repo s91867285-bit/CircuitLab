@@ -151,7 +151,7 @@ object WireRouter {
     fun colorRole(fault: CircuitFault?, current: Double?, selected: Boolean): WireColorRole = when {
         selected -> WireColorRole.SELECTED
         fault == CircuitFault.SHORT_CIRCUIT -> WireColorRole.SHORT_CIRCUIT
-        current != null && abs(current) > 1e-9 -> WireColorRole.ENERGIZED
+        current != null && abs(current) > 1e-6 -> WireColorRole.ENERGIZED // 电压表支路 |I|<1e-6 未通电色（L03）
         else -> WireColorRole.UNPOWERED
     }
 

@@ -10,11 +10,14 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -37,18 +40,33 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.Help
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Label
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Science
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -77,7 +95,9 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -92,6 +112,8 @@ import com.circuitlab.app.domain.model.CircuitSolution
 import com.circuitlab.app.domain.model.ComponentType
 import com.circuitlab.app.ui.circuit.CanvasWire
 import com.circuitlab.app.ui.circuit.CircuitCanvas
+import com.circuitlab.app.ui.circuit.scene.ComponentOrientation
+import com.circuitlab.app.ui.circuit.scene.SceneLayoutMode
 import com.circuitlab.app.ui.circuit.textbookLabel
 import com.circuitlab.app.ui.common.GlassCard
 import com.circuitlab.app.ui.editor.EditorHistory
@@ -101,7 +123,9 @@ import com.circuitlab.app.ui.editor.WireLink
 import com.circuitlab.app.ui.editor.connectionWarning
 import com.circuitlab.app.ui.editor.hasWireBetween
 import com.circuitlab.app.ui.editor.snapToGrid
+import com.circuitlab.app.ui.circuit.LEGEND_ENTRIES
 import com.circuitlab.app.ui.theme.LabColors
+import com.circuitlab.app.ui.theme.Tokens
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -112,10 +136,12 @@ import kotlinx.coroutines.delay
  * - 56dp 顶栏（标题/实验名/撤销重做/更多）+ 画布铺满剩余空间（≥65%）+ 56dp 底部操作栏；
  * - 工具箱/参数/导线/实验详情均为覆盖画布的 BottomSheet，打开不改变画布尺寸，
  *   参数 Sheet 三档 peek/half/full，打开时相机平移使选中元件在未遮挡区可见；
- * - 状态胶囊在画布内左上，右下适应/网格小图标按钮（44dp 触控），单行提示淡出；
+ * - 状态胶囊在画布顶部左上，右侧单行提示（≤24 字、3 秒淡出、带作用域
+ *   有效期，永不进入电路区域，L09）；右下适应/网格小图标按钮（44dp 触控）；
  * - 导线改为连线模式（工具箱「连线」/底部栏开关）：拖端子橡皮筋吸附或点选两端子，
  *   旧存档中的导线元件（W）仍可显示/求解/删除，只是不再新放置；
- * - 非法连接 Snackbar 警告不阻止（可撤销）；动画开关+速度三档在更多菜单；
+ * - 非法连接 Snackbar 警告不阻止（可撤销）；溢出菜单为分组玻璃面板（4.8），
+ *   清空二次确认+5 秒撤销；抽屉实底不透（4.9），详情读数/说明/仿真（4.10）；
  * - 6 步 CoachMark 首次引导，可跳过、更多菜单可重开。
  *
  * 数据保护：只通过 EditorState 不可变更新 + 历史栈，模型/连接/引擎/存档格式不变。
@@ -144,10 +170,10 @@ fun LabScreen(
     var pendingTerminal by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var placingType by remember { mutableStateOf<ComponentType?>(null) }
     var wiringMode by remember { mutableStateOf(false) }
-    var hint by remember {
-        mutableStateOf("点底部「工具箱」添加元件；拖端子或依次点两个端子连线；拖元件移动，双指缩放。")
-    }
-    var hintVisible by remember { mutableStateOf(true) }
+    // 画布顶部单行提示（L09）：带作用域/属主，过期立即清（见 LabHint.kt）
+    var hintState by remember { mutableStateOf<LabHint?>(null) }
+    var hintToken by remember { mutableLongStateOf(0L) }
+    var showLegend by remember { mutableStateOf(false) }
     var experimentName by remember {
         mutableStateOf(if (initialEditorJson != null) "载入的实验" else "示例实验 · 串联")
     }
@@ -156,8 +182,9 @@ fun LabScreen(
     var sheet by remember { mutableStateOf(LabSheet.NONE) }
     var displayedSheet by remember { mutableStateOf(LabSheet.NONE) }
     var sheetTier by remember { mutableIntStateOf(1) } // 0 peek / 1 half / 2 full
-    var detailsTab by remember { mutableIntStateOf(0) } // 0 参数 / 1 读数 / 2 说明
+    var detailsTab by remember { mutableIntStateOf(0) } // 0 读数 / 1 说明 / 2 仿真（默认读数，4.10）
     var showMoreMenu by remember { mutableStateOf(false) }
+    var showClearConfirm by remember { mutableStateOf(false) }
     var coachStep by remember {
         mutableStateOf<Int?>(
             if (runCatching {
@@ -169,6 +196,15 @@ fun LabScreen(
     }
     var showLabels by remember { mutableStateOf(true) }
     var showValues by remember { mutableStateOf(true) }
+    // P1 scene 管线：示例/自动整理走矩形回路，整理结果回写坐标+朝向后切回保留坐标；
+    // 朝向不进存档（格式不变），由本层持有；载入旧存档时朝向为空（横向缺省）。
+    var rectangularLayout by remember(initialEditorJson) {
+        mutableStateOf(initialEditorJson == null)
+    }
+    var orientations by remember {
+        mutableStateOf<Map<String, ComponentOrientation>>(emptyMap())
+    }
+    var unplacedLabelCount by remember { mutableIntStateOf(0) }
     var showGrid by remember { mutableStateOf(true) }
     var animEnabled by remember { mutableStateOf(true) }
     var animRunning by remember { mutableStateOf(true) }
@@ -190,15 +226,49 @@ fun LabScreen(
     var snackText by remember { mutableStateOf<String?>(null) }
     var snackAction by remember { mutableStateOf<String?>(null) }
     var snackTick by remember { mutableIntStateOf(0) }
+    var snackDurationMs by remember { mutableLongStateOf(3600L) }
 
-    fun showSnack(text: String, action: String? = null) {
+    fun showHint(
+        text: String,
+        scope: LabHintScope = LabHintScope.TRANSIENT,
+        ownerId: String? = null
+    ) {
+        hintToken++
+        hintState = makeLabHint(text, scope, ownerId, hintToken)
+    }
+
+    /** 清提示；若仍在连线/放置模式，回落到对应模式提示（模式未结束不丢引导）。 */
+    fun clearHint() {
+        hintToken++
+        hintState = when {
+            wiringMode -> makeLabHint(
+                "连线模式：拖动端子", LabHintScope.WIRING, token = hintToken
+            )
+            placingType != null -> makeLabHint(
+                "放置${typeName(placingType!!)}：点画布",
+                LabHintScope.PLACING, token = hintToken
+            )
+            else -> null
+        }
+    }
+
+    /** 抽屉关闭时清选中类提示（选中本身保留，文案不得过期，L09）。 */
+    fun clearSelectionHints() {
+        val scope = hintState?.scope
+        if (scope == LabHintScope.SELECTION || scope == LabHintScope.WIRE_SELECTION) {
+            clearHint()
+        }
+    }
+
+    fun showSnack(text: String, action: String? = null, durationMs: Long = 3600L) {
         snackText = text
         snackAction = action
+        snackDurationMs = durationMs
         snackTick++
     }
     LaunchedEffect(snackTick) {
         if (snackTick == 0) return@LaunchedEffect
-        delay(3600)
+        delay(snackDurationMs)
         snackText = null
         snackAction = null
     }
@@ -266,30 +336,55 @@ fun LabScreen(
         deletingWireIds = emptySet()
     }
 
-    // 单行提示淡出：普通提示 4s 后淡出；放置/连线/短路等持续状态常驻
-    val hintPersistent = placingType != null || pendingTerminal != null ||
-        wiringMode || solution.fault == CircuitFault.SHORT_CIRCUIT
-    LaunchedEffect(hint, hintPersistent) {
-        hintVisible = true
-        if (!hintPersistent) {
-            delay(4000)
-            hintVisible = false
+    // 提示有效期（L09）：普通提示 3 秒淡出；模式提示随模式存续，
+    // 选中/待连/模式一结束立即清掉对应提示，杜绝过期文案。
+    LaunchedEffect(hintState?.token) {
+        val current = hintState ?: return@LaunchedEffect
+        if (current.persistent) return@LaunchedEffect
+        delay(LAB_HINT_DISPLAY_MS)
+        if (hintState?.token == current.token) clearHint()
+    }
+    LaunchedEffect(selectedId, selectedWireId, placingType, wiringMode, pendingTerminal, solution.fault) {
+        val current = hintState ?: return@LaunchedEffect
+        val stale = isLabHintStale(
+            hint = current,
+            selectedId = selectedId,
+            selectedWireId = selectedWireId,
+            placingActive = placingType != null,
+            wiringMode = wiringMode,
+            pendingOwnerId = pendingTerminal?.let { pendingHintOwner(it.first, it.second) },
+            warningActive = solution.fault == CircuitFault.SHORT_CIRCUIT
+        )
+        if (stale) clearHint()
+    }
+    LaunchedEffect(sheet) {
+        if (sheet == LabSheet.NONE) clearSelectionHints()
+    }
+    // 短路警告走顶部单行提示（故障存续常驻、解除即清），不再用画布内长条
+    LaunchedEffect(solution.fault) {
+        if (solution.fault == CircuitFault.SHORT_CIRCUIT) {
+            showHint("⚠ 短路：断开开关或删导线", LabHintScope.WARNING)
         }
     }
 
     // Sheet 覆盖画布不改尺寸；参数 Sheet 打开/换档/换元件时平移相机保选中可见
+    // 三档（4.9）：0 收起摘要 / 1 半屏（≤50%）/ 2 全屏；工具箱高度随内容
+    // 自适应（见 LabBottomSheet wrapContent），此处仅作相机内边距估算。
     val sheetFraction = when (sheet) {
         LabSheet.PARAM, LabSheet.DETAILS -> when (sheetTier) {
             0 -> 0.30f
-            2 -> 0.88f
-            else -> 0.55f
+            2 -> 0.95f
+            else -> 0.50f
         }
-        LabSheet.TOOLBOX -> 0.62f
+        LabSheet.TOOLBOX -> 0.55f
         LabSheet.WIRE -> 0.30f
         LabSheet.NONE -> 0f
     }
     LaunchedEffect(sheet, sheetTier, selectedId) {
-        if (sheet == LabSheet.PARAM && selectedId != null) focusSignal++
+        // 参数面板与详情读数点行都把选中元件平移到未遮挡区（4.3/4.10）
+        if ((sheet == LabSheet.PARAM || sheet == LabSheet.DETAILS) &&
+            selectedId != null
+        ) focusSignal++
     }
     LaunchedEffect(sheet) {
         if (sheet != LabSheet.NONE) displayedSheet = sheet
@@ -331,7 +426,6 @@ fun LabScreen(
         deletingIds = emptySet(); deletingWireIds = emptySet()
         placingType = null
         validateSelection()
-        hint = "已撤销。"
     }
 
     fun redo() {
@@ -341,7 +435,6 @@ fun LabScreen(
         deletingIds = emptySet(); deletingWireIds = emptySet()
         placingType = null
         validateSelection()
-        hint = "已重做。"
     }
 
     /** 参数修改：同一滑杆连续拖动只入一次历史；触发画布 300ms 变化高亮。 */
@@ -363,7 +456,7 @@ fun LabScreen(
         if (type == ComponentType.WIRE) {
             wiringMode = true
             sheet = LabSheet.NONE
-            hint = "连线模式：拖一个端子到另一个端子松手，或依次点两个端子。"
+            showHint("连线模式：拖动端子", LabHintScope.WIRING)
             return
         }
         val state = editorState.value
@@ -386,7 +479,7 @@ fun LabScreen(
         placingType = null
         sheet = LabSheet.PARAM
         sheetTier = 1
-        hint = "已添加${typeName(type)} $label：拖动摆位，拖端子到其它元件端子连线。"
+        showHint("已添加${typeName(type)} $label", LabHintScope.SELECTION, id)
     }
 
     /** 建线统一入口（点选/拖拽共用）：非法只 Snackbar 警告、不阻止。 */
@@ -414,8 +507,10 @@ fun LabScreen(
                 if (warning != null) {
                     showSnack(warning, action = "撤销")
                 } else {
-                    hint = "已连接 $fromLabel.${if (fromA) "A" else "B"} — " +
-                        "$toLabel.${if (toA) "A" else "B"}，电路已实时重新求解。"
+                    showHint(
+                        "已连接 $fromLabel.${if (fromA) "A" else "B"}—" +
+                            "$toLabel.${if (toA) "A" else "B"}"
+                    )
                 }
             }
         }
@@ -430,19 +525,22 @@ fun LabScreen(
         val pending = pendingTerminal
         if (pending != null && editorState.value.component(pending.first) == null) {
             pendingTerminal = null
-            hint = "起始元件已被删除，请重新点选端子连线。"
+            showHint("起始元件已删除，重新选端子")
             return
         }
         val tappedLabel = editorState.value.component(componentId)?.label ?: componentId
         when {
             pending == null -> {
                 pendingTerminal = componentId to isA
-                hint = "已选中 $tappedLabel 的${if (isA) "A" else "B"}端（橙色环），" +
-                    "再点另一个端子完成连线，点同一端子取消；也可直接拖端子连线。"
+                showHint(
+                    "待连 $tappedLabel.${if (isA) "A" else "B"}：点另一端子",
+                    LabHintScope.PENDING,
+                    pendingHintOwner(componentId, isA)
+                )
             }
             pending.first == componentId && pending.second == isA -> {
                 pendingTerminal = null
-                hint = "已取消连线。"
+                clearHint()
             }
             else -> connectTerminals(pending.first, pending.second, componentId, isA)
         }
@@ -516,91 +614,7 @@ fun LabScreen(
                     IconCircle(Icons.AutoMirrored.Filled.Undo, "撤销", enabled = history.canUndo) { undo() }
                     IconCircle(Icons.AutoMirrored.Filled.Redo, "重做", enabled = history.canRedo) { redo() }
                 }
-                Box {
-                    IconCircle(Icons.Filled.MoreVert, "更多") { showMoreMenu = true }
-                    DropdownMenu(
-                        expanded = showMoreMenu,
-                        onDismissRequest = { showMoreMenu = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("实验详情 · 参数 / 读数 / 说明") },
-                            onClick = {
-                                showMoreMenu = false
-                                sheet = LabSheet.DETAILS; sheetTier = 1
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (animEnabled) "关闭电流动画" else "开启电流动画") },
-                            onClick = { animEnabled = !animEnabled; showMoreMenu = false }
-                        )
-                        // 动画速度三档
-                        listOf(0.5f to "慢", 1f to "中", 1.75f to "快").forEach { (speed, label) ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        (if (animSpeed == speed) "✓ " else "　") +
-                                            "动画速度：$label（${fmt(speed.toDouble())}×）"
-                                    )
-                                },
-                                onClick = {
-                                    animSpeed = speed
-                                    animEnabled = true
-                                    showMoreMenu = false
-                                    hint = "电流动画速度 $label（${fmt(speed.toDouble())}×）。"
-                                }
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text(if (showLabels) "隐藏名称标签" else "显示名称标签") },
-                            onClick = { showLabels = !showLabels; showMoreMenu = false }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (showValues) "隐藏数值标签" else "显示数值标签") },
-                            onClick = { showValues = !showValues; showMoreMenu = false }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (showGrid) "隐藏网格" else "显示网格") },
-                            onClick = { showGrid = !showGrid; showMoreMenu = false }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("自动整理排布") },
-                            onClick = {
-                                showMoreMenu = false
-                                commit(editorState.value.autoArranged())
-                                viewportResetSignal++
-                                hint = "已自动整理：电源在左，元件沿回路均匀排布，连接不变。"
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("操作引导") },
-                            onClick = { showMoreMenu = false; coachStep = 0 }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("载入示例电路") },
-                            onClick = {
-                                showMoreMenu = false
-                                commit(defaultDemo())
-                                selectedId = null; selectedWireId = null
-                                pendingTerminal = null; placingType = null
-                                sheet = LabSheet.NONE
-                                experimentName = "示例实验 · 串联"
-                                hint = "已载入示例：电源—开关—电流表—灯泡—滑动变阻器串联。"
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("清空画布") },
-                            onClick = {
-                                showMoreMenu = false
-                                commit(EditorState())
-                                selectedId = null; selectedWireId = null
-                                pendingTerminal = null; placingType = null
-                                sheet = LabSheet.NONE
-                                experimentName = "未命名实验"
-                                hint = "画布已清空，从工具箱添加电源和用电器开始搭建。"
-                            }
-                        )
-                    }
-                }
+                IconCircle(Icons.Filled.MoreVert, "更多") { showMoreMenu = !showMoreMenu }
             }
 
             // ================= 画布：铺满剩余空间（≥65%） =================
@@ -639,6 +653,28 @@ fun LabScreen(
                     focusBottomInsetFraction = sheetFraction.coerceIn(0f, 0.92f),
                     changedComponentId = changedId,
                     changedSignal = changedSignal,
+                    // 故障/放置提示由顶部状态胶囊+单行提示承担，不进电路区域（L09）
+                    showStatusOverlays = false,
+                    layoutMode = if (rectangularLayout) {
+                        SceneLayoutMode.RECTANGULAR_LOOP
+                    } else {
+                        SceneLayoutMode.KEEP_POSITIONS
+                    },
+                    orientations = orientations,
+                    onUnplacedLabelsChanged = { unplacedLabelCount = it.size },
+                    onRectangularLayoutSync = { syncedPositions, syncedOrientations ->
+                        // 矩形整理结果回写归一化坐标+朝向（不进历史栈，撤销仍回整理前）
+                        orientations = syncedOrientations
+                        rectangularLayout = false
+                        val cur = editorState.value
+                        editorState.value = cur.copy(
+                            components = cur.components.map { c ->
+                                syncedPositions[c.id]?.let { pos ->
+                                    c.copy(x = pos.x, y = pos.y)
+                                } ?: c
+                            }
+                        )
+                    },
                     deletingIds = deletingIds,
                     deletingWireIds = deletingWireIds,
                     connectedTerminalKeys = connectedKeys,
@@ -649,10 +685,13 @@ fun LabScreen(
                         sheet = LabSheet.PARAM
                         sheetTier = 1
                         val c = editorState.value.component(id)
-                        hint = if (c != null && c.confidence.isFinite() && c.confidence < 0.8) {
-                            "${c.label} 识别置信度较低（${(c.confidence * 100).toInt()}%），请确认类型与参数。"
+                        if (c != null && c.confidence.isFinite() && c.confidence < 0.8) {
+                            showHint(
+                                "${c.label} 识别待确认（${(c.confidence * 100).toInt()}%）",
+                                LabHintScope.SELECTION, id
+                            )
                         } else {
-                            "已选中 ${c?.label ?: id}，下方改参数；拖端子连线，拖滑片调阻值。"
+                            showHint("已选中 ${c?.label ?: id}", LabHintScope.SELECTION, id)
                         }
                     },
                     onTerminalClick = { id, isA -> onTerminalTap(id, isA) },
@@ -695,8 +734,7 @@ fun LabScreen(
                                 // 变阻器滑片双向联动：画布拖动同步参数 Sheet 滑杆
                                 changedId = id
                                 changedSignal++
-                                hint = "${cur.label} 滑片 ${(quantized * 100).toInt()}%，" +
-                                    "接入 ${fmt(cur.maxResistance * quantized)} Ω，电路实时重算中。"
+                                // 接入阻值由画布滑片气泡显示（4.7），不再刷顶部提示
                             }
                             if (selectedId != id) selectedId = id
                         }
@@ -713,82 +751,79 @@ fun LabScreen(
                         val toLabel = w?.let {
                             editorState.value.component(it.toComponent)?.label
                         } ?: ""
-                        hint = "已选中导线 $fromLabel—$toLabel，下方可删除。"
+                        showHint("已选中导线 $fromLabel—$toLabel", LabHintScope.WIRE_SELECTION, id)
                     },
                     onCanvasTapAt = { pos ->
                         placingType?.let { type -> addComponentAt(type, pos.x, pos.y) }
                     },
                     onBackgroundClick = {
-                        selectedId = null
-                        selectedWireId = null
-                        pendingTerminal = null
-                        if (sheet == LabSheet.PARAM || sheet == LabSheet.WIRE) {
-                            sheet = LabSheet.NONE
+                        if (wiringMode) {
+                            // 连线模式：点空白退出（4.6），提示随模式立即清掉
+                            wiringMode = false
+                            pendingTerminal = null
+                            clearHint()
+                        } else {
+                            selectedId = null
+                            selectedWireId = null
+                            pendingTerminal = null
+                            if (sheet == LabSheet.PARAM || sheet == LabSheet.WIRE) {
+                                sheet = LabSheet.NONE
+                            }
                         }
                     }
                 )
 
-                // 状态胶囊在画布内左上
-                Box(Modifier.align(Alignment.TopStart).padding(10.dp)) {
+                // 画布顶部：状态胶囊 + 右侧单行提示（≤24 字、3 秒淡出，
+                // 永不进入电路区域，L09）。短路等持续状态由胶囊本身承担。
+                Row(
+                    Modifier.align(Alignment.TopStart).fillMaxWidth()
+                        .padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     StatusPill(status)
-                }
-                // 单行淡出提示（画布内左下，给右下按钮留位）
-                Box(
-                    Modifier.align(Alignment.BottomStart)
-                        .padding(start = 10.dp, bottom = 10.dp, end = 112.dp)
-                ) {
-                // 全限定调用：此处在 Column→Box 嵌套内，ColumnScope.AnimatedVisibility
-                // 扩展会抢占重载并因 LayoutScopeMarker 报错，必须强制顶层版本
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = hintVisible,
-                    enter = fadeIn(tween(200)),
-                    exit = fadeOut(tween(350))
-                ) {
-                    val shape = RoundedCornerShape(999.dp)
-                    Box(
-                        Modifier.clip(shape)
-                            .background(Color(0xFF0B1220).copy(alpha = 0.80f))
-                            .border(1.dp, Color.White.copy(alpha = 0.14f), shape)
-                            .padding(horizontal = 11.dp, vertical = 7.dp)
+                    // 全限定调用：Column→Box 嵌套内 ColumnScope 扩展会抢占重载
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = hintState != null,
+                        enter = fadeIn(tween(200)),
+                        exit = fadeOut(tween(300))
                     ) {
-                        Text(
-                            when {
-                                placingType != null ->
-                                    "放置模式：点画布放下${typeName(placingType!!)}，再点工具箱取消。"
-                                pendingTerminal != null -> hint
-                                solution.fault == CircuitFault.SHORT_CIRCUIT ->
-                                    "⚠ 短路警告：${solution.message} 立即断开开关或删掉短接导线。"
-                                else -> hint
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (solution.fault == CircuitFault.SHORT_CIRCUIT) {
-                                LabColors.Danger
-                            } else LabColors.TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        val shape = RoundedCornerShape(999.dp)
+                        Box(
+                            Modifier.clip(shape)
+                                .background(Tokens.Colors.Background.copy(alpha = 0.85f))
+                                .border(1.dp, Tokens.Colors.Outline, shape)
+                                .padding(horizontal = 11.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                hintState?.text ?: "",
+                                style = Tokens.Type.caption,
+                                color = if (hintState?.scope == LabHintScope.WARNING) {
+                                    LabColors.Danger
+                                } else LabColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
-                }
                 }
                 // 右下适应/网格小图标按钮（44dp 触控）
                 Row(
                     Modifier.align(Alignment.BottomEnd).padding(10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    CanvasIconButton("适应视图", active = false) {
-                        fitSignal++
-                        hint = "已适应视图：全部元件可见。"
-                    }
-                    CanvasIconButton("网格", active = showGrid) {
-                        showGrid = !showGrid
-                        hint = if (showGrid) "网格已显示（拖动自动吸附）。" else "网格已隐藏。"
-                    }
+                    // 操作回显不再提示（L09）：适应/网格结果本身可见
+                    CanvasIconButton("适应视图", active = false) { fitSignal++ }
+                    CanvasIconButton("网格", active = showGrid) { showGrid = !showGrid }
                 }
             }
 
-            // ================= 56dp 底部操作栏 =================
+            // ================= 底部操作栏（4.6，关闭 L10） =================
+            // 四键等宽、触控 ≥48dp、图标 24dp + 12sp 文字；运行·暂停显示
+            // 当前状态（运行中 ⏸ 主色 / 已暂停 ▶，不常驻蓝框），暂停时
+            // 旁边出现单步（五键等宽），重置在长按与溢出菜单。
             Row(
-                Modifier.fillMaxWidth().height(56.dp)
+                Modifier.fillMaxWidth().height(64.dp)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -804,26 +839,40 @@ fun LabScreen(
                     modifier = Modifier.weight(1f)
                 ) {
                     wiringMode = !wiringMode
-                    if (!wiringMode) pendingTerminal = null
-                    hint = if (wiringMode) {
-                        "连线模式：拖一个端子到另一个端子松手（24dp 内吸附），或依次点两个端子。"
-                    } else "已退出连线模式。"
+                    if (wiringMode) {
+                        showHint("连线模式：拖动端子", LabHintScope.WIRING)
+                    } else {
+                        pendingTerminal = null
+                        clearHint()
+                    }
                 }
                 BottomAction(
                     icon = if (animRunning) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    label = if (animRunning) "暂停" else "运行",
-                    active = animRunning && animEnabled,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    animRunning = !animRunning
-                    hint = if (animRunning) "模拟运行中，电流粒子按真实方向与电流大小流动。"
-                    else "模拟已暂停，可在实验详情单步观察。"
+                    label = if (animRunning) "运行中" else "已暂停",
+                    active = false,
+                    iconTint = if (animRunning) LabColors.Primary else LabColors.TextPrimary,
+                    modifier = Modifier.weight(1f),
+                    onLongClick = {
+                        resetSignal++
+                        animRunning = true
+                    }
+                ) { animRunning = !animRunning }
+                if (!animRunning) {
+                    BottomAction(
+                        icon = Icons.Filled.SkipNext, label = "单步",
+                        active = false,
+                        modifier = Modifier.weight(1f)
+                    ) { stepSignal++ }
                 }
                 BottomAction(
                     icon = Icons.Filled.List, label = "详情",
                     active = sheet == LabSheet.DETAILS,
                     modifier = Modifier.weight(1f)
-                ) { openSheet(LabSheet.DETAILS, tier = 1) }
+                ) {
+                    // 每次打开详情默认进「读数」（4.10）；菜单保存/载入直达仿真页
+                    if (sheet != LabSheet.DETAILS) detailsTab = 0
+                    openSheet(LabSheet.DETAILS, tier = 1)
+                }
             }
         }
 
@@ -832,12 +881,12 @@ fun LabScreen(
             targetValue = when (displayedSheet) {
                 LabSheet.PARAM, LabSheet.DETAILS -> when (sheetTier) {
                     0 -> 0.30f
-                    2 -> 0.88f
-                    else -> 0.55f
+                    2 -> 0.95f
+                    else -> 0.50f
                 }
-                LabSheet.TOOLBOX -> 0.62f
+                LabSheet.TOOLBOX -> 0.55f
                 LabSheet.WIRE -> 0.30f
-                LabSheet.NONE -> 0.55f
+                LabSheet.NONE -> 0.50f
             },
             animationSpec = tween(280),
             label = "sheetFraction"
@@ -850,8 +899,14 @@ fun LabScreen(
         ) {
             LabBottomSheet(
                 heightFraction = animatedFraction,
+                // 工具箱高度随内容自适应、去底部空白（4.9）；其余抽屉三档
+                wrapContent = displayedSheet == LabSheet.TOOLBOX,
                 onTierDelta = { delta ->
                     when {
+                        // 工具箱已是内容全高：上拉无更高档，下拉直接关闭
+                        displayedSheet == LabSheet.TOOLBOX && delta < 0 ->
+                            sheet = LabSheet.NONE
+                        displayedSheet == LabSheet.TOOLBOX -> Unit
                         delta > 0 -> sheetTier = (sheetTier + 1).coerceAtMost(2)
                         delta < 0 && sheetTier > 0 -> sheetTier--
                         delta < 0 -> sheet = LabSheet.NONE
@@ -866,18 +921,25 @@ fun LabScreen(
                         onPickType = { type ->
                             if (type == ComponentType.WIRE) {
                                 wiringMode = !wiringMode
-                                if (!wiringMode) pendingTerminal = null
                                 sheet = LabSheet.NONE
-                                hint = if (wiringMode) {
-                                    "连线模式：拖端子到目标端子松手，或依次点两个端子。"
-                                } else "已退出连线模式。"
+                                if (wiringMode) {
+                                    showHint("连线模式：拖动端子", LabHintScope.WIRING)
+                                } else {
+                                    pendingTerminal = null
+                                    clearHint()
+                                }
                             } else {
                                 placingType = if (placingType == type) null else type
                                 if (placingType != null) {
                                     selectedId = null
                                     selectedWireId = null
                                     sheet = LabSheet.NONE
-                                    hint = "已选${typeName(type)}，点画布任意位置放置。"
+                                    showHint(
+                                        "放置${typeName(type)}：点画布",
+                                        LabHintScope.PLACING
+                                    )
+                                } else {
+                                    clearHint()
                                 }
                             }
                         },
@@ -898,27 +960,6 @@ fun LabScreen(
                                 addComponentAt(type, 0.5f, 0.45f)
                             }
                         },
-                        onExample = {
-                            commit(defaultDemo())
-                            selectedId = null; selectedWireId = null
-                            pendingTerminal = null; placingType = null
-                            sheet = LabSheet.NONE
-                            experimentName = "示例实验 · 串联"
-                            hint = "已载入示例电路。"
-                        },
-                        onAutoArrange = {
-                            commit(editorState.value.autoArranged())
-                            viewportResetSignal++
-                            sheet = LabSheet.NONE
-                        },
-                        onClear = {
-                            commit(EditorState())
-                            selectedId = null; selectedWireId = null
-                            pendingTerminal = null; placingType = null
-                            sheet = LabSheet.NONE
-                            experimentName = "未命名实验"
-                            hint = "画布已清空。"
-                        }
                     )
                     LabSheet.PARAM -> {
                         val selected = selectedId?.let { editor.component(it) }
@@ -941,11 +982,6 @@ fun LabScreen(
                                     )
                                     changedId = selected.id
                                     changedSignal++
-                                    hint = if (selected.closed) {
-                                        "${selected.label} 已断开，电路重新求解。"
-                                    } else {
-                                        "${selected.label} 已闭合，电路重新求解。"
-                                    }
                                 },
                                 onDelete = { requestDeleteComponent(selected.id) },
                                 onClose = {
@@ -1016,9 +1052,7 @@ fun LabScreen(
                         animRunning = animRunning,
                         animEnabled = animEnabled,
                         animSpeed = animSpeed,
-                        showLabels = showLabels,
-                        showValues = showValues,
-                        showGrid = showGrid,
+                        selectedId = selectedId,
                         experiments = experiments,
                         saveFeedback = saveFeedback,
                         onNameChange = { experimentName = it.take(50) },
@@ -1027,14 +1061,12 @@ fun LabScreen(
                         onResetSim = { resetSignal++; animRunning = true },
                         onToggleAnim = { animEnabled = !animEnabled },
                         onSpeed = { animSpeed = it; animEnabled = true },
-                        onToggleLabels = { showLabels = !showLabels },
-                        onToggleValues = { showValues = !showValues },
-                        onToggleGrid = { showGrid = !showGrid },
                         onSelectComponent = { id ->
+                            // 读数点行（4.10）：留在详情页高亮该元件，
+                            // 相机平移到抽屉上方未遮挡区（focus 副作用触发）
                             selectedId = id
                             selectedWireId = null
-                            sheet = LabSheet.PARAM
-                            sheetTier = 1
+                            focusSignal++
                         },
                         onDeleteWire = { requestDeleteWire(it) },
                         onSave = {
@@ -1060,7 +1092,6 @@ fun LabScreen(
                                     experimentName = name.take(50)
                                     saveFeedback = "已载入实验「$name」。"
                                     sheet = LabSheet.NONE
-                                    hint = "已载入实验「$name」，可继续搭建。"
                                 }
                                 .onFailure {
                                     saveFeedback = "实验「$name」数据损坏，无法载入。"
@@ -1085,7 +1116,7 @@ fun LabScreen(
             val shape = RoundedCornerShape(14.dp)
             Row(
                 Modifier.clip(shape)
-                    .background(Color(0xFF1E2A44).copy(alpha = 0.97f))
+                    .background(Tokens.Colors.SnackbarSurface.copy(alpha = 0.97f))
                     .border(1.dp, Color.White.copy(alpha = 0.16f), shape)
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1100,7 +1131,7 @@ fun LabScreen(
                 snackAction?.let { action ->
                     Text(
                         action,
-                        color = Color(0xFF38BDF8),
+                        color = Tokens.Colors.Selected,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.clickable {
@@ -1109,6 +1140,128 @@ fun LabScreen(
                             snackAction = null
                         }.padding(horizontal = 6.dp, vertical = 4.dp)
                     )
+                }
+            }
+        }
+
+        // ================= 溢出菜单（4.8，关闭 L11） =================
+        // 分组玻璃/实底圆角面板：圆角 16dp、不透明度 0.96、1dp 描边、
+        // 宽度 ≤72% 屏宽；开关类用 Switch（不再隐藏/显示文案翻转），
+        // 速度三段控件占一行；危险区在分隔线下，清空须二次确认。
+        AnimatedVisibility(
+            visible = showMoreMenu,
+            enter = fadeIn(tween(160)),
+            exit = fadeOut(tween(120))
+        ) {
+            Box(
+                Modifier.fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.35f))
+                    .clickable { showMoreMenu = false }
+                    .padding(top = 64.dp, end = 12.dp, bottom = 12.dp),
+                contentAlignment = Alignment.TopEnd
+            ) {
+                LabOverflowMenu(
+                    showLabels = showLabels,
+                    showValues = showValues,
+                    unplacedLabelCount = unplacedLabelCount,
+                    showGrid = showGrid,
+                    animEnabled = animEnabled,
+                    animSpeed = animSpeed,
+                    onToggleLabels = { showLabels = it },
+                    onToggleValues = { showValues = it },
+                    onToggleGrid = { showGrid = it },
+                    onFitView = { showMoreMenu = false; fitSignal++ },
+                    onToggleAnim = { animEnabled = it },
+                    onSpeed = { animSpeed = it; animEnabled = true },
+                    onResetSim = {
+                        showMoreMenu = false
+                        resetSignal++
+                        animRunning = true
+                    },
+                    onAutoArrange = {
+                        showMoreMenu = false
+                        pushHistory()
+                        rectangularLayout = true
+                        viewportResetSignal++
+                    },
+                    onGuide = { showMoreMenu = false; coachStep = 0 },
+                    onLegend = { showMoreMenu = false; showLegend = true },
+                    onExample = {
+                        showMoreMenu = false
+                        commit(defaultDemo())
+                        rectangularLayout = true
+                        selectedId = null; selectedWireId = null
+                        pendingTerminal = null; placingType = null
+                        sheet = LabSheet.NONE
+                        experimentName = "示例实验 · 串联"
+                    },
+                    onSaveLoad = {
+                        showMoreMenu = false
+                        detailsTab = 2 // 仿真页含保存/载入
+                        sheet = LabSheet.DETAILS; sheetTier = 1
+                    },
+                    onClearRequest = {
+                        showMoreMenu = false
+                        showClearConfirm = true
+                    }
+                )
+            }
+        }
+
+        // ================= 清空二次确认（4.8） =================
+        AnimatedVisibility(
+            visible = showClearConfirm,
+            enter = fadeIn(tween(160)),
+            exit = fadeOut(tween(120))
+        ) {
+            Box(
+                Modifier.fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.5f))
+                    .clickable { showClearConfirm = false },
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 32.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Tokens.Colors.Surface)
+                        .border(1.dp, Tokens.Colors.Outline, RoundedCornerShape(16.dp))
+                        .clickable(
+                            interactionSource = remember {
+                                androidx.compose.foundation.interaction.MutableInteractionSource()
+                            },
+                            indication = null
+                        ) {}
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        "清空画布？",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = LabColors.TextPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "将删除全部元件和导线。清空后 5 秒内可在底部撤销。",
+                        style = Tokens.Type.body,
+                        color = LabColors.TextSecondary
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        LabChip("取消") { showClearConfirm = false }
+                        Spacer(Modifier.width(8.dp))
+                        LabChip("清空", danger = true) {
+                            showClearConfirm = false
+                            commit(EditorState())
+                            selectedId = null; selectedWireId = null
+                            pendingTerminal = null; placingType = null
+                            sheet = LabSheet.NONE
+                            experimentName = "未命名实验"
+                            showSnack("已清空画布", action = "撤销", durationMs = 5000L)
+                        }
+                    }
                 }
             }
         }
@@ -1128,7 +1281,7 @@ fun LabScreen(
                 Column(
                     Modifier.fillMaxWidth().padding(horizontal = 28.dp)
                         .clip(RoundedCornerShape(20.dp))
-                        .background(Color(0xFF131C30))
+                        .background(Tokens.Colors.CardSurface)
                         .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(20.dp))
                         .clickable(
                             interactionSource = remember {
@@ -1164,6 +1317,72 @@ fun LabScreen(
             }
         }
 
+        // ================= 图例（视觉状态词表，菜单入口，P3 菜单精修时保留） =================
+        AnimatedVisibility(
+            visible = showLegend,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(150))
+        ) {
+            Box(
+                Modifier.fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.5f))
+                    .clickable { showLegend = false },
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 28.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Tokens.Colors.Surface)
+                        .border(1.dp, Tokens.Colors.Outline, RoundedCornerShape(20.dp))
+                        .clickable(
+                            interactionSource = remember {
+                                androidx.compose.foundation.interaction.MutableInteractionSource()
+                            },
+                            indication = null
+                        ) {}
+                        .padding(18.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "图例",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = LabColors.TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconCircle(Icons.Filled.Close, "关闭图例") { showLegend = false }
+                    }
+                    LEGEND_ENTRIES.forEachIndexed { index, entry ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            LegendSwatch(index)
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    entry.title,
+                                    style = Tokens.Type.body,
+                                    color = LabColors.TextPrimary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    entry.description,
+                                    style = Tokens.Type.caption,
+                                    color = LabColors.TextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // ================= 6 步 CoachMark =================
         val coach = coachStep
         AnimatedVisibility(
@@ -1189,12 +1408,16 @@ fun LabScreen(
 // ==================== BottomSheet 外壳（覆盖画布，三档拖拽） =================
 
 /**
- * 覆盖式 BottomSheet：高度按 [heightFraction] 占屏，画布尺寸不变；
- * 拖手柄上/下切换 peek/half/full 档位，peek 再下拉关闭；点手柄升一档。
+ * 覆盖式 BottomSheet（4.9，关闭 L12）：背景不透明实底，画布文字与底栏
+ * 图标一律不透出；抽屉贴底打开且高度恒大于底栏，底栏被完整覆盖，
+ * 不出现幽灵图标。高度三档：收起摘要 / 半屏（≤50%）/ 全屏，由
+ * [heightFraction] 驱动；[wrapContent] 时（工具箱）高度随内容自适应、
+ * 去底部空白。拖手柄上/下切档，摘要档再下拉关闭；点手柄升一档。
  */
 @Composable
 private fun LabBottomSheet(
     heightFraction: Float,
+    wrapContent: Boolean = false,
     onTierDelta: (Int) -> Unit,
     onDismiss: () -> Unit,
     content: @Composable () -> Unit
@@ -1202,11 +1425,16 @@ private fun LabBottomSheet(
     var dragTotal by remember { mutableFloatStateOf(0f) }
     val latestOnTierDelta by androidx.compose.runtime.rememberUpdatedState(onTierDelta)
     val shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    val sizeModifier = if (wrapContent) {
+        Modifier.fillMaxWidth()
+    } else {
+        Modifier.fillMaxWidth().fillMaxHeight(heightFraction.coerceIn(0.15f, 0.97f))
+    }
     Column(
-        Modifier.fillMaxWidth().fillMaxHeight(heightFraction.coerceIn(0.15f, 0.95f))
+        sizeModifier
             .clip(shape)
-            .background(Color(0xFF10182B).copy(alpha = 0.98f))
-            .border(1.dp, Color.White.copy(alpha = 0.10f), shape)
+            .background(Tokens.Colors.Background)
+            .border(1.dp, Tokens.Colors.Outline, shape)
     ) {
         Box(
             Modifier.fillMaxWidth().height(30.dp)
@@ -1233,27 +1461,29 @@ private fun LabBottomSheet(
             Box(
                 Modifier.width(44.dp).height(5.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(Color.White.copy(alpha = 0.35f))
+                    .background(Tokens.Colors.TextTertiary.copy(alpha = 0.6f))
             )
         }
-        Box(Modifier.fillMaxWidth().weight(1f)) { content() }
+        if (wrapContent) {
+            Box(Modifier.fillMaxWidth()) { content() }
+        } else {
+            Box(Modifier.fillMaxWidth().weight(1f)) { content() }
+        }
     }
 }
 
-// ==================== 工具箱（3 列网格，每项 ≥88dp） =================
+// ==================== 工具箱（工具一行 + 7 元件 3 列，4.9） =================
 
 @Composable
 private fun ToolboxContent(
     placingType: ComponentType?,
     wiringMode: Boolean,
     onPickType: (ComponentType) -> Unit,
-    onDropType: (ComponentType, Offset) -> Unit,
-    onExample: () -> Unit,
-    onAutoArrange: () -> Unit,
-    onClear: () -> Unit
+    onDropType: (ComponentType, Offset) -> Unit
 ) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+        Modifier.fillMaxWidth().heightIn(max = 560.dp)
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 14.dp).padding(bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -1265,15 +1495,27 @@ private fun ToolboxContent(
                 fontWeight = FontWeight.Bold
             )
             Text(
-                placingType?.let { "已选${typeName(it)}：点画布放置，或再点它取消" }
-                    ?: "点选后点画布放置，或拖进画布；「连线」进入连线模式",
+                "点选后在画布放置，或拖进画布",
                 color = LabColors.TextSecondary,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                style = MaterialTheme.typography.bodyMedium
             )
         }
-        for (rowTypes in ComponentType.entries.chunked(3)) {
+        // 「连线」是模式不是元件：移出网格，单独一行「工具」
+        Text(
+            "工具",
+            color = LabColors.TextTertiary,
+            style = Tokens.Type.caption,
+            fontWeight = FontWeight.SemiBold
+        )
+        WiringToolRow(active = wiringMode) { onPickType(ComponentType.WIRE) }
+        Text(
+            "元件",
+            color = LabColors.TextTertiary,
+            style = Tokens.Type.caption,
+            fontWeight = FontWeight.SemiBold
+        )
+        val componentTypes = ComponentType.entries.filter { it != ComponentType.WIRE }
+        for (rowTypes in componentTypes.chunked(3)) {
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1281,9 +1523,7 @@ private fun ToolboxContent(
                 for (type in rowTypes) {
                     ToolItem(
                         type = type,
-                        active = if (type == ComponentType.WIRE) {
-                            wiringMode
-                        } else placingType == type,
+                        active = placingType == type,
                         modifier = Modifier.weight(1f).height(92.dp),
                         onTap = { onPickType(type) },
                         onDropAtRoot = { rootPos -> onDropType(type, rootPos) }
@@ -1292,19 +1532,67 @@ private fun ToolboxContent(
                 repeat(3 - rowTypes.size) { Spacer(Modifier.weight(1f)) }
             }
         }
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            LabChip("示例电路") { onExample() }
-            LabChip("自动整理") { onAutoArrange() }
-            LabChip("清空", danger = true) { onClear() }
-        }
+        // 示例/自动整理/清空已收进溢出菜单，工具箱不再放快捷按钮（4.9）
     }
 }
 
-// ==================== 实验详情分段页（参数 / 读数 / 说明） =================
+/** 工具箱「工具」行：连线模式开关（点选进/出连线模式，不拖放）。 */
+@Composable
+private fun WiringToolRow(active: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(16.dp)
+    val accent = typeAccent(ComponentType.WIRE)
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 64.dp)
+            .clip(shape)
+            .background(
+                if (active) accent.copy(alpha = 0.20f)
+                else Tokens.Colors.SurfaceVariant
+            )
+            .border(
+                if (active) 1.6.dp else 1.dp,
+                if (active) accent else Tokens.Colors.Outline,
+                shape
+            )
+            .clickable { runCatching { onClick() } }
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        ToolIcon(ComponentType.WIRE, accent, Modifier.size(width = 64.dp, height = 36.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                "连线",
+                color = LabColors.TextPrimary,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
+            Text(
+                "拖动或点选两个端子",
+                color = LabColors.TextTertiary,
+                fontSize = 12.sp,
+                maxLines = 1
+            )
+        }
+        Text(
+            if (active) "已开启" else "未开启",
+            color = if (active) accent else LabColors.TextTertiary,
+            style = Tokens.Type.caption,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
 
+// ==================== 实验详情分段页（读数 / 说明 / 仿真，4.10） =================
+
+/**
+ * 详情抽屉三页（关闭 L14–L16）：页签「读数·说明·仿真」默认读数，
+ * 页签栏吸顶、内容从其下方 8dp 开始不被压。
+ * 取舍：单步/重置与底栏（暂停时单步、长按重置）及菜单「重置模拟」
+ * 存在入口重复，但仿真页按规格保留完整控制——底栏是画布操作时的
+ * 快捷入口，仿真页是集中设置面，两处共用同一状态不冲突。
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DetailsContent(
     tab: Int,
@@ -1318,9 +1606,7 @@ private fun DetailsContent(
     animRunning: Boolean,
     animEnabled: Boolean,
     animSpeed: Float,
-    showLabels: Boolean,
-    showValues: Boolean,
-    showGrid: Boolean,
+    selectedId: String?,
     experiments: List<Pair<String, String>>,
     saveFeedback: String?,
     onNameChange: (String) -> Unit,
@@ -1329,9 +1615,6 @@ private fun DetailsContent(
     onResetSim: () -> Unit,
     onToggleAnim: () -> Unit,
     onSpeed: (Float) -> Unit,
-    onToggleLabels: () -> Unit,
-    onToggleValues: () -> Unit,
-    onToggleGrid: () -> Unit,
     onSelectComponent: (String) -> Unit,
     onDeleteWire: (String) -> Unit,
     onSave: () -> Unit,
@@ -1339,35 +1622,38 @@ private fun DetailsContent(
     onClose: () -> Unit
 ) {
     Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "实验详情",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = LabColors.TextPrimary
-                )
-                Text(
-                    "${experimentName.ifBlank { "未命名实验" }} · ${status.text}",
-                    color = status.color,
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+        // 吸顶区：标题 + 页签栏，实底背景，滚动内容从其下方开始
+        Column(Modifier.fillMaxWidth().background(Tokens.Colors.Background)) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "实验详情",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = LabColors.TextPrimary
+                    )
+                    Text(
+                        "${experimentName.ifBlank { "未命名实验" }} · ${status.text}",
+                        color = status.color,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconCircle(Icons.Filled.Close, "关闭实验详情") { onClose() }
             }
-            IconCircle(Icons.Filled.Close, "关闭实验详情") { onClose() }
+            Spacer(Modifier.height(10.dp))
+            SegmentedRow(
+                labels = listOf("读数", "说明", "仿真"),
+                selected = tab,
+                onSelect = onTab,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+            )
         }
-        Spacer(Modifier.height(10.dp))
-        SegmentedRow(
-            labels = listOf("参数", "读数", "说明"),
-            selected = tab,
-            onSelect = onTab,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
-        )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
         Column(
             Modifier.fillMaxWidth().weight(1f)
                 .verticalScroll(rememberScrollState())
@@ -1375,35 +1661,45 @@ private fun DetailsContent(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             when (tab) {
-                0 -> {
+                0 -> ReadingsTable(
+                    editor = editor,
+                    solution = solution,
+                    selectedId = selectedId,
+                    onSelectComponent = onSelectComponent
+                )
+                1 -> ExplanationCards(
+                    reasoning = reasoning,
+                    structureLines = structureLines,
+                    editor = editor,
+                    onDeleteWire = onDeleteWire
+                )
+                else -> {
                     GlassCard(Modifier.fillMaxWidth()) {
                         Column {
                             Text(
-                                "模拟设置",
+                                "模拟控制",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = LabColors.TextPrimary
                             )
                             Spacer(Modifier.height(10.dp))
-                            Row(
-                                Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            // 按钮行自动换行，不横向溢出、不裁切（L14）
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                LabChip(if (animRunning) "暂停" else "运行") { onToggleRunning() }
+                                LabChip(if (animRunning) "暂停" else "运行") {
+                                    onToggleRunning()
+                                }
                                 LabChip("单步") { onStep() }
                                 LabChip("重置模拟") { onResetSim() }
-                                LabChip(if (animEnabled) "电流动画：开" else "电流动画：关") {
-                                    onToggleAnim()
-                                }
-                                LabChip(if (showLabels) "名称标签：开" else "名称标签：关") {
-                                    onToggleLabels()
-                                }
-                                LabChip(if (showValues) "数值标签：开" else "数值标签：关") {
-                                    onToggleValues()
-                                }
-                                LabChip(if (showGrid) "网格：开" else "网格：关") {
-                                    onToggleGrid()
-                                }
                             }
+                            Spacer(Modifier.height(12.dp))
+                            MenuSwitchRow(
+                                icon = Icons.Filled.Bolt,
+                                label = "电流动画",
+                                checked = animEnabled,
+                                onCheckedChange = { onToggleAnim() }
+                            )
                             Spacer(Modifier.height(10.dp))
                             Text(
                                 "动画速度",
@@ -1412,7 +1708,7 @@ private fun DetailsContent(
                             )
                             Spacer(Modifier.height(6.dp))
                             SegmentedRow(
-                                labels = listOf("慢 0.5×", "中 1×", "快 1.75×"),
+                                labels = listOf("0.5×", "1×", "1.75×"),
                                 selected = when (animSpeed) {
                                     0.5f -> 0
                                     1.75f -> 2
@@ -1482,125 +1778,244 @@ private fun DetailsContent(
                         }
                     }
                 }
-                1 -> {
-                    GlassCard(Modifier.fillMaxWidth()) {
-                        Column {
-                            Text(
-                                "实时计算结果",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = LabColors.TextPrimary
+            }
+        }
+    }
+}
+
+/**
+ * 读数页（L15）：四列表格「元件 | 电压 V | 电流 A | 功率 W」，
+ * 数值右对齐等宽数字，单位只在列头、不拆行；类型用小图标，
+ * 不再「电源（电源）」；开关行标闭合/断开，电表行标示数；
+ * 点一行高亮画布元件并平移相机到可见处（回调处理）。
+ */
+@Composable
+private fun ReadingsTable(
+    editor: EditorState,
+    solution: CircuitSolution,
+    selectedId: String?,
+    onSelectComponent: (String) -> Unit
+) {
+    GlassCard(Modifier.fillMaxWidth()) {
+        Column {
+            Text(
+                "实时计算结果",
+                style = MaterialTheme.typography.titleMedium,
+                color = LabColors.TextPrimary
+            )
+            Spacer(Modifier.height(8.dp))
+            if (editor.components.isEmpty()) {
+                Text("画布上还没有元件。", color = LabColors.TextSecondary)
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "元件",
+                        color = LabColors.TextTertiary,
+                        style = Tokens.Type.caption,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.weight(1.7f)
+                    )
+                    for (head in listOf("电压 V", "电流 A", "功率 W")) {
+                        Text(
+                            head,
+                            color = LabColors.TextTertiary,
+                            style = Tokens.Type.caption,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                HorizontalDivider(color = Tokens.Colors.Outline)
+                val numberStyle = Tokens.Type.bodySmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontFeatureSettings = "tnum"
+                )
+                for (c in editor.components) {
+                    val r = solution.results[c.id]
+                    val selected = c.id == selectedId
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (selected) Tokens.Colors.SelectedContainer
+                                else Color.Transparent
                             )
-                            Spacer(Modifier.height(8.dp))
-                            if (editor.components.isEmpty()) {
-                                Text("画布上还没有元件。", color = LabColors.TextSecondary)
-                            } else {
-                                for (c in editor.components) {
-                                    val r = solution.results[c.id]
-                                    Row(
-                                        Modifier.fillMaxWidth()
-                                            .clickable { onSelectComponent(c.id) }
-                                            .padding(vertical = 5.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            "${c.label}（${typeName(c.type)}）",
-                                            color = LabColors.TextPrimary,
-                                            style = MaterialTheme.typography.bodyMedium
-                                        )
-                                        Text(
-                                            resultText(c, r?.voltage, r?.current, r?.power),
-                                            color = LabColors.Primary,
-                                            style = MaterialTheme.typography.bodyMedium
-                                        )
+                            .clickable { onSelectComponent(c.id) }
+                            .padding(horizontal = 6.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            Modifier.weight(1.7f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ToolIcon(
+                                c.type, typeAccent(c.type),
+                                Modifier.size(width = 36.dp, height = 20.dp)
+                            )
+                            Column {
+                                Text(
+                                    c.label.ifBlank { typeName(c.type) },
+                                    color = LabColors.TextPrimary,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val sub = when (c.type) {
+                                    ComponentType.SWITCH ->
+                                        if (c.closed) "闭合" else "断开"
+                                    ComponentType.VOLTMETER -> r?.let {
+                                        "示数 ${fmt(abs(it.voltage))} V"
                                     }
+                                    ComponentType.AMMETER -> r?.let {
+                                        "示数 ${fmt(abs(it.current))} A"
+                                    }
+                                    else -> null
+                                }
+                                if (sub != null) {
+                                    Text(
+                                        sub,
+                                        color = when {
+                                            c.type == ComponentType.SWITCH && !c.closed ->
+                                                Tokens.Colors.Warning
+                                            c.type == ComponentType.SWITCH ->
+                                                LabColors.Primary
+                                            else -> LabColors.Primary
+                                        },
+                                        style = Tokens.Type.caption,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
                             }
-                            if (solution.fault != CircuitFault.NONE) {
-                                Spacer(Modifier.height(8.dp))
-                                Text(
-                                    when (solution.fault) {
-                                        CircuitFault.SHORT_CIRCUIT ->
-                                            "⚠ 短路：${solution.message}"
-                                        CircuitFault.OPEN_CIRCUIT ->
-                                            "断路：${solution.message}"
-                                        CircuitFault.NO_POWER_SOURCE ->
-                                            "无电源：先添加电源并连成回路。"
-                                        CircuitFault.UNSUPPORTED ->
-                                            "无法求解：${solution.message}"
-                                        else -> ""
-                                    },
-                                    color = if (solution.fault == CircuitFault.SHORT_CIRCUIT) {
-                                        LabColors.Danger
-                                    } else LabColors.Accent,
-                                    style = MaterialTheme.typography.bodyLarge
-                                )
-                            }
+                        }
+                        val values = listOf(r?.voltage, r?.current, r?.power)
+                        values.forEachIndexed { index, value ->
+                            val isMeterReading =
+                                (c.type == ComponentType.VOLTMETER && index == 0) ||
+                                    (c.type == ComponentType.AMMETER && index == 1)
+                            Text(
+                                value?.let { fmt(abs(it)) } ?: "—",
+                                color = if (isMeterReading) {
+                                    LabColors.Primary
+                                } else LabColors.TextPrimary,
+                                style = numberStyle,
+                                fontWeight = if (isMeterReading) {
+                                    FontWeight.Bold
+                                } else FontWeight.Normal,
+                                maxLines = 1,
+                                softWrap = false,
+                                textAlign = TextAlign.End,
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
                 }
-                else -> {
-                    GlassCard(Modifier.fillMaxWidth()) {
-                        Column {
-                            Text(
-                                "动态分析推理链",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = LabColors.TextPrimary
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            reasoning.forEachIndexed { i, line ->
-                                Text(
-                                    "${i + 1}. $line",
-                                    color = LabColors.TextSecondary,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier.padding(vertical = 2.dp)
-                                )
-                            }
-                        }
-                    }
-                    GlassCard(Modifier.fillMaxWidth()) {
-                        Column {
-                            Text(
-                                "电路结构说明",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = LabColors.TextPrimary
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            for (line in structureLines) {
-                                Text(
-                                    "· $line",
-                                    color = LabColors.TextSecondary,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier.padding(vertical = 2.dp)
-                                )
-                            }
-                            if (editor.wires.isNotEmpty()) {
-                                Spacer(Modifier.height(10.dp))
-                                Text(
-                                    "导线（点按删除）",
-                                    color = LabColors.TextPrimary,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                Row(
-                                    Modifier.fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    for (wire in editor.wires) {
-                                        val fromLabel = editor
-                                            .component(wire.fromComponent)?.label
-                                            ?: wire.fromComponent
-                                        val toLabel = editor
-                                            .component(wire.toComponent)?.label
-                                            ?: wire.toComponent
-                                        LabChip(
-                                            "$fromLabel.${if (wire.fromTerminalA) "A" else "B"}—" +
-                                                "$toLabel.${if (wire.toTerminalA) "A" else "B"} ✕"
-                                        ) { onDeleteWire(wire.id) }
-                                    }
-                                }
-                            }
-                        }
+            }
+            if (solution.fault != CircuitFault.NONE) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    when (solution.fault) {
+                        CircuitFault.SHORT_CIRCUIT -> "⚠ 短路：${solution.message}"
+                        CircuitFault.OPEN_CIRCUIT -> "断路：${solution.message}"
+                        CircuitFault.NO_POWER_SOURCE -> "无电源：先添加电源并连成回路。"
+                        CircuitFault.UNSUPPORTED -> "无法求解：${solution.message}"
+                        else -> ""
+                    },
+                    color = if (solution.fault == CircuitFault.SHORT_CIRCUIT) {
+                        LabColors.Danger
+                    } else Tokens.Colors.WireIdle,
+                    style = MaterialTheme.typography.bodyLarge
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 说明页（L16）：拆四张卡「回路类型 / 关键规律 / 电表测量对象 / 导线」，
+ * 项目符号悬挂缩进；导线竖直列表每行「电源.A ─ S1.A [删除]」，
+ * 删除保留原行为（requestDeleteWire，可撤销）。
+ */
+@Composable
+private fun ExplanationCards(
+    reasoning: List<String>,
+    structureLines: List<String>,
+    editor: EditorState,
+    onDeleteWire: (String) -> Unit
+) {
+    val loopLines = mutableListOf<String>()
+    val meterLines = mutableListOf<String>()
+    val ruleLines = mutableListOf<String>()
+    for (line in structureLines) {
+        when {
+            line.contains("电流表") || line.contains("电压表") -> meterLines += line
+            line.contains("串联电路") || line.contains("并联电路") ||
+                line.contains("混联") || line.contains("只有一个用电器") ||
+                line.contains("没有电源") || line.contains("没有用电器") ||
+                line.contains("电压") && line.contains("电源") &&
+                !line.contains("开关") -> loopLines += line
+            else -> ruleLines += line
+        }
+    }
+    ExplanationCard("回路类型", loopLines.ifEmpty { listOf("暂无回路判断，先连成完整回路。") })
+    GlassCard(Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                "关键规律",
+                style = MaterialTheme.typography.titleMedium,
+                color = LabColors.TextPrimary
+            )
+            Spacer(Modifier.height(4.dp))
+            reasoning.forEachIndexed { i, line ->
+                HangingLine(marker = "${i + 1}.", text = line)
+            }
+            for (line in ruleLines) {
+                HangingLine(marker = "·", text = line)
+            }
+        }
+    }
+    ExplanationCard(
+        "电表测量对象",
+        meterLines.ifEmpty { listOf("电路中没有电流表或电压表。") }
+    )
+    GlassCard(Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                "导线",
+                style = MaterialTheme.typography.titleMedium,
+                color = LabColors.TextPrimary
+            )
+            Spacer(Modifier.height(4.dp))
+            if (editor.wires.isEmpty()) {
+                Text("还没有导线。", color = LabColors.TextSecondary)
+            } else {
+                for (wire in editor.wires) {
+                    val fromLabel = editor.component(wire.fromComponent)?.label
+                        ?: wire.fromComponent
+                    val toLabel = editor.component(wire.toComponent)?.label
+                        ?: wire.toComponent
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "$fromLabel.${if (wire.fromTerminalA) "A" else "B"} ─ " +
+                                "$toLabel.${if (wire.toTerminalA) "A" else "B"}",
+                            color = LabColors.TextSecondary,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        LabChip("删除", danger = true) { onDeleteWire(wire.id) }
                     }
                 }
             }
@@ -1608,7 +2023,240 @@ private fun DetailsContent(
     }
 }
 
-/** 分段选择行（参数/读数/说明、速度三档共用）。 */
+@Composable
+private fun ExplanationCard(title: String, lines: List<String>) {
+    GlassCard(Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleMedium,
+                color = LabColors.TextPrimary
+            )
+            Spacer(Modifier.height(4.dp))
+            for (line in lines) {
+                HangingLine(marker = "·", text = line)
+            }
+        }
+    }
+}
+
+/** 悬挂缩进一行：符号占固定宽，换行与正文首字对齐、不顶格。 */
+@Composable
+private fun HangingLine(marker: String, text: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+        Text(
+            marker,
+            color = LabColors.TextTertiary,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.width(22.dp)
+        )
+        Text(
+            text,
+            color = LabColors.TextSecondary,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+// ==================== 溢出菜单（4.8，关闭 L11） =================
+
+/**
+ * 与 App 一致的玻璃/实底圆角面板：圆角 16dp、不透明度 0.96（≥0.92）、
+ * 1dp 描边、宽度 ≤72% 屏宽。分组带图标；开关类用 Switch 不翻转文案；
+ * 速度三段控件占一行；危险区在分隔线下红图标红字。
+ * 「重置模拟」放动画组（与电流动画/速度同属模拟控制）。
+ */
+@Composable
+private fun LabOverflowMenu(
+    showLabels: Boolean,
+    showValues: Boolean,
+    unplacedLabelCount: Int,
+    showGrid: Boolean,
+    animEnabled: Boolean,
+    animSpeed: Float,
+    onToggleLabels: (Boolean) -> Unit,
+    onToggleValues: (Boolean) -> Unit,
+    onToggleGrid: (Boolean) -> Unit,
+    onFitView: () -> Unit,
+    onToggleAnim: (Boolean) -> Unit,
+    onSpeed: (Float) -> Unit,
+    onResetSim: () -> Unit,
+    onAutoArrange: () -> Unit,
+    onGuide: () -> Unit,
+    onLegend: () -> Unit,
+    onExample: () -> Unit,
+    onSaveLoad: () -> Unit,
+    onClearRequest: () -> Unit
+) {
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        Modifier.fillMaxWidth(0.72f).widthIn(max = 330.dp)
+            .heightIn(max = 620.dp)
+            .clip(shape)
+            .background(Tokens.Colors.Surface.copy(alpha = 0.96f))
+            .border(1.dp, Tokens.Colors.Outline, shape)
+            .clickable(
+                interactionSource = remember {
+                    androidx.compose.foundation.interaction.MutableInteractionSource()
+                },
+                indication = null
+            ) {}
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 8.dp)
+    ) {
+        MenuGroupTitle("视图")
+        MenuSwitchRow(Icons.Filled.Label, "名称标签", showLabels, onToggleLabels)
+        MenuSwitchRow(
+            Icons.Filled.Visibility, "数值标签", showValues, onToggleValues,
+            subtitle = if (unplacedLabelCount > 0) {
+                "$unplacedLabelCount 个标签放不下"
+            } else null
+        )
+        MenuSwitchRow(Icons.Filled.GridOn, "网格", showGrid, onToggleGrid)
+        MenuActionRow(Icons.Filled.CenterFocusStrong, "适应视图", onClick = onFitView)
+        MenuGroupTitle("动画")
+        MenuSwitchRow(Icons.Filled.Bolt, "电流动画", animEnabled, onToggleAnim)
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                Icons.Filled.Speed, contentDescription = null,
+                tint = LabColors.TextSecondary,
+                modifier = Modifier.size(22.dp)
+            )
+            Text(
+                "速度",
+                color = LabColors.TextPrimary,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.width(40.dp)
+            )
+            SegmentedRow(
+                labels = listOf("0.5×", "1×", "1.75×"),
+                selected = when (animSpeed) {
+                    0.5f -> 0
+                    1.75f -> 2
+                    else -> 1
+                },
+                onSelect = { i -> onSpeed(listOf(0.5f, 1f, 1.75f)[i.coerceIn(0, 2)]) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+        MenuActionRow(Icons.Filled.Refresh, "重置模拟", onClick = onResetSim)
+        MenuGroupTitle("布局")
+        MenuActionRow(Icons.Filled.Dashboard, "自动整理排布", onClick = onAutoArrange)
+        MenuGroupTitle("帮助")
+        MenuActionRow(Icons.Filled.Help, "操作引导", onClick = onGuide)
+        MenuActionRow(Icons.Filled.Info, "图例", onClick = onLegend)
+        MenuGroupTitle("实验")
+        MenuActionRow(Icons.Filled.Science, "载入示例电路", onClick = onExample)
+        MenuActionRow(Icons.Filled.Save, "保存 / 载入", onClick = onSaveLoad)
+        Spacer(Modifier.height(8.dp))
+        HorizontalDivider(
+            color = Tokens.Colors.Outline,
+            modifier = Modifier.padding(horizontal = 16.dp)
+        )
+        Spacer(Modifier.height(4.dp))
+        MenuActionRow(
+            Icons.Filled.Delete, "清空画布",
+            danger = true, onClick = onClearRequest
+        )
+    }
+}
+
+@Composable
+private fun MenuGroupTitle(title: String) {
+    Text(
+        title,
+        color = LabColors.TextTertiary,
+        style = Tokens.Type.caption,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(start = 16.dp, top = 10.dp, bottom = 2.dp)
+    )
+}
+
+@Composable
+private fun MenuSwitchRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    subtitle: String? = null
+) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .clickable { runCatching { onCheckedChange(!checked) } }
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(
+            icon, contentDescription = null,
+            tint = LabColors.TextSecondary,
+            modifier = Modifier.size(22.dp)
+        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                label,
+                color = LabColors.TextPrimary,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1
+            )
+            if (subtitle != null) {
+                Text(
+                    subtitle,
+                    color = Tokens.Colors.Warning,
+                    style = Tokens.Type.caption,
+                    maxLines = 1
+                )
+            }
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = { runCatching { onCheckedChange(it) } },
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Tokens.Colors.TextPrimary,
+                checkedTrackColor = Tokens.Colors.Primary,
+                uncheckedThumbColor = Tokens.Colors.TextSecondary,
+                uncheckedTrackColor = Tokens.Colors.SurfaceVariant,
+                uncheckedBorderColor = Tokens.Colors.Outline
+            )
+        )
+    }
+}
+
+@Composable
+private fun MenuActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    danger: Boolean = false,
+    onClick: () -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .clickable { runCatching { onClick() } }
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(
+            icon, contentDescription = null,
+            tint = if (danger) Tokens.Colors.Danger else LabColors.TextSecondary,
+            modifier = Modifier.size(22.dp)
+        )
+        Text(
+            label,
+            color = if (danger) Tokens.Colors.Danger else LabColors.TextPrimary,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+/** 分段选择行（读数/说明/仿真、速度三档共用）。 */
 @Composable
 private fun SegmentedRow(
     labels: List<String>,
@@ -1619,7 +2267,7 @@ private fun SegmentedRow(
     val shape = RoundedCornerShape(14.dp)
     Row(
         modifier.clip(shape)
-            .background(Color(0xFF0D1526).copy(alpha = 0.9f))
+            .background(Tokens.Colors.CanvasBackground.copy(alpha = 0.9f))
             .border(1.dp, Color.White.copy(alpha = 0.10f), shape)
             .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -1630,12 +2278,12 @@ private fun SegmentedRow(
                 Modifier.weight(1f).height(40.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(
-                        if (active) Color(0xFF38BDF8).copy(alpha = 0.22f)
+                        if (active) Tokens.Colors.Selected.copy(alpha = 0.22f)
                         else Color.Transparent
                     )
                     .border(
                         1.dp,
-                        if (active) Color(0xFF38BDF8).copy(alpha = 0.7f)
+                        if (active) Tokens.Colors.Selected.copy(alpha = 0.7f)
                         else Color.Transparent,
                         RoundedCornerShape(10.dp)
                     )
@@ -1672,7 +2320,7 @@ private val COACH_STEPS = listOf(
     ),
     CoachStepDef(
         "2 · 连接导线",
-        "点底部「连线」进入连线模式：拖一个端子到另一个端子松手（靠近自动吸附），或依次点两个端子。非法连接只警告、不阻止。",
+        "点底部「连线」进入连线模式：拖动端子到目标端子松手（靠近自动吸附），或依次点两个端子；再点连线或点空白退出。",
         Alignment.BottomCenter, 120, 64
     ),
     CoachStepDef(
@@ -1687,12 +2335,12 @@ private val COACH_STEPS = listOf(
     ),
     CoachStepDef(
         "5 · 看状态",
-        "画布左上状态胶囊与元件右上角圆点来自真实求解：绿=通电、蓝=已连接、灰=未连接、红=短路。",
+        "画布顶部状态胶囊来自真实求解；颜色词表：青绿通电、灰蓝未通电、青蓝选中、橙警告/待连、红短路，更多菜单「图例」可查。",
         Alignment.TopStart, 170, 64
     ),
     CoachStepDef(
         "6 · 模拟与详情",
-        "底部可运行/暂停；「详情」里有参数、读数、说明三页和保存载入；动画开关与速度三档在右上更多菜单。",
+        "底部运行键显示当前状态，暂停时旁边有单步、长按重置；「详情」里有读数、说明、仿真三页和保存载入。",
         Alignment.BottomEnd, 150, 64
     )
 )
@@ -1713,13 +2361,13 @@ private fun CoachMarkOverlay(
             Modifier.align(def.ringAlignment)
                 .padding(18.dp)
                 .size(width = def.ringWidthDp.dp, height = def.ringHeightDp.dp)
-                .border(2.dp, Color(0xFF38BDF8), RoundedCornerShape(18.dp))
+                .border(2.dp, Tokens.Colors.Selected, RoundedCornerShape(18.dp))
         )
         Column(
             Modifier.align(Alignment.BottomCenter)
                 .fillMaxWidth().padding(horizontal = 20.dp, vertical = 76.dp)
                 .clip(RoundedCornerShape(24.dp))
-                .background(Color(0xFF131C30))
+                .background(Tokens.Colors.CardSurface)
                 .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(24.dp))
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1758,7 +2406,7 @@ private fun CoachMarkOverlay(
                         Modifier.size(if (i == step) 9.dp else 7.dp)
                             .clip(CircleShape)
                             .background(
-                                if (i == step) Color(0xFF38BDF8)
+                                if (i == step) Tokens.Colors.Selected
                                 else Color.White.copy(alpha = 0.25f)
                             )
                     )
@@ -1775,42 +2423,53 @@ private fun CoachMarkOverlay(
 
 // ==================== 底部操作栏 / 画布图标按钮 =================
 
+/**
+ * 底部操作键（4.6）：等宽由调用方 weight 保证，触控高 56dp（≥48dp），
+ * 图标 24dp + 12sp 文字竖排。[active] 只用于模式/抽屉开关高亮
+ * （青蓝，词表选中色）；运行·暂停不传 active，靠图标+文案+主色表状态，
+ * 不常驻蓝框。[onLongClick] 供运行键长按重置。
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BottomAction(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     active: Boolean,
     modifier: Modifier = Modifier,
+    iconTint: Color? = null,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(14.dp)
-    Row(
-        modifier.height(48.dp)
+    Column(
+        modifier.height(56.dp)
             .clip(shape)
             .background(
-                if (active) Color(0xFF38BDF8).copy(alpha = 0.20f)
-                else Color(0xFF1A2238).copy(alpha = 0.92f)
+                if (active) Tokens.Colors.Selected.copy(alpha = 0.20f)
+                else Tokens.Colors.SurfaceVariant.copy(alpha = 0.92f)
             )
             .border(
                 1.dp,
-                if (active) Color(0xFF38BDF8).copy(alpha = 0.7f)
-                else Color.White.copy(alpha = 0.10f),
+                if (active) Tokens.Colors.Selected.copy(alpha = 0.7f)
+                else Tokens.Colors.Outline,
                 shape
             )
-            .clickable { runCatching { onClick() } },
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
+            .combinedClickable(
+                onClick = { runCatching { onClick() } },
+                onLongClick = onLongClick?.let { { runCatching { it() } } }
+            ),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
         Icon(
             icon, contentDescription = label,
-            tint = if (active) Color(0xFF38BDF8) else LabColors.TextPrimary,
-            modifier = Modifier.size(20.dp)
+            tint = iconTint ?: if (active) Tokens.Colors.Selected else LabColors.TextPrimary,
+            modifier = Modifier.size(Tokens.Touch.icon)
         )
-        Spacer(Modifier.width(5.dp))
         Text(
             label,
             color = if (active) LabColors.TextPrimary else LabColors.TextSecondary,
-            style = MaterialTheme.typography.labelMedium,
+            style = Tokens.Type.caption,
             fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
             maxLines = 1
         )
@@ -1827,17 +2486,17 @@ private fun CanvasIconButton(
     Box(
         Modifier.size(44.dp)
             .clip(CircleShape)
-            .background(Color(0xFF0B1220).copy(alpha = 0.82f))
+            .background(Tokens.Colors.Background.copy(alpha = 0.85f))
             .border(
                 1.dp,
-                if (active) Color(0xFF38BDF8).copy(alpha = 0.8f)
+                if (active) Tokens.Colors.Selected.copy(alpha = 0.8f)
                 else Color.White.copy(alpha = 0.14f),
                 CircleShape
             )
             .clickable { runCatching { onClick() } },
         contentAlignment = Alignment.Center
     ) {
-        val tint = if (active) Color(0xFF38BDF8) else LabColors.TextPrimary
+        val tint = if (active) Tokens.Colors.Selected else LabColors.TextPrimary
         Canvas(Modifier.size(22.dp)) {
             val w = 2.dp.toPx()
             if (description == "网格") {
@@ -1925,7 +2584,7 @@ private fun ParameterPanel(
             Spacer(Modifier.height(6.dp))
             Text(
                 "识别置信度 ${(c.confidence * 100).toInt()}%，请核对类型与参数后再计算。",
-                color = LabColors.Accent,
+                color = Tokens.Colors.Warning,
                 style = MaterialTheme.typography.bodyMedium
             )
         }
@@ -2096,7 +2755,7 @@ private fun ParameterPanel(
                 ) {
                     Text(
                         if (c.closed) "开关状态：闭合（接通）" else "开关状态：断开",
-                        color = if (c.closed) LabColors.Primary else LabColors.Accent,
+                        color = if (c.closed) LabColors.Primary else Tokens.Colors.WireIdle,
                         style = MaterialTheme.typography.bodyLarge
                     )
                     LabChip(if (c.closed) "断开开关" else "闭合开关") { onToggleSwitch() }
@@ -2221,7 +2880,7 @@ private fun ReadingTile(label: String, value: String, modifier: Modifier = Modif
     Column(
         modifier.heightIn(min = 58.dp)
             .clip(shape)
-            .background(Color(0xFF0D1526).copy(alpha = 0.9f))
+            .background(Tokens.Colors.CanvasBackground.copy(alpha = 0.9f))
             .border(1.dp, Color.White.copy(alpha = 0.10f), shape)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.Center
@@ -2402,7 +3061,7 @@ private fun LabSlider(
         )
         if (thumbX > left) {
             drawRoundRect(
-                Color(0xFF38BDF8),
+                Tokens.Colors.Selected,
                 Offset(left, cy - trackH / 2f),
                 Size(thumbX - left, trackH),
                 CornerRadius(trackH / 2f, trackH / 2f)
@@ -2426,7 +3085,7 @@ private fun LabSlider(
         drawCircle(Color.Black.copy(alpha = 0.35f), thumbR, Offset(thumbX, cy + 1.5.dp.toPx()))
         drawCircle(Color.White, thumbR, Offset(thumbX, cy))
         drawCircle(
-            Color(0xFF38BDF8), thumbR, Offset(thumbX, cy),
+            Tokens.Colors.Selected, thumbR, Offset(thumbX, cy),
             style = Stroke(2.dp.toPx())
         )
     }
@@ -2466,7 +3125,7 @@ private fun ToolItem(
             .clip(shape)
             .background(
                 if (active) accent.copy(alpha = 0.20f)
-                else Color(0xFF1A2238).copy(alpha = 0.92f)
+                else Tokens.Colors.SurfaceVariant.copy(alpha = 0.92f)
             )
             .border(
                 if (active) 1.6.dp else 1.dp,
@@ -2563,49 +3222,43 @@ private fun ToolIcon(type: ComponentType, accent: Color, modifier: Modifier = Mo
             }
             ComponentType.RESISTOR, ComponentType.RHEOSTAT -> {
                 leads()
-                val rectSize = Size(bodyR.x - bodyL.x, 15.dp.toPx())
-                val rectTopLeft = Offset(bodyL.x, cy - rectSize.height / 2)
-                drawRect(Color(0xFF131C30), rectTopLeft, rectSize)
+                val isRheostat = type == ComponentType.RHEOSTAT
+                // 变阻器图标与画布同符号（矩形+滑片箭头、无 P 字母），按图标比例缩放；
+                // 框体略下移给箭头留位，箭头尖只触框线。
+                val rectSize = Size(
+                    bodyR.x - bodyL.x,
+                    if (isRheostat) 12.dp.toPx() else 15.dp.toPx()
+                )
+                val rectTopLeft = Offset(
+                    bodyL.x,
+                    cy - rectSize.height / 2 + if (isRheostat) 2.dp.toPx() else 0f
+                )
+                drawRect(Tokens.Colors.Surface, rectTopLeft, rectSize)
                 drawRect(ink, rectTopLeft, rectSize, style = Stroke(w))
-                if (type == ComponentType.RHEOSTAT) {
+                if (isRheostat) {
                     val sx = (bodyL.x + bodyR.x) / 2
                     val topY = rectTopLeft.y
-                    val stemTopY = cy - 15.dp.toPx()
-                    drawLine(ink, Offset(sx, stemTopY), Offset(sx, topY), w, StrokeCap.Round)
+                    val arrowBaseY = topY - 8.dp.toPx()
+                    val handleY = arrowBaseY - 3.dp.toPx()
+                    drawLine(
+                        ink, Offset(sx - 6.dp.toPx(), handleY),
+                        Offset(sx + 6.dp.toPx(), handleY), w, StrokeCap.Round
+                    )
+                    drawLine(ink, Offset(sx, handleY), Offset(sx, arrowBaseY), w, StrokeCap.Round)
                     val path = androidx.compose.ui.graphics.Path().apply {
-                        val ah = 4.5.dp.toPx()
-                        moveTo(sx, topY + ah * 0.4f)
-                        lineTo(sx - ah * 0.72f, topY - ah)
-                        lineTo(sx + ah * 0.72f, topY - ah)
+                        moveTo(sx, topY)
+                        lineTo(sx - 4.dp.toPx(), arrowBaseY)
+                        lineTo(sx + 4.dp.toPx(), arrowBaseY)
                         close()
                     }
                     drawPath(path, ink)
-                    drawLine(
-                        ink, Offset(sx - 5.dp.toPx(), stemTopY),
-                        Offset(sx + 5.dp.toPx(), stemTopY), w, StrokeCap.Round
-                    )
-                    val layout = textMeasurer.measure(
-                        "P",
-                        androidx.compose.ui.text.TextStyle(
-                            color = ink, fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
-                        )
-                    )
-                    drawText(
-                        layout,
-                        topLeft = Offset(
-                            sx + 7.dp.toPx(),
-                            stemTopY - layout.size.height / 2f
-                        )
-                    )
                 }
             }
             ComponentType.LAMP -> {
                 leads()
                 val r = 12.dp.toPx()
                 val center = Offset(size.width / 2, cy)
-                drawCircle(Color(0xFF131C30), r, center)
+                drawCircle(Tokens.Colors.CardSurface, r, center)
                 drawCircle(ink, r, center, style = Stroke(w))
                 val d = r * 0.68f
                 drawLine(ink, center + Offset(-d, -d), center + Offset(d, d), w, StrokeCap.Round)
@@ -2615,7 +3268,7 @@ private fun ToolIcon(type: ComponentType, accent: Color, modifier: Modifier = Mo
                 leads()
                 val r = 13.dp.toPx()
                 val center = Offset(size.width / 2, cy)
-                drawCircle(Color(0xFF131C30), r, center)
+                drawCircle(Tokens.Colors.CardSurface, r, center)
                 drawCircle(ink, r, center, style = Stroke(w))
                 val layout = textMeasurer.measure(
                     if (type == ComponentType.AMMETER) "A" else "V",
@@ -2641,9 +3294,9 @@ private fun ToolIcon(type: ComponentType, accent: Color, modifier: Modifier = Mo
                 drawLine(ink, Offset(midX, cy), Offset(midX, topY), w, StrokeCap.Round)
                 drawLine(ink, Offset(midX, topY), Offset(right.x, topY), w, StrokeCap.Round)
                 drawLine(ink, Offset(right.x, topY), right, w, StrokeCap.Round)
-                drawCircle(Color(0xFF131C30), 5.dp.toPx(), left)
+                drawCircle(Tokens.Colors.CardSurface, 5.dp.toPx(), left)
                 drawCircle(accent, 5.dp.toPx(), left, style = Stroke(2.dp.toPx()))
-                drawCircle(Color(0xFF131C30), 5.dp.toPx(), right)
+                drawCircle(Tokens.Colors.CardSurface, 5.dp.toPx(), right)
                 drawCircle(accent, 5.dp.toPx(), right, style = Stroke(2.dp.toPx()))
             }
         }
@@ -2673,17 +3326,86 @@ private fun circuitStatus(editor: EditorState, solution: CircuitSolution): LabSt
         )
     }
     if (editor.components.none { it.type == ComponentType.POWER_SOURCE }) {
-        return LabStatus("无电源", LabColors.Accent)
+        return LabStatus("无电源", LabColors.TextSecondary)
     }
     val openSwitch = editor.components.any {
         it.type == ComponentType.SWITCH && !it.closed
     }
     val unconnected = editor.unconnectedTerminals().size
     return when {
-        openSwitch && unconnected == 0 -> LabStatus("断开 · 开关未闭合", LabColors.Accent)
-        unconnected > 0 -> LabStatus("未连接完整 · $unconnected 个端子", LabColors.Accent)
-        openSwitch -> LabStatus("断开 · 开关未闭合", LabColors.Accent)
+        openSwitch && unconnected == 0 -> LabStatus("断开 · 开关未闭合", Tokens.Colors.WireIdle)
+        unconnected > 0 -> LabStatus("未连接完整 · $unconnected 个端子", Tokens.Colors.WireIdle)
+        openSwitch -> LabStatus("断开 · 开关未闭合", Tokens.Colors.WireIdle)
         else -> LabStatus("已连接 · 未通电", LabColors.Secondary)
+    }
+}
+
+/** 图例色样：与画布同一套令牌色，逐条对应 LEGEND_ENTRIES 顺序。 */
+@Composable
+private fun LegendSwatch(index: Int) {
+    Canvas(Modifier.size(width = 52.dp, height = 32.dp)) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val r = 7.dp.toPx()
+        when (index) {
+            0 -> drawRoundRect( // 选中：青蓝 2dp + 8dp 圆角外框
+                color = Tokens.Colors.Selected,
+                topLeft = Offset(cx - 20.dp.toPx(), cy - 12.dp.toPx()),
+                size = Size(40.dp.toPx(), 24.dp.toPx()),
+                cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx()),
+                style = Stroke(2.dp.toPx())
+            )
+            1 -> drawCircle( // 空闲端子：灰蓝空心环
+                Tokens.Colors.WireIdle, r, Offset(cx, cy), style = Stroke(2.dp.toPx())
+            )
+            2 -> { // 已连接：青绿实心（有电流）/ 灰蓝实心（无电流）
+                drawCircle(Tokens.Colors.WireLive, r, Offset(cx - 13.dp.toPx(), cy))
+                drawCircle(Tokens.Colors.WireIdle, r, Offset(cx + 13.dp.toPx(), cy))
+            }
+            3 -> { // 待连：橙脉冲环 + 实心
+                drawCircle(
+                    Tokens.Colors.Warning, 12.dp.toPx(), Offset(cx, cy),
+                    style = Stroke(2.4.dp.toPx())
+                )
+                drawCircle(Tokens.Colors.Warning, r, Offset(cx, cy))
+            }
+            4 -> { // 可吸附：青蓝放大环 + 实心
+                drawCircle(
+                    Tokens.Colors.Selected, r * 2.2f, Offset(cx, cy),
+                    style = Stroke(2.6.dp.toPx())
+                )
+                drawCircle(Tokens.Colors.Selected, r, Offset(cx, cy))
+            }
+            5 -> { // 导线四色
+                val colors = listOf(
+                    Tokens.Colors.WireIdle, Tokens.Colors.WireLive,
+                    Tokens.Colors.Selected, LabColors.Danger
+                )
+                colors.forEachIndexed { i, color ->
+                    val y = cy + (i - 1.5f) * 7.dp.toPx()
+                    drawLine(
+                        color, Offset(4.dp.toPx(), y),
+                        Offset(size.width - 4.dp.toPx(), y),
+                        if (i == 2) 3.dp.toPx() else 2.dp.toPx(), StrokeCap.Round
+                    )
+                }
+            }
+            6 -> { // 灯泡暖黄填充 + 柔光
+                drawCircle(
+                    Tokens.Colors.LampWarm.copy(alpha = 0.25f),
+                    15.dp.toPx(), Offset(cx, cy)
+                )
+                drawCircle(
+                    Tokens.Colors.LampWarm.copy(alpha = 0.55f),
+                    10.dp.toPx(), Offset(cx, cy)
+                )
+                drawCircle(
+                    LabColors.TextPrimary, 10.dp.toPx(), Offset(cx, cy),
+                    style = Stroke(2.dp.toPx())
+                )
+            }
+            else -> drawCircle(Tokens.Colors.Warning, r, Offset(cx, cy))
+        }
     }
 }
 
@@ -2692,7 +3414,7 @@ private fun StatusPill(status: LabStatus) {
     val shape = RoundedCornerShape(999.dp)
     Box(
         Modifier.widthIn(max = 170.dp).clip(shape)
-            .background(Color(0xFF0B1220).copy(alpha = 0.82f))
+            .background(Tokens.Colors.StatusPillSurface.copy(alpha = 0.82f))
             .border(1.dp, status.color.copy(alpha = 0.65f), shape)
             .padding(horizontal = 11.dp, vertical = 7.dp)
     ) {
@@ -2717,7 +3439,7 @@ private fun IconCircle(
     Box(
         Modifier.size(44.dp)
             .clip(CircleShape)
-            .background(Color(0xFF1A2238).copy(alpha = if (enabled) 0.92f else 0.45f))
+            .background(Tokens.Colors.SurfaceVariant.copy(alpha = if (enabled) 0.92f else 0.45f))
             .border(1.dp, Color.White.copy(alpha = 0.10f), CircleShape)
             .clickable(enabled = enabled) { runCatching { onClick() } },
         contentAlignment = Alignment.Center
@@ -2736,7 +3458,7 @@ private fun LabChip(text: String, danger: Boolean = false, onClick: () -> Unit) 
     Box(
         Modifier
             .clip(shape)
-            .background(Color(0xFF1A2238).copy(alpha = 0.92f))
+            .background(Tokens.Colors.SurfaceVariant.copy(alpha = 0.92f))
             .border(1.dp, Color.White.copy(alpha = 0.12f), shape)
             .clickable { runCatching { onClick() } }
             .padding(horizontal = 14.dp, vertical = 10.dp)
@@ -2746,20 +3468,6 @@ private fun LabChip(text: String, danger: Boolean = false, onClick: () -> Unit) 
             color = if (danger) LabColors.Danger else LabColors.TextPrimary,
             style = MaterialTheme.typography.labelMedium
         )
-    }
-}
-
-private fun resultText(
-    c: PlacedComponent, voltage: Double?, current: Double?, power: Double?
-): String {
-    if (voltage == null || current == null || power == null) return "—"
-    return when (c.type) {
-        ComponentType.WIRE, ComponentType.SWITCH -> "U=${fmt(abs(voltage))} V"
-        ComponentType.VOLTMETER -> "示数 ${fmt(abs(voltage))} V"
-        ComponentType.AMMETER -> "示数 ${fmt(abs(current))} A"
-        ComponentType.POWER_SOURCE ->
-            "U=${fmt(abs(voltage))} V · I=${fmt(abs(current))} A · P=${fmt(abs(power))} W"
-        else -> "U=${fmt(abs(voltage))} V · I=${fmt(abs(current))} A · P=${fmt(abs(power))} W"
     }
 }
 
@@ -2786,14 +3494,15 @@ private fun typeSpec(type: ComponentType): String = when (type) {
 }
 
 private fun typeAccent(type: ComponentType): Color = when (type) {
-    ComponentType.POWER_SOURCE -> Color(0xFFFF9F5A)
+    // 类型色不占警告橙（词表：橙只表示警告/过载/待连）
+    ComponentType.POWER_SOURCE -> LabColors.Secondary
     ComponentType.SWITCH -> LabColors.Primary
     ComponentType.RESISTOR -> LabColors.Secondary
-    ComponentType.LAMP -> LabColors.Accent
-    ComponentType.RHEOSTAT -> Color(0xFFFFB35C)
-    ComponentType.AMMETER -> Color(0xFF4FD1A1)
-    ComponentType.VOLTMETER -> Color(0xFF6FB7FF)
-    ComponentType.WIRE -> Color(0xFF38BDF8)
+    ComponentType.LAMP -> Tokens.Colors.LampWarm
+    ComponentType.RHEOSTAT -> LabColors.Primary
+    ComponentType.AMMETER -> LabColors.Primary
+    ComponentType.VOLTMETER -> LabColors.Secondary
+    ComponentType.WIRE -> Tokens.Colors.Selected
 }
 
 private fun labelPrefix(type: ComponentType): String = when (type) {

@@ -3,6 +3,7 @@ package com.circuitlab.app.ui.circuit.scene
 import com.circuitlab.app.domain.model.Circuit
 import com.circuitlab.app.domain.model.CircuitSolution
 import com.circuitlab.app.domain.model.ComponentType
+import com.circuitlab.app.domain.model.currentFromAToB
 import com.circuitlab.app.ui.editor.EditorState
 import com.circuitlab.app.ui.editor.PlacedComponent
 import com.circuitlab.app.ui.editor.WireLink
@@ -34,7 +35,8 @@ object CircuitSceneBuilder {
         selectedWireId: String? = null,
         labelTexts: Map<String, String> = emptyMap(),
         labelSizes: Map<String, SceneSize> = emptyMap(),
-        config: SceneConfig = SceneConfig()
+        config: SceneConfig = SceneConfig(),
+        orientations: Map<String, ComponentOrientation> = emptyMap()
     ): CircuitScene {
         val components = state.components
             .filter { it.id.isNotBlank() }
@@ -49,7 +51,7 @@ object CircuitSceneBuilder {
 
         val placements = when (layoutMode) {
             SceneLayoutMode.KEEP_POSITIONS ->
-                LayoutEngine.layoutFromPositions(components, viewport, config)
+                LayoutEngine.layoutFromPositions(components, viewport, config, orientations)
             SceneLayoutMode.RECTANGULAR_LOOP ->
                 LayoutEngine.arrangeRectangularLoop(components, wires, viewport, config)
         }
@@ -200,7 +202,8 @@ object CircuitSceneBuilder {
         val injection = HashMap<String, Double>()
         for (c in components) {
             val result = solution.results[c.id] ?: continue
-            val iAb = if (c.type == ComponentType.POWER_SOURCE) -result.current else result.current
+            // 电源符号例外集中在 currentFromAToB（L02），此处不再手工特判
+            val iAb = currentFromAToB(c.type, result)
             injection[c.terminalKey(true)] = -iAb
             injection[c.terminalKey(false)] = iAb
         }

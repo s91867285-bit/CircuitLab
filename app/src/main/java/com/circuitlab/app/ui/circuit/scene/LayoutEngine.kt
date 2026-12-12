@@ -61,13 +61,16 @@ object LayoutEngine {
 
     /**
      * 按编辑器归一化坐标（0..1）布局：映射到视口 dp、吸附网格、夹回视口内，
-     * 再逐个消解重叠（先到者保留位置，后到者螺旋推开）。朝向一律横向（A 左 B 右，
-     * 与编辑器语义一致）。返回 id -> 放置，顺序与输入一致。
+     * 再逐个消解重叠（先到者保留位置，后到者螺旋推开）。
+     * 朝向缺省横向（A 左 B 右，与编辑器语义一致）；[orientations] 可为指定元件
+     * 给出竖直朝向（A 上 B 下）——存档格式不含朝向，矩形回路整理后由接入层
+     * 持有朝向表传入，拖动/重开画布时符号朝向不丢失。返回 id -> 放置。
      */
     fun layoutFromPositions(
         components: List<PlacedComponent>,
         viewport: SceneRect,
-        config: SceneConfig = SceneConfig()
+        config: SceneConfig = SceneConfig(),
+        orientations: Map<String, ComponentOrientation> = emptyMap()
     ): Map<String, ComponentPlacement> {
         val desired = components.map { c ->
             val safe = c.sanitized()
@@ -75,7 +78,10 @@ object LayoutEngine {
                 viewport.left + safe.x * viewport.width,
                 viewport.top + safe.y * viewport.height
             )
-            Desired(c.id, snap(center, config.gridStepDp), ComponentOrientation.HORIZONTAL)
+            Desired(
+                c.id, snap(center, config.gridStepDp),
+                orientations[c.id] ?: ComponentOrientation.HORIZONTAL
+            )
         }
         return resolve(desired, viewport, config)
     }
@@ -115,9 +121,13 @@ object LayoutEngine {
     }
 
     /**
-     * 矩形回路自动整理：按 [connectionOrder] 沿视口内矩形周长均匀排布
-     * （起点左中、顺时针：左上行 -> 顶边 -> 右边 -> 底边 -> 左下行，与旧 autoArranged 一致），
-     * 左右边元件纵向、上下边横向，位置吸附网格；元件过多挤在一起时螺旋消解重叠保零相交。
+     * 矩形回路自动整理（精修 4.1，不写死任何元件坐标）：
+     * - 主回路按 [connectionOrder] 排布：首个（电源）左中竖直（A 上 B 下），
+     *   其余依次分到上边（横向）-> 右边（竖直）-> 下边（横向），边内均匀分布；
+     *   示例电路即电源左、上 S1/A1、右灯泡、下 RP1。
+     * - 并联电压表支路不占主回路边：放在被测元件朝向回路内侧的正对面
+     *   （RP1 在下边时 V1 在其正上方、引线竖直），朝向与被测元件一致。
+     * - 位置吸附网格；挤在一起时螺旋消解重叠保零相交（[resolve]）。
      */
     fun arrangeRectangularLoop(
         components: List<PlacedComponent>,
@@ -130,48 +140,183 @@ object LayoutEngine {
         val n = ordered.size
         val halfW = config.componentSize.width / 2f
         val halfH = config.componentSize.height / 2f
-        val desired: List<Desired> = when (n) {
-            1 -> listOf(Desired(ordered[0].id, snap(viewport.center, config.gridStepDp),
-                ComponentOrientation.HORIZONTAL))
-            2 -> {
-                val marginX = loopMargin(viewport.width, halfW, config)
-                val cy = snapValue(viewport.center.y, config.gridStepDp)
-                listOf(
-                    Desired(ordered[0].id, ScenePoint(snapValue(viewport.left + marginX, config.gridStepDp), cy),
-                        ComponentOrientation.HORIZONTAL),
-                    Desired(ordered[1].id, ScenePoint(snapValue(viewport.right - marginX, config.gridStepDp), cy),
-                        ComponentOrientation.HORIZONTAL)
-                )
-            }
-            else -> {
-                val marginX = loopMargin(viewport.width, halfW, config)
-                val marginY = loopMargin(viewport.height, halfH, config)
-                val left = viewport.left + marginX
-                val right = viewport.right - marginX
-                val top = viewport.top + marginY
-                val bottom = viewport.bottom - marginY
-                val w = max(right - left, config.gridStepDp)
-                val h = max(bottom - top, config.gridStepDp)
-                val midY = (top + bottom) / 2f
-                val perimeter = 2f * (w + h)
-                ordered.mapIndexed { i, c ->
-                    var d = perimeter * i / n
-                    val (pos, orient) = when {
-                        d < h / 2f -> ScenePoint(left, midY - d) to ComponentOrientation.VERTICAL
-                        d < h / 2f + w -> { d -= h / 2f; ScenePoint(left + d, top) to ComponentOrientation.HORIZONTAL }
-                        d < h / 2f + w + h -> { d -= h / 2f + w; ScenePoint(right, top + d) to ComponentOrientation.VERTICAL }
-                        d < h / 2f + 2f * w + h -> { d -= h / 2f + w + h; ScenePoint(right - d, bottom) to ComponentOrientation.HORIZONTAL }
-                        else -> { d -= h / 2f + 2f * w + h; ScenePoint(left, bottom - d) to ComponentOrientation.VERTICAL }
-                    }
-                    Desired(c.id, snap(pos, config.gridStepDp), orient)
-                }
-            }
+        if (n == 1) {
+            val desired = listOf(
+                Desired(ordered[0].id, snap(viewport.center, config.gridStepDp),
+                    ComponentOrientation.HORIZONTAL)
+            )
+            return resolve(desired, viewport, config)
         }
+        val marginX = loopMargin(viewport.width, halfW, config)
+        val marginY = loopMargin(viewport.height, halfH, config)
+        val left = viewport.left + marginX
+        val right = viewport.right - marginX
+        val top = viewport.top + marginY
+        val bottom = viewport.bottom - marginY
+        val midY = (top + bottom) / 2f
+        if (n == 2) {
+            val desired = listOf(
+                Desired(ordered[0].id,
+                    ScenePoint(snapValue(left, config.gridStepDp), snapValue(midY, config.gridStepDp)),
+                    ComponentOrientation.HORIZONTAL),
+                Desired(ordered[1].id,
+                    ScenePoint(snapValue(right, config.gridStepDp), snapValue(midY, config.gridStepDp)),
+                    ComponentOrientation.HORIZONTAL)
+            )
+            val resolved = resolve(desired, viewport, config)
+            return reorder(components, resolved)
+        }
+
+        // 并联电压表支路：两端子与另一元件两端同网 -> 支路元件，不占主回路边
+        val branchOf = voltmeterBranches(components, wires)
+        val main = ordered.filter { it.id !in branchOf }
+        val desiredById = LinkedHashMap<String, Desired>()
+
+        // 主回路：首个左中竖直，其余分上/右/下三边（数量尽量均分，上边优先多一个）
+        val rest = main.drop(1)
+        val m = rest.size
+        val topCount = if (m == 0) 0 else (m + 2) / 3
+        val rightCount = if (m - topCount <= 0) 0 else (m - topCount + 1) / 2
+        val bottomCount = m - topCount - rightCount
+        desiredById[main[0].id] = Desired(
+            main[0].id,
+            ScenePoint(snapValue(left, config.gridStepDp), snapValue(midY, config.gridStepDp)),
+            ComponentOrientation.VERTICAL
+        )
+        var idx = 0
+        for (i in 0 until topCount) {
+            val c = rest[idx++]
+            val x = left + (right - left) * (i + 1) / (topCount + 1)
+            desiredById[c.id] = Desired(
+                c.id,
+                ScenePoint(snapValue(x, config.gridStepDp), snapValue(top, config.gridStepDp)),
+                ComponentOrientation.HORIZONTAL
+            )
+        }
+        for (i in 0 until rightCount) {
+            val c = rest[idx++]
+            val y = top + (bottom - top) * (i + 1) / (rightCount + 1)
+            desiredById[c.id] = Desired(
+                c.id,
+                ScenePoint(snapValue(right, config.gridStepDp), snapValue(y, config.gridStepDp)),
+                ComponentOrientation.VERTICAL
+            )
+        }
+        for (i in 0 until bottomCount) {
+            val c = rest[idx++]
+            // 下边按回路走向自右向左排（与上边镜像），单个时居中
+            val x = right - (right - left) * (i + 1) / (bottomCount + 1)
+            desiredById[c.id] = Desired(
+                c.id,
+                ScenePoint(snapValue(x, config.gridStepDp), snapValue(bottom, config.gridStepDp)),
+                ComponentOrientation.HORIZONTAL
+            )
+        }
+
+        // 电压表支路：被测元件朝回路内侧正对面，间距 = 两半高/半宽 + 最小净距
+        val gap = config.minComponentGapDp
+        for ((branchId, measuredId) in branchOf) {
+            val measured = desiredById[measuredId]
+            if (measured == null) {
+                // 被测元件本身也是支路（罕见）：退回回路中心附近，resolve 消解
+                desiredById[branchId] = Desired(
+                    branchId, snap(viewport.center, config.gridStepDp),
+                    ComponentOrientation.HORIZONTAL
+                )
+                continue
+            }
+            val mc = measured.center
+            val inward = when {
+                mc.y >= bottom - 1f -> ScenePoint(0f, -1f)   // 下边 -> 正上方
+                mc.y <= top + 1f -> ScenePoint(0f, 1f)       // 上边 -> 正下方
+                mc.x <= left + 1f -> ScenePoint(1f, 0f)      // 左边 -> 正右方
+                mc.x >= right - 1f -> ScenePoint(-1f, 0f)    // 右边 -> 正左方
+                else -> ScenePoint(0f, -1f)
+            }
+            val measuredSize = sizeFor(measured.orientation, config)
+            val branchSize = sizeFor(measured.orientation, config)
+            val dist = if (inward.y != 0f) {
+                measuredSize.height / 2f + gap + branchSize.height / 2f
+            } else {
+                measuredSize.width / 2f + gap + branchSize.width / 2f
+            }
+            desiredById[branchId] = Desired(
+                branchId,
+                snap(ScenePoint(mc.x + inward.x * dist, mc.y + inward.y * dist), config.gridStepDp),
+                measured.orientation
+            )
+        }
+
+        // resolve 按输入顺序逐个放置：主回路先定版，支路后放（被挤时只推支路）
+        val desired = (main.map { it.id } + branchOf.keys)
+            .mapNotNull { desiredById[it] }
         val resolved = resolve(desired, viewport, config)
-        // 返回顺序恢复为输入顺序，方便调用方与元件列表对齐
+        return reorder(components, resolved)
+    }
+
+    /** 返回顺序恢复为输入顺序，方便调用方与元件列表对齐。 */
+    private fun reorder(
+        components: List<PlacedComponent>,
+        resolved: Map<String, ComponentPlacement>
+    ): Map<String, ComponentPlacement> {
         val out = LinkedHashMap<String, ComponentPlacement>()
         for (c in components) resolved[c.id]?.let { out[c.id] = it }
         return out
+    }
+
+    /**
+     * 并联电压表支路识别：电压表两端子所在等电位网络，恰与另一元件两端
+     * 所在网络成对相同 -> 该电压表测的就是那个元件。返回 支路id -> 被测id。
+     * 只认电压表（理想断路支路）；并联电阻等仍按主回路顺序排布。
+     */
+    private fun voltmeterBranches(
+        components: List<PlacedComponent>,
+        wires: List<WireLink>
+    ): Map<String, String> {
+        val voltmeters = components.filter { it.type == ComponentType.VOLTMETER }
+        if (voltmeters.isEmpty()) return emptyMap()
+        val parent = HashMap<String, String>()
+        fun find(key: String): String {
+            var root = key
+            while ((parent[root] ?: root) != root) root = parent.getValue(root)
+            var cur = key
+            while ((parent[cur] ?: cur) != root) {
+                val next = parent.getValue(cur)
+                parent[cur] = root
+                cur = next
+            }
+            return root
+        }
+        fun union(a: String, b: String) {
+            val ra = find(a); val rb = find(b)
+            if (ra != rb) parent[ra] = rb
+        }
+        for (c in components) {
+            parent.putIfAbsent(c.terminalKey(true), c.terminalKey(true))
+            parent.putIfAbsent(c.terminalKey(false), c.terminalKey(false))
+        }
+        val known = components.map { it.id }.toSet()
+        for (w in wires) {
+            if (w.fromComponent in known && w.toComponent in known) {
+                union(
+                    "${w.fromComponent}#${if (w.fromTerminalA) "A" else "B"}",
+                    "${w.toComponent}#${if (w.toTerminalA) "A" else "B"}"
+                )
+            }
+        }
+        val out = LinkedHashMap<String, String>()
+        for (v in voltmeters) {
+            val va = find(v.terminalKey(true))
+            val vb = find(v.terminalKey(false))
+            if (va == vb) continue
+            val measured = components.firstOrNull { c ->
+                c.id != v.id && c.type != ComponentType.VOLTMETER &&
+                    setOf(find(c.terminalKey(true)), find(c.terminalKey(false))) == setOf(va, vb)
+            }
+            if (measured != null) out[v.id] = measured.id
+        }
+        // 全部元件都是支路时不成立（主回路至少留一个）
+        return if (out.size >= components.size) emptyMap() else out
     }
 
     /**

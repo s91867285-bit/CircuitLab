@@ -178,4 +178,73 @@ class CircuitSceneCircuitsTest {
         assertTrue(scene.wires.all { it.colorRole == WireColorRole.UNPOWERED && it.current == null })
         SceneFixtures.assertSceneInvariants(scene)
     }
+
+    /**
+     * 精修 6.1：6 电路导线方向与「电源正极 -> 外电路 -> 负极」同向。
+     * 夹具导线均按电流实际流向定义 from->to，故闭合状态下每根导线
+     * SceneWire.current 必须为正；并联/混联各支路方向由节点电压差决定，
+     * 支路电流大小亦应与理论分流一致（并联 0.6/0.3A）。
+     */
+    @Test fun sixCircuitsWireCurrentsFollowLoopDirection() {
+        for ((name, state) in SceneFixtures.sixCircuits()) {
+            val scene = CircuitSceneBuilder.build(
+                state, viewport, engine.solve(state.toCircuit()))
+            for (w in scene.wires) {
+                assertTrue("[$name] 导线 ${w.id} 应有电流值", w.current != null)
+                assertTrue(
+                    "[$name] 导线 ${w.id} 方向应与回路同向（正），实际 ${w.current}",
+                    w.current!! > 1e-9
+                )
+            }
+        }
+        val parallel = SceneFixtures.parallelTwo()
+        val scene = CircuitSceneBuilder.build(
+            parallel, viewport, engine.solve(parallel.toCircuit()))
+        assertEquals(0.6, scene.wire("w1")!!.current!!, 1e-6)
+        assertEquals(0.6, scene.wire("w3")!!.current!!, 1e-6)
+        assertEquals(0.3, scene.wire("w2")!!.current!!, 1e-6)
+        assertEquals(0.3, scene.wire("w4")!!.current!!, 1e-6)
+    }
+
+    /**
+     * 精修 6.1：干路开关断开后全部支路 I = 0（导线与元件读数皆然），
+     * 绘制层据此全支路静止、未通电色。
+     */
+    @Test fun mainSwitchOpenAllBranchCurrentsZero() {
+        val state = SceneFixtures.multiSwitch(s1Closed = false, s2Closed = true)
+        val solution = engine.solve(state.toCircuit())
+        for (id in listOf("P", "R1", "R2")) {
+            assertEquals("元件 $id 电流应为 0", 0.0,
+                kotlin.math.abs(solution.results[id]!!.current), 1e-6)
+        }
+        val scene = CircuitSceneBuilder.build(
+            state, viewport, solution, SceneLayoutMode.RECTANGULAR_LOOP)
+        SceneFixtures.assertSceneInvariants(scene)
+        for (w in scene.wires) {
+            assertTrue("导线 ${w.id} 应有电流值", w.current != null)
+            assertEquals("导线 ${w.id} 电流应为 0", 0.0,
+                kotlin.math.abs(w.current!!), 1e-6)
+            assertEquals(WireColorRole.UNPOWERED, w.colorRole)
+        }
+    }
+
+    /**
+     * 精修 6.1：旧存档归一化坐标（P 在 x=0.2、R1 在 x=0.8、同高）载入后
+     * 保留坐标布局的相对位置不变（P 仍在 R1 左侧）且元件不重叠。
+     */
+    @Test fun legacyNormalizedPositionsKeepRelativeOrder() {
+        val state = EditorState.decode(SceneFixtures.LEGACY_EDITOR_JSON)
+        assertTrue(state.component("P")!!.x < state.component("R1")!!.x)
+        val scene = CircuitSceneBuilder.build(
+            state, viewport, engine.solve(state.toCircuit()),
+            SceneLayoutMode.KEEP_POSITIONS)
+        SceneFixtures.assertSceneInvariants(scene)
+        val p = scene.component("P")!!
+        val r1 = scene.component("R1")!!
+        assertTrue(
+            "载入后 P 应仍在 R1 左侧: P=${p.center} R1=${r1.center}",
+            p.center.x < r1.center.x
+        )
+        assertTrue("载入后元件矩形不得重叠", !p.rect.intersects(r1.rect))
+    }
 }

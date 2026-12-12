@@ -5,6 +5,7 @@ import com.circuitlab.app.domain.model.CircuitComponent
 import com.circuitlab.app.domain.model.CircuitFault
 import com.circuitlab.app.domain.model.CircuitSolution
 import com.circuitlab.app.domain.model.ComponentType
+import com.circuitlab.app.domain.model.currentFromAToB
 import kotlin.math.abs
 
 /**
@@ -61,9 +62,9 @@ object DynamicAnalyzer {
                 ComponentType.SWITCH -> if (b.closed != a.closed) {
                     causeFound = true
                     lines += if (a.closed) {
-                        "开关${name(a)}由断开变为闭合：它所在的支路被接通，该支路开始有电流通过。"
+                        "${prefixedName(a, "开关")}由断开变为闭合：它所在的支路被接通，该支路开始有电流通过。"
                     } else {
-                        "开关${name(a)}由闭合变为断开：它所在的支路被切断，该支路电流变为 0；" +
+                        "${prefixedName(a, "开关")}由闭合变为断开：它所在的支路被切断，该支路电流变为 0；" +
                             "若它是干路开关，则整个电路断路，所有用电器停止工作。"
                     }
                 }
@@ -75,7 +76,7 @@ object DynamicAnalyzer {
                         causeFound = true
                         val pctB = (b.sliderPosition * 100).toInt()
                         val pctA = (a.sliderPosition * 100).toInt()
-                        lines += "滑动变阻器${name(a)}的滑片移动（位置 $pctB% → $pctA%），" +
+                        lines += "${prefixedName(a, "滑动变阻器")}的滑片移动（位置 $pctB% → $pctA%），" +
                             "接入电路的电阻由 ${fmt(rBefore)}Ω 变为 ${fmt(rAfter)}Ω，" +
                             "即接入电阻${trendWord(rBefore, rAfter)}。"
                     }
@@ -90,7 +91,7 @@ object DynamicAnalyzer {
                 ComponentType.POWER_SOURCE -> {
                     if (abs(b.voltage - a.voltage) > EPS) {
                         causeFound = true
-                        lines += "电源${name(a)}电压由 ${fmt(b.voltage)}V 变为 ${fmt(a.voltage)}V，" +
+                        lines += "${prefixedName(a, "电源")}电压由 ${fmt(b.voltage)}V 变为 ${fmt(a.voltage)}V，" +
                             "电源电压${trendWord(b.voltage, a.voltage)}。"
                     }
                 }
@@ -187,17 +188,17 @@ object DynamicAnalyzer {
                 if (a.type == ComponentType.AMMETER) {
                     val vB = abs(rb.current); val vA = abs(ra.current)
                     lines += if (abs(vB - vA) <= 1e-6) {
-                        "电流表${name(a)}示数不变，仍为 ${fmt(vA)}A（测${meterTarget(after, a)}）。"
+                        "${prefixedName(a, "电流表")}示数不变，仍为 ${fmt(vA)}A（测${meterTarget(after, a)}）。"
                     } else {
-                        "电流表${name(a)}示数由 ${fmt(vB)}A 变为 ${fmt(vA)}A，示数${trendWord(vB, vA)}" +
+                        "${prefixedName(a, "电流表")}示数由 ${fmt(vB)}A 变为 ${fmt(vA)}A，示数${trendWord(vB, vA)}" +
                             "（测${meterTarget(after, a)}）。"
                     }
                 } else {
                     val vB = abs(rb.voltage); val vA = abs(ra.voltage)
                     lines += if (abs(vB - vA) <= 1e-6) {
-                        "电压表${name(a)}示数不变，仍为 ${fmt(vA)}V（测${meterTarget(after, a)}）。"
+                        "${prefixedName(a, "电压表")}示数不变，仍为 ${fmt(vA)}V（测${meterTarget(after, a)}）。"
                     } else {
-                        "电压表${name(a)}示数由 ${fmt(vB)}V 变为 ${fmt(vA)}V，示数${trendWord(vB, vA)}" +
+                        "${prefixedName(a, "电压表")}示数由 ${fmt(vB)}V 变为 ${fmt(vA)}V，示数${trendWord(vB, vA)}" +
                             "（测${meterTarget(after, a)}）。"
                     }
                 }
@@ -227,7 +228,7 @@ object DynamicAnalyzer {
             lines += "电路中没有电源，用电器不会工作。先接入电源（注意正负极）。"
         } else {
             lines += sources.joinToString("；") {
-                "电源${name(it)}电压 ${fmt(it.voltage)}V"
+                "${prefixedName(it, "电源")}电压 ${fmt(it.voltage)}V"
             } + "。"
         }
         if (loads.isEmpty()) {
@@ -276,8 +277,8 @@ object DynamicAnalyzer {
 
         // 开关状态
         for (s in comps.filter { it.type == ComponentType.SWITCH }) {
-            lines += if (s.closed) "开关${name(s)}闭合，它所在的支路接通。"
-            else "开关${name(s)}断开，它所在的支路无电流；若为干路开关，整个电路断路。"
+            lines += if (s.closed) "${prefixedName(s, "开关")}闭合，它所在的支路接通。"
+            else "${prefixedName(s, "开关")}断开，它所在的支路无电流；若为干路开关，整个电路断路。"
         }
 
         // 电表测量对象 + 接法提醒
@@ -285,18 +286,18 @@ object DynamicAnalyzer {
             it.type == ComponentType.AMMETER || it.type == ComponentType.VOLTMETER
         }) {
             if (m.type == ComponentType.AMMETER) {
-                lines += "电流表${name(m)}串联在电路中，测${meterTarget(circuit, m)}；" +
+                lines += "${prefixedName(m, "电流表")}串联在电路中，测${meterTarget(circuit, m)}；" +
                     "电流表电阻近似为 0，绝不能直接并联在电源或用电器两端，否则短路。"
                 val parallelWith = comps.firstOrNull {
                     it.id != m.id && setOf(it.nodeA, it.nodeB) == setOf(m.nodeA, m.nodeB) &&
                         (it.type == ComponentType.POWER_SOURCE || it in loads)
                 }
                 if (parallelWith != null) {
-                    lines += "警告：电流表${name(m)}与${name(parallelWith)}并联，相当于导线短接，" +
+                    lines += "警告：${prefixedName(m, "电流表")}与${name(parallelWith)}并联，相当于导线短接，" +
                         "会造成短路，必须改成串联。"
                 }
             } else {
-                lines += "电压表${name(m)}并联接入，测${meterTarget(circuit, m)}；" +
+                lines += "${prefixedName(m, "电压表")}并联接入，测${meterTarget(circuit, m)}；" +
                     "电压表电阻近似无穷大，所在支路几乎无电流。"
                 // 电压表串联在唯一回路中：去掉它后其两节点在导通图中不再连通，且它与用电器共节点链
                 val onlyPath = !connectedWithout(circuit, m.nodeA, m.nodeB, excludeId = m.id)
@@ -305,7 +306,7 @@ object DynamicAnalyzer {
                         it.nodeA == m.nodeB || it.nodeB == m.nodeB)
                 }
                 if (onlyPath && touchesLoad && sources.isNotEmpty()) {
-                    lines += "提醒：电压表${name(m)}似乎串联在回路中，此时电路近似断路，" +
+                    lines += "提醒：${prefixedName(m, "电压表")}似乎串联在回路中，此时电路近似断路，" +
                         "用电器不工作，电压表示数接近电源电压。"
                 }
             }
@@ -314,7 +315,7 @@ object DynamicAnalyzer {
         // 短路预检（与引擎一致的零电阻通路判断，仅作结构提醒）
         for (s in sources) {
             if (zeroResistancePath(circuit, s.nodeA, s.nodeB)) {
-                lines += "警告：电源${name(s)}两极之间存在零电阻通路（导线/闭合开关/电流表直接连通），" +
+                lines += "警告：${prefixedName(s, "电源")}两极之间存在零电阻通路（导线/闭合开关/电流表直接连通），" +
                     "这是短路，电流会过大并损坏电源，应立即断开并检查接线。"
             }
         }
@@ -340,7 +341,7 @@ object DynamicAnalyzer {
                 }
                 lines += "故障判断：断路。电路没有形成闭合回路，各支路电流为 0，用电器不工作" +
                     (if (openSwitches.isNotEmpty()) {
-                        "（开关${openSwitches.joinToString("、") { name(it) }}处于断开状态）"
+                        "（${openSwitches.joinToString("、") { prefixedName(it, "开关") }}处于断开状态）"
                     } else "（检查导线是否接好、开关是否闭合）") +
                     "。注意：断路时电压表若并联在电源两端，示数仍可为电源电压。"
             }
@@ -362,7 +363,8 @@ object DynamicAnalyzer {
         val source = circuit.components.firstOrNull { it.type == ComponentType.POWER_SOURCE }
             ?: return null
         val r = solution.results[source.id] ?: return null
-        return abs(r.current)
+        // 方向统一走 currentFromAToB（电源结果为输出电流，例外集中处理，见 L02）
+        return abs(currentFromAToB(source, r))
     }
 
     /** 总电阻 = 电源电压 / 干路电流（单电源且有电流时）；否则 null（不编造）。 */
@@ -481,6 +483,16 @@ object DynamicAnalyzer {
             ComponentType.WIRE -> "导线"
         }
         return "$typeName ${c.id}"
+    }
+
+    /**
+     * 带类型词的显示名（L16）：label 已含类型词时不再重复前缀，
+     * 如 label「电源」→「电源」、「电源1」→「电源1」，label「E」→「电源E」。
+     * label 为空时 [name] 已是「类型名 id」，同样不重复。
+     */
+    private fun prefixedName(c: CircuitComponent, typeWord: String): String {
+        val n = name(c)
+        return if (n.startsWith(typeWord)) n else typeWord + n
     }
 
     /** 数值格式化：保留至多 2 位小数，去掉无意义的尾零。 */

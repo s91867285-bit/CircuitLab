@@ -148,52 +148,6 @@ data class EditorState(
     }
 
     /**
-     * 一键自动整理：电源在左、其余元件沿圆角矩形回路均匀排布并吸附网格，
-     * 连接关系/参数/导线全部不变，只改坐标。元件很多时回路自动加密。
-     */
-    fun autoArranged(): EditorState {
-        if (components.isEmpty()) return this
-        val ordered = components.sortedBy {
-            when (it.type) {
-                ComponentType.POWER_SOURCE -> 0
-                ComponentType.SWITCH -> 1
-                ComponentType.AMMETER -> 2
-                ComponentType.VOLTMETER -> 4
-                else -> 3
-            }
-        }
-        val n = ordered.size
-        val positions: Map<String, Pair<Float, Float>> = when {
-            n == 1 -> mapOf(ordered[0].id to (0.5f to 0.5f))
-            n == 2 -> mapOf(
-                ordered[0].id to (0.22f to 0.5f),
-                ordered[1].id to (0.78f to 0.5f)
-            )
-            else -> {
-                // 矩形回路周长参数化：起点左中，顺时针（上→右→下→左）
-                val left = 0.15f; val right = 0.85f; val top = 0.16f; val bottom = 0.84f
-                val w = right - left; val h = bottom - top
-                val perimeter = 2f * (w + h)
-                ordered.mapIndexed { i, c ->
-                    var d = perimeter * i / n
-                    val pos = when {
-                        d < h / 2f -> left to (0.5f - d)                       // 左边上行
-                        d < h / 2f + w -> { d -= h / 2f; (left + d) to top }   // 顶边右行
-                        d < h / 2f + w + h -> { d -= h / 2f + w; right to (top + d) } // 右边下行
-                        d < h / 2f + 2f * w + h -> { d -= h / 2f + w + h; (right - d) to bottom } // 底边左行
-                        else -> { d -= h / 2f + 2f * w + h; left to (bottom - d) } // 左边下段
-                    }
-                    c.id to (snapToGrid(pos.first) to snapToGrid(pos.second))
-                }.toMap()
-            }
-        }
-        return copy(components = components.map { c ->
-            val pos = positions[c.id] ?: (c.x to c.y)
-            c.copy(x = pos.first, y = pos.second).sanitized()
-        })
-    }
-
-    /**
      * 找一个不与现有元件重叠的空位（点击/拖动添加时落点被占用或未指定位置用）。
      * 在网格候选点中按距[preferred]由近到远挑第一个不重叠的；全满时回退到 preferred 附近。
      */
