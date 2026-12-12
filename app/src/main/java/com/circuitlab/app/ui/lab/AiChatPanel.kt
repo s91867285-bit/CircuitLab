@@ -61,7 +61,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -425,9 +424,15 @@ fun LabAiChatOverlay(
     val density = LocalDensity.current
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     val imeBottomDp = with(density) { imeBottomPx.toDp().value }
-    val windowHeightPx = LocalWindowInfo.current.containerSize.height
     Box(
         modifier.fillMaxSize().onGloballyPositioned { coords ->
+            // LocalWindowInfo.containerSize 在当前 Compose 版本不可用；
+            // 沿父坐标链走到根布局取窗口内容高度，等价替代。
+            var root = coords
+            while (true) {
+                root = root.parentLayoutCoordinates ?: break
+            }
+            val windowHeightPx = root.size.height
             if (imeBottomPx == 0 && windowHeightPx > 0) {
                 val belowPx = windowHeightPx -
                     (coords.positionInWindow().y + coords.size.height)
