@@ -108,6 +108,63 @@ object AiTextCleaner {
     }
 
     /**
+     * 清洗并分段（V13）：AI 回答常是一连串长段落，显示时拆成
+     * 好读的段落列表——已有空行/换行保留；「1.」「一、」「- 」等
+     * 条目各自成段；无换行的长段落按句拆，每段最多约 2 句/90 字。
+     * 短回答原样一段，不硬拆。纯函数，可单测。
+     */
+    fun paragraphs(raw: String): List<String> {
+        val cleaned = clean(raw)
+        if (cleaned.isBlank()) return emptyList()
+        val blocks = mutableListOf<String>()
+        for (line in cleaned.lines()) {
+            val t = line.trim()
+            if (t.isEmpty()) continue
+            // 条目行（1. / 1、/ 一、/ - / •）各自成段；
+            // 普通行并入上一段（模型硬换行不等于新段落），
+            // 但上一段已是条目时普通行另起一段，避免条目被续写吞掉
+            val isItem = ITEM_LINE_REGEX.containsMatchIn(t)
+            val prevIsItem = blocks.lastOrNull()?.let {
+                ITEM_LINE_REGEX.containsMatchIn(it)
+            } == true
+            if (blocks.isEmpty() || isItem || prevIsItem) {
+                blocks += t
+            } else {
+                blocks[blocks.lastIndex] = blocks.last() + t
+            }
+        }
+        return blocks.flatMap { splitLongBlock(it) }
+    }
+
+    /** 长段落按句拆：累计到约 90 字或 2 句就断段，条目段不拆。 */
+    private fun splitLongBlock(block: String): List<String> {
+        if (block.length <= 90 || ITEM_LINE_REGEX.containsMatchIn(block)) {
+            return listOf(block)
+        }
+        val sentences = SENTENCE_REGEX.findAll(block).map { it.value.trim() }
+            .filter { it.isNotEmpty() }.toList()
+        if (sentences.size <= 2) return listOf(block)
+        val out = mutableListOf<String>()
+        var cur = ""
+        var count = 0
+        for (sentence in sentences) {
+            if (cur.isNotEmpty() && (count >= 2 || cur.length + sentence.length > 90)) {
+                out += cur
+                cur = ""
+                count = 0
+            }
+            cur += sentence
+            count++
+        }
+        if (cur.isNotEmpty()) out += cur
+        return out.ifEmpty { listOf(block) }
+    }
+
+    private val ITEM_LINE_REGEX =
+        Regex("^\\s*(\\d{1,2}[.、)]|[一二三四五六七八九十]+、|[-•·])\\s*\\S")
+    private val SENTENCE_REGEX = Regex("[^。！？；]+[。！？；]?")
+
+    /**
      * 清洗并限长：超长时在句末标点处截断（不腰斩半句），
      * 实在找不到标点才硬截加省略号。六步讲解每步限长用。
      */

@@ -64,4 +64,34 @@ class AiTextCleanerTest {
         assertTrue(limited.endsWith("。"))
         assertEquals("短句。", AiTextCleaner.cleanAndLimit("短句。", 60))
     }
+
+    @Test
+    fun paragraphsSplitLongRunOnAnswer() {
+        // V13：无换行长回答按句拆段，不再一连串
+        val raw = "结论是电流变小。因为总电阻变大了，根据 I=U/R 可知电流减小。" +
+            "灯泡两端电压也随之减小，所以灯泡变暗。滑动变阻器分得的电压反而变大。" +
+            "电流表示数减小，电压表示数要看它测的是哪一部分。"
+        val paras = AiTextCleaner.paragraphs(raw)
+        assertTrue(paras.size >= 2)
+        assertTrue(paras.all { it.length <= 95 })
+        assertEquals(raw, paras.joinToString(""))
+    }
+
+    @Test
+    fun paragraphsKeepItemsSeparate() {
+        val raw = "结论：灯变暗。\n1. 总电阻变大。\n2. 电流变小。\n所以灯泡变暗。"
+        assertEquals(
+            listOf("结论：灯变暗。", "1. 总电阻变大。", "2. 电流变小。", "所以灯泡变暗。"),
+            AiTextCleaner.paragraphs(raw)
+        )
+    }
+
+    @Test
+    fun paragraphsShortAnswerUntouched() {
+        assertEquals(
+            listOf("电流变小，灯泡变暗。"),
+            AiTextCleaner.paragraphs("电流变小，灯泡变暗。")
+        )
+        assertEquals(emptyList<String>(), AiTextCleaner.paragraphs("  "))
+    }
 }

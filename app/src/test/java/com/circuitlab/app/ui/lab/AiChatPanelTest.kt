@@ -97,6 +97,9 @@ class AiChatPanelTest {
         assertTrue(LAB_AI_SYSTEM_PROMPT.contains("3~6 句话"))
         assertTrue(LAB_AI_SYSTEM_PROMPT.contains("严禁 LaTeX"))
         assertTrue(LAB_AI_SYSTEM_PROMPT.contains("I=U/R"))
+        // V13：分段排版要求
+        assertTrue(LAB_AI_SYSTEM_PROMPT.contains("排版必须分段"))
+        assertTrue(LAB_AI_SYSTEM_PROMPT.contains("逐条换行"))
     }
 
     @Test

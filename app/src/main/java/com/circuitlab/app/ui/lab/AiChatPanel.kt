@@ -16,6 +16,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -53,11 +57,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.min
 import com.circuitlab.app.ai.AIConfig
 import com.circuitlab.app.ai.AIConfigStore
@@ -114,7 +120,8 @@ import kotlinx.coroutines.withContext
 * 杀进程后清空（不落盘，避免把对话写进实验存档）。窗内可手动清空。
 * - 展开/收起用与工具箱抽屉同级的弹簧（阻尼 0.72 微过冲、过帧门、
 * 中途反向速度连续）；点画布空白（遮罩）/关闭键/系统返回收起；
-* 输入区 imePadding 抬升，键盘弹出不遮输入框。
+* 输入区 imePadding 抬升；V13 键盘弹出时窗体占满键盘上方空间、
+* 输入行贴键盘，回答分段排版（AiTextCleaner.paragraphs）。
 */
 
 /** 一条对话消息；[failed] 的用户消息带错误说明与重试入口。 */
@@ -363,14 +370,29 @@ fun LabAiChatOverlay(
                 enabled = open
             ) { onClose()}
         )
+        // 键盘感知（V13）：imePadding 把可用区抬到键盘上方；
+        // 键盘弹出时窗体占满键盘上方全部高度、宽度铺满，输入行
+        // 贴键盘上沿，消息区拿剩余空间滚动，不再被挤成一条；
+        // 键盘收起恢复左下小窗。adjustResize + ime insets 动画
+        // 让高度随键盘平滑变化。
+        val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
+        val imeVisible = imeBottomPx > 0
         BoxWithConstraints(
             Modifier.fillMaxSize().imePadding().padding(10.dp)
         ) {
-            val panelWidth = min(maxWidth, 380.dp).coerceAtLeast(0.dp)
-            val panelHeight = min(maxHeight * 0.86f, 520.dp).coerceAtLeast(0.dp)
+            val panelWidth = if (imeVisible) {
+                maxWidth
+            } else {
+                min(maxWidth, 380.dp)
+            }.coerceAtLeast(0.dp)
+            val panelHeight = if (imeVisible) {
+                maxHeight
+            } else {
+                min(maxHeight * 0.86f, 520.dp)
+            }.coerceAtLeast(0.dp)
             val shape = RoundedCornerShape(22.dp)
             Column(
-                Modifier.align(Alignment.BottomStart)
+                Modifier.align(if (imeVisible) Alignment.BottomCenter else Alignment.BottomStart)
                 .size(width = panelWidth, height = panelHeight)
                 .graphicsLayer {
                     val p = progress.value
@@ -463,7 +485,7 @@ fun LabAiChatOverlay(
                         .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
+                        if (!imeVisible) Text(
                             "${notReady.reason}，暂时不能向 AI 提问。" +
                             "在「AI 设置」中启用并填写服务商（如 Gemini、" +
                             "DeepSeek、豆包）的 API Key 与模型后即可使用；" +
@@ -499,7 +521,7 @@ fun LabAiChatOverlay(
 
                 // ---- 消息列表 ----
                 val listState = rememberLazyListState()
-                LaunchedEffect(messages.size, sending, open) {
+                LaunchedEffect(messages.size, sending, open, imeVisible) {
                     if (!open) return@LaunchedEffect
                     val count = messages.size + if (sending) 1 else 0
                     if (count > 0) {
@@ -512,9 +534,9 @@ fun LabAiChatOverlay(
                 }
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxWidth().weight(1f)
-                    .padding(vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    contentPadding = PaddingValues(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (messages.isEmpty()) {
                         item(key = "empty") {
@@ -589,13 +611,13 @@ fun LabAiChatOverlay(
                 // ---- 输入行 ----
                 Row(
                     Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Bottom,
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedTextField(
                         value = LabAiChatSession.draft,
                         onValueChange = { LabAiChatSession.draft = it.take(1000)},
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         placeholder = {
                             Text(
                                 if (configState is LabAiConfigState.Ready) {
@@ -609,7 +631,7 @@ fun LabAiChatOverlay(
                         },
                         textStyle = Tokens.Type.body,
                         shape = RoundedCornerShape(16.dp),
-                        maxLines = 3,
+                        maxLines = 4,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(onSend = { sendDraft()}),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -627,7 +649,7 @@ fun LabAiChatOverlay(
                     val canSend = configState is LabAiConfigState.Ready &&
                     !sending && LabAiChatSession.draft.isNotBlank()
                     Box(
-                        Modifier.size(44.dp).clip(CircleShape)
+                        Modifier.size(48.dp).clip(CircleShape)
                         .background(
                             if (canSend) accent
                             else Tokens.Colors.SurfaceVariant.copy(alpha = 0.8f)
@@ -714,7 +736,7 @@ private fun LabAiMessageBubble(
                 else Color.White.copy(alpha = 0.08f),
                 shape
             )
-            .padding(horizontal = 12.dp, vertical = 9.dp),
+            .padding(horizontal = 13.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             if (msg.local) {
@@ -726,12 +748,27 @@ private fun LabAiMessageBubble(
                 )
             }
             SelectionContainer {
-                Text(
-                    // 历史 AI 消息同样清洗显示，不改存储原值（V12）
-                    if (msg.fromUser) msg.text else AiTextCleaner.clean(msg.text),
-                    style = Tokens.Type.body,
-                    color = LabColors.TextPrimary
-                )
+                // 分段排版（V13）：AI 回答拆段落/条目逐段显示，
+                // 段间距 + 行距拉开，不再一连串；本地摘要逐行；
+                // 用户消息原样。历史消息同样处理，不改存储原值。
+                val paragraphs = remember(msg.id, msg.text) {
+                    when {
+                        msg.fromUser -> listOf(msg.text)
+                        msg.local -> msg.text.lines()
+                            .map { it.trim() }.filter { it.isNotEmpty() }
+                        else -> AiTextCleaner.paragraphs(msg.text)
+                            .ifEmpty { listOf(msg.text) }
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    paragraphs.forEach { paragraph ->
+                        Text(
+                            paragraph,
+                            style = Tokens.Type.body.copy(lineHeight = 22.sp),
+                            color = LabColors.TextPrimary
+                        )
+                    }
+                }
             }
         }
         if (msg.failed) {
@@ -775,6 +812,9 @@ internal const val LAB_AI_SYSTEM_PROMPT: String =
 "不用高中或微积分知识，不用幼稚化比喻。" +
 "回答必须简洁：默认 3~6 句话或短条目，先给结论，再用一句话说理由，" +
 "不要长篇大论、不要重复题面、不要把每个量都展开讲；" +
+"排版必须分段：结论单独一段，理由或变化逐条换行列出（每条一行、" +
+"以「1.」「2.」开头），段与段之间空一行，每段不超过 2 句话，" +
+"绝不要把所有话连成一整段；" +
 "只有学生明确说详细讲/展开讲时才分步展开。" +
 "公式只写纯文本，如 I=U/R、R总=R1+R2、P=UI，下标直接写 R1、U2 或用 R₁、U₂；" +
 "严禁 LaTeX（如 $...$、\\frac、\\times、_{}）和 Markdown" +
