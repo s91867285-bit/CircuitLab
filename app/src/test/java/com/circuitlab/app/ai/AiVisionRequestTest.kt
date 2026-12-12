@@ -232,6 +232,11 @@ class AiVisionRequestTest {
         val eff3 = config().effectiveFor(AIRequest("s", "u"))
         assertEquals(30L, eff3.timeoutSec)
         assertEquals(1024, eff3.maxTokens)
+        // V12 封顶：对话简洁上限压低用户配置，识别下限覆盖不受影响
+        val eff4 = config().effectiveFor(
+            AIRequest("s", "u", jsonMode = false, maxTokensCap = 500)
+        )
+        assertEquals(500, eff4.maxTokens)
     }
 
     // ---------- 发前校验分类 ----------

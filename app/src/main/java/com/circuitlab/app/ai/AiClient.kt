@@ -46,6 +46,8 @@ import javax.net.ssl.SSLException
  * @param imageMime 图片 MIME，如 image/jpeg / image/png
  * @param maxTokensOverride 本次请求的输出上限下限覆盖（如电路 JSON 需更大，
  *        防默认 1024 截断）；null 用配置值
+ * @param maxTokensCap 本次请求的输出上限封顶（对话/讲解防长篇大论，
+ *        压低用户配置）；null 不封顶。与下限覆盖同时给时封顶优先
  * @param timeoutSecOverride 本次请求超时下限覆盖（如带图需更久）；null 用配置值
  */
 data class AIRequest(
@@ -55,6 +57,7 @@ data class AIRequest(
     val imageBase64: String? = null,
     val imageMime: String = "image/jpeg",
     val maxTokensOverride: Int? = null,
+    val maxTokensCap: Int? = null,
     val timeoutSecOverride: Long? = null
 ) {
     val hasImage: Boolean get() = !imageBase64.isNullOrBlank()
@@ -91,8 +94,10 @@ interface AIProvider {
 internal fun AIConfig.effectiveFor(request: AIRequest): AIConfig {
     val base = sanitized()
     return base.copy(
-        maxTokens = maxOf(base.maxTokens, request.maxTokensOverride ?: 0)
-            .coerceIn(AIConfig.MIN_MAX_TOKENS, AIConfig.MAX_MAX_TOKENS),
+        maxTokens = minOf(
+            maxOf(base.maxTokens, request.maxTokensOverride ?: 0),
+            request.maxTokensCap ?: Int.MAX_VALUE
+        ).coerceIn(AIConfig.MIN_MAX_TOKENS, AIConfig.MAX_MAX_TOKENS),
         timeoutSec = maxOf(
             base.timeoutSec,
             request.timeoutSecOverride ?: 0L,

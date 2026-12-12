@@ -73,6 +73,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.circuitlab.app.ai.AIService
+import com.circuitlab.app.ai.AiTextCleaner
 import com.circuitlab.app.ai.AiTutorImpl
 import com.circuitlab.app.ai.TeachingStep
 import com.circuitlab.app.domain.engine.CachingCircuitEngine
@@ -1292,7 +1293,8 @@ private fun StepCard(
                     .padding(bottom = 16.dp)
             ) {
                 Text(
-                    step.content,
+                    // 历史讲解同样清洗 LaTeX/Markdown 显示（V12）
+                    AiTextCleaner.clean(step.content),
                     style = MaterialTheme.typography.bodyLarge,
                     color = LabColors.TextPrimary
                 )
@@ -1309,7 +1311,7 @@ private fun StepCard(
                             .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
                         Text(
-                            formula,
+                            AiTextCleaner.clean(formula),
                             style = MaterialTheme.typography.titleMedium,
                             color = LabColors.Accent,
                             fontWeight = FontWeight.Bold

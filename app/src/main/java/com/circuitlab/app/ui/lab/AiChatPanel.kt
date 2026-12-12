@@ -63,6 +63,7 @@ import com.circuitlab.app.ai.AIConfig
 import com.circuitlab.app.ai.AIConfigStore
 import com.circuitlab.app.ai.AIError
 import com.circuitlab.app.ai.AIRequest
+import com.circuitlab.app.ai.AiTextCleaner
 import com.circuitlab.app.ai.AIService
 import com.circuitlab.app.ai.validateBaseUrl
 import com.circuitlab.app.common.CrashLog
@@ -260,13 +261,15 @@ fun LabAiChatOverlay(
                         systemPrompt = LAB_AI_SYSTEM_PROMPT,
                         userPrompt = buildLabAiUserPrompt(summary, history, question),
                         jsonMode = false,
-                        maxTokensOverride = 1200,
+                        // 回答简洁：输出封顶防长篇大论（提示词限 3~6 句）
+                        maxTokensCap = 500,
                         timeoutSecOverride = 60L
                     )
                 )
                 result.fold(
                     onSuccess = { response ->
-                        val text = response.text.trim()
+                        // LaTeX/Markdown 兜底清洗后再入库显示（V12）
+                        val text = AiTextCleaner.clean(response.text)
                         if (text.isBlank()) {
                             markFailed(userMsgId, "AI 无响应，请重试。")
                         } else {
@@ -724,7 +727,8 @@ private fun LabAiMessageBubble(
             }
             SelectionContainer {
                 Text(
-                    msg.text,
+                    // 历史 AI 消息同样清洗显示，不改存储原值（V12）
+                    if (msg.fromUser) msg.text else AiTextCleaner.clean(msg.text),
                     style = Tokens.Type.body,
                     color = LabColors.TextPrimary
                 )
@@ -768,9 +772,14 @@ internal const val LAB_AI_SYSTEM_PROMPT: String =
 "不得改动或编造，关键数值后注明「（本地计算）」；摘要没有给出的量不要假装" +
 "知道，可说明需要先测什么或改什么再看读数。" +
 "只用初中方法讲解（欧姆定律 I=U/R、串联分压、并联分流、P=UI 等），" +
-"不用高中或微积分知识，不用幼稚化比喻。语言准确简洁：先给结论，再给依据，" +
-"必要时分步列公式与代入过程；电路存在短路、断路、电表接法错误等故障时" +
-"先指出故障及改法。不要使用 emoji，不要输出 Markdown 表格。"
+"不用高中或微积分知识，不用幼稚化比喻。" +
+"回答必须简洁：默认 3~6 句话或短条目，先给结论，再用一句话说理由，" +
+"不要长篇大论、不要重复题面、不要把每个量都展开讲；" +
+"只有学生明确说详细讲/展开讲时才分步展开。" +
+"公式只写纯文本，如 I=U/R、R总=R1+R2、P=UI，下标直接写 R1、U2 或用 R₁、U₂；" +
+"严禁 LaTeX（如 $...$、\\frac、\\times、_{}）和 Markdown" +
+"（如 **加粗**、# 标题、表格），App 只按纯文本显示，写了就是乱码。" +
+"电路存在短路、断路、电表接法错误等故障时先指出故障及改法。不要使用 emoji。"
 
 internal fun buildLabAiUserPrompt(
     circuitSummary: String,

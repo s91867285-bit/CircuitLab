@@ -2,6 +2,7 @@ package com.circuitlab.app.ui.records
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
+import com.circuitlab.app.ai.AiTextCleaner
 import com.circuitlab.app.ui.perf.FrameRateManager
 import androidx.compose.animation.core.spring
 import androidx.compose.runtime.LaunchedEffect
@@ -380,11 +381,11 @@ private fun ProblemReview(
                     Column {
                         Text(step.title.take(200), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.height(6.dp))
-                        Text(step.content.take(20_000), style = MaterialTheme.typography.bodyLarge,
+                        Text(AiTextCleaner.clean(step.content.take(20_000)), style = MaterialTheme.typography.bodyLarge,
                             color = LabColors.TextPrimary)
                         step.formula?.let {
                             Spacer(Modifier.height(6.dp))
-                            Text(it, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.tertiary)
+                            Text(AiTextCleaner.clean(it), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.tertiary)
                         }
                     }
                 }

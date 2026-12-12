@@ -47,6 +47,8 @@ class AiTutorImpl : AiTutor {
                         buildUserPrompt(problemText, circuit, solution)
                     },
                     jsonMode = true,
+                    // 六步讲解每步限长，输出封顶防长篇大论（V12）
+                    maxTokensCap = 1000,
                     imageBase64 = null
                 )
             )
@@ -219,7 +221,7 @@ class AiTutorImpl : AiTutor {
             }
             appendLine(
                 "请输出 JSON：{\"steps\":[{\"content\":\"...\",\"formula\":\"可选\",\"highlightComponentIds\":[\"R1\"]}]}，" +
-                    "恰好 6 步，每步 2~4 句，依次为：" +
+                    "恰好 6 步，每步 1~2 句、80 字以内，先结论后一句理由，依次为：" +
                     "第1步题目分析：明确已知量与所求量；" +
                     "第2步电路识别：说明电流路径，哪些元件串联、" +
                     "哪些元件并联，开关处于闭合还是断开状态，电表的测量对象是什么；" +
@@ -242,7 +244,8 @@ class AiTutorImpl : AiTutor {
             if (arr.length() != 6) return null
             val steps = (0 until 6).map { i ->
                 val o = arr.optJSONObject(i) ?: return null
-                val text = o.optString("content").trim()
+                // LaTeX/Markdown 清洗 + 每步限长（V12），超长在句末截断
+                val text = AiTextCleaner.cleanAndLimit(o.optString("content"), 160)
                 if (text.isEmpty()) return null
                 val ids = mutableListOf<String>()
                 val idArr = o.optJSONArray("highlightComponentIds")
@@ -253,7 +256,8 @@ class AiTutorImpl : AiTutor {
                     title = TITLES[i], // 标题固定，保证六步结构不被 AI 改乱
                     content = text,
                     highlightComponentIds = ids,
-                    formula = o.optString("formula").trim().takeIf { it.isNotEmpty() }
+                    formula = AiTextCleaner.cleanAndLimit(o.optString("formula"), 60)
+                        .takeIf { it.isNotEmpty() }
                 )
             }
             steps
@@ -280,6 +284,10 @@ class AiTutorImpl : AiTutor {
                 "电流是电荷定向移动形成的，电阻表示导体对电流的阻碍作用，支路是并联电路中每一条分支电路，" +
                 "干路是各支路汇合前的主干部分，串联是各元件首尾相接、只有一条电流路径，并联是各元件两端分别相连。" +
                 "不用幼儿化比喻；较难的概念可用一句话简短解释，但不得改变物理含义。讲解正文中不出现 JSON、模型、参数等词。" +
+                "每步简洁：1~2 句、80 字以内，先结论后一句理由，不要长篇大论。" +
+                "公式只写纯文本，如 I=U/R、R总=R1+R2，下标直接写 R1、U2 或用 R₁、U₂；" +
+                "严禁 LaTeX（如 $...$、\\frac、\\times、_{}）和 Markdown（如 **加粗**、# 标题），" +
+                "App 只按纯文本显示，写了就是乱码。" +
                 "严格只输出 JSON，不使用代码块。"
 
         fun fmt(v: Double): String {

@@ -94,6 +94,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
@@ -855,11 +856,18 @@ fun LabScreen(
             Modifier.fillMaxSize().statusBarsPadding()
         ) {
             // ================= 56dp 顶栏 =================
+            // 窄屏自适应（V12）：退出键 78 + 五键胶囊 220 + 间距边距
+            // 已占 334dp，360/393dp 屏上标题只剩 26~59dp 被挤成
+            // 「电 / 示…」。窄屏收窄退出键、减小边距间距、标题降
+            // 一档字号，标题与胶囊不重叠不截断（实验名仍省略号）。
+            val topBarCompact = LocalConfiguration.current.screenWidthDp < 430
             Row(
                 Modifier.fillMaxWidth().height(56.dp)
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = if (topBarCompact) 8.dp else 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(
+                    if (topBarCompact) 4.dp else 6.dp
+                )
             ) {
                 if (onExit != null) {
                     // 明确退出键：二级页回主页面（实验已自动保存，不丢失）。
@@ -872,7 +880,7 @@ fun LabScreen(
                                 icon = GlassActionIcon.EXIT,
                                 contentDescription = "退出实验室",
                                 label = "退出",
-                                widthDp = 78
+                                widthDp = if (topBarCompact) 64 else 78
                             )
                         ),
                         onSelect = {
@@ -881,16 +889,23 @@ fun LabScreen(
                                     CrashLog.record(context, "LabScreen.exit", it)
                                 }
                         },
-                        modifier = Modifier.width(78.dp).height(50.dp)
+                        modifier = Modifier.width(
+                            if (topBarCompact) 64.dp else 78.dp
+                        ).height(50.dp)
                     )
                 }
                 Column(Modifier.weight(1f)) {
                     Text(
                         "电路实验室",
-                        style = MaterialTheme.typography.titleMedium,
+                        style = if (topBarCompact) {
+                            MaterialTheme.typography.titleSmall
+                        } else {
+                            MaterialTheme.typography.titleMedium
+                        },
                         color = LabColors.TextPrimary,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         experimentName.ifBlank { "未命名实验" } + "  ✎",

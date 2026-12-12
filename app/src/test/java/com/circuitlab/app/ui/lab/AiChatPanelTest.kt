@@ -93,6 +93,10 @@ class AiChatPanelTest {
         assertTrue(prompt.contains("追问二"))
         assertTrue(LAB_AI_SYSTEM_PROMPT.contains("本地计算"))
         assertTrue(LAB_AI_SYSTEM_PROMPT.contains("九年级"))
+        // V12：简洁 + 禁 LaTeX/Markdown 纯文本公式
+        assertTrue(LAB_AI_SYSTEM_PROMPT.contains("3~6 句话"))
+        assertTrue(LAB_AI_SYSTEM_PROMPT.contains("严禁 LaTeX"))
+        assertTrue(LAB_AI_SYSTEM_PROMPT.contains("I=U/R"))
     }
 
     @Test
