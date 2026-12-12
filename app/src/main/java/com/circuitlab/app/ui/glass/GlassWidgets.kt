@@ -88,25 +88,25 @@ fun GlassBottomBar(
                         // 英语助手 scrub 全套：连续位置擦洗页面、松手弹簧
                         // 继续收尾、滑出回退、收尾可被新按下打断接管。
                         // 不接离散 onDragSegmentChanged，防与擦洗打架。
-                        onDragScrub = { position ->
+                        this.onDragScrub = { position ->
                             runCatching { onScrubState.value?.invoke(position) }
                                 .onFailure { Log.e(TAG, "GlassBottomBar onScrub failed", it) }
                         }
-                        onDragReverted = {
+                        this.onDragReverted = {
                             runCatching { onDragRevertedState.value?.invoke() }
                                 .onFailure { Log.e(TAG, "GlassBottomBar onDragReverted failed", it) }
                         }
-                        onDragSettleFinished = { index ->
+                        this.onDragSettleFinished = { index ->
                             runCatching { onSettleFinishedState.value?.invoke(index) }
                                 .onFailure { Log.e(TAG, "GlassBottomBar onSettleFinished failed", it) }
                         }
-                        onScrubInterrupted = {
+                        this.onScrubInterrupted = {
                             runCatching { onScrubInterruptedState.value?.invoke() }
                                 .onFailure { Log.e(TAG, "GlassBottomBar onScrubInterrupted failed", it) }
                         }
                     } else {
                         // 预览栏（无页面擦洗）：滑动实时切段，松手立即触发
-                        onDragSegmentChanged = { selectSafely(it) }
+                        this.onDragSegmentChanged = { selectSafely(it) }
                     }
                     // 常驻选中透镜（英语助手 setupNavCapsule 同）：先定位
                     // 初始段再开启常驻，layout 后透镜直接常驻不飞入。

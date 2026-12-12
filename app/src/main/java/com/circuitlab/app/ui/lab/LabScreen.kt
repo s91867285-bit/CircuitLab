@@ -733,12 +733,14 @@ fun LabScreen(
                     StatusPill(status)
                 }
                 // 单行淡出提示（画布内左下，给右下按钮留位）
+                Box(
+                    Modifier.align(Alignment.BottomStart)
+                        .padding(start = 10.dp, bottom = 10.dp, end = 112.dp)
+                ) {
                 AnimatedVisibility(
                     visible = hintVisible,
                     enter = fadeIn(tween(200)),
-                    exit = fadeOut(tween(350)),
-                    modifier = Modifier.align(Alignment.BottomStart)
-                        .padding(start = 10.dp, bottom = 10.dp, end = 112.dp)
+                    exit = fadeOut(tween(350))
                 ) {
                     val shape = RoundedCornerShape(999.dp)
                     Box(
@@ -764,6 +766,7 @@ fun LabScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
                 }
                 // 右下适应/网格小图标按钮（44dp 触控）
                 Row(

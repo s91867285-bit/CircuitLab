@@ -118,6 +118,7 @@ fun AiSettingsScreen(
     AiSettingsForm(loaded, modifier, onBack)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AiSettingsForm(
     initial: AIConfig,
