@@ -737,7 +737,9 @@ fun LabScreen(
                     Modifier.align(Alignment.BottomStart)
                         .padding(start = 10.dp, bottom = 10.dp, end = 112.dp)
                 ) {
-                AnimatedVisibility(
+                // 全限定调用：此处在 Column→Box 嵌套内，ColumnScope.AnimatedVisibility
+                // 扩展会抢占重载并因 LayoutScopeMarker 报错，必须强制顶层版本
+                androidx.compose.animation.AnimatedVisibility(
                     visible = hintVisible,
                     enter = fadeIn(tween(200)),
                     exit = fadeOut(tween(350))
