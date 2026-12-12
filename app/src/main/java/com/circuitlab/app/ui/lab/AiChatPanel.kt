@@ -302,11 +302,6 @@ fun LabAiChatOverlay(
     }
 
     fun sendDraft() {
-        runCatching { sendDraftInternal() }
-            .onFailure { CrashLog.record(context, "LabAiChat.sendDraft", it) }
-    }
-
-    fun sendDraftInternal() {
         val question = LabAiChatSession.draft.trim().take(1000)
         if (question.isEmpty() || sending) return
         if (configState!is LabAiConfigState.Ready) return
