@@ -1,5 +1,7 @@
 package com.circuitlab.app.ui.glass
 
+import com.circuitlab.app.ui.perf.FrameRateManager
+
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -92,6 +94,11 @@ class GlassSeekBar @JvmOverloads constructor(
 
     private fun onSpringFrame(ns: Long) {
         framePosted = false
+        // 自由帧率帧门：没到目标间隔跳过，弹簧按真实 dt 推进不改变落点
+        if (!FrameRateManager.tryAcquireFrame(this, ns)) {
+            postFrame()
+            return
+        }
         val dt = if (lastFrameNs == 0L) 1f / 60f
             else ((ns - lastFrameNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
         lastFrameNs = ns

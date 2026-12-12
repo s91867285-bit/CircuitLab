@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LocalMonotonicFrameClock
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.key
@@ -59,6 +61,7 @@ import com.circuitlab.app.ui.glass.ThemeAccent
 import com.circuitlab.app.ui.home.HomeEntry
 import com.circuitlab.app.ui.home.HomeScreen
 import com.circuitlab.app.ui.lab.LabScreen
+import com.circuitlab.app.ui.perf.FrameRateManager
 import com.circuitlab.app.ui.records.RecordsScreen
 import com.circuitlab.app.ui.settings.SettingsScreen
 import com.circuitlab.app.ui.theme.CircuitLabTheme
@@ -115,9 +118,18 @@ class MainActivity : ComponentActivity() {
         CrashLog.install(this)
         runCatching { AppSettings.init(this) }
             .onFailure { CrashLog.record(this, "AppSettings.init", it) }
+        // 自由帧率：读已存设置与屏幕最高刷新率，统一帧时钟接管全部动画
+        runCatching { FrameRateManager.init(this) }
+            .onFailure { CrashLog.record(this, "FrameRateManager.init", it) }
         runCatching { AIService.init(this) }
             .onFailure { CrashLog.record(this, "AIService.init", it) }
-        setContent { CircuitLabTheme { DynamicAccentTheme { AppRoot() } } }
+        setContent {
+            // 统一帧时钟：Compose 动画（粒子/亮度/读数/切页/抽屉）全走
+            // 目标帧率帧门，按真实时间推进，降帧不改变时长与计算结果
+            CompositionLocalProvider(LocalMonotonicFrameClock provides FrameRateManager.clock) {
+                CircuitLabTheme { DynamicAccentTheme { AppRoot() } }
+            }
+        }
     }
 }
 

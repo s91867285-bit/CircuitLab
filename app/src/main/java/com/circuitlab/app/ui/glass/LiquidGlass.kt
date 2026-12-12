@@ -1,5 +1,7 @@
 package com.circuitlab.app.ui.glass
 
+import com.circuitlab.app.ui.perf.FrameRateManager
+
 import android.app.Activity
 import android.content.Context
 import android.os.PowerManager
@@ -89,6 +91,13 @@ fun View.springPressTo(target: Float) {
 
 private fun stepPressSpring(view: View, state: PressSpringState, frameNanos: Long) {
     if (!state.running) return
+    // 自由帧率帧门：没到目标间隔跳过，弹簧按真实 dt 推进
+    if (!FrameRateManager.tryAcquireFrame(state, frameNanos)) {
+        Choreographer.getInstance().postFrameCallback { nextNanos ->
+            stepPressSpring(view, state, nextNanos)
+        }
+        return
+    }
     if (!view.isAttachedToWindow) {
         state.running = false
         state.velocityX = 0f

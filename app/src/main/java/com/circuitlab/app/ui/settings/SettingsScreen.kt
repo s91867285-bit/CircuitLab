@@ -18,6 +18,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -38,6 +39,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.activity.compose.BackHandler
@@ -56,6 +58,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.withFrameNanos
+import kotlin.math.roundToInt
+import kotlin.math.sin
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -79,6 +85,9 @@ import com.circuitlab.app.ui.glass.GlassBottomBar
 import com.circuitlab.app.ui.glass.GlassSlider
 import com.circuitlab.app.ui.glass.PerfGuard
 import com.circuitlab.app.ui.glass.ThemeAccent
+import com.circuitlab.app.ui.perf.FrameRateManager
+import com.circuitlab.app.ui.perf.FrameRatePolicy
+import com.circuitlab.app.ui.perf.toDisplayFps
 import com.circuitlab.app.ui.theme.LabColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -108,7 +117,7 @@ fun SettingsScreen(
     // 「我的·AI」打开完整 AI 设置；未接线时在本页内以二级页打开（功能不丢）。
     onOpenAiSettings: (() -> Unit)? = null
 ) {
-    var page by remember { mutableIntStateOf(0) } // 0 我的 1 应用外观 2 玻璃效果 3 AI 设置
+    var page by remember { mutableIntStateOf(0) } // 0 我的 1 应用外观 2 玻璃效果 3 AI 设置 4 动画与性能
     // 二级页侧滑/系统返回回一级，不退出 App；一级时不拦截（交给全局）。
     // 与 MainActivity 全局拦截的关系：本 handler 仅二级页 enabled，
     // 且注册晚于根部，按 dispatcher LIFO 优先；A 路全局应只管一级页。
@@ -135,6 +144,7 @@ fun SettingsScreen(
             1 -> AppearancePage(onBack = { page = 0 })
             2 -> GlassPage(onBack = { page = 0 })
             3 -> AiSettingsScreen(onBack = { page = 0 })
+            4 -> AnimationPerformancePage(onBack = { page = 0 })
             else -> SettingsHome(
                 onOpen = { page = it },
                 onOpenRecords = onOpenRecords,
@@ -193,6 +203,10 @@ private fun SettingsHome(
         SectionTitle("样子（外观与玻璃）", accent = accent)
         EntryRow("应用外观", "28 种主题色 · 配色方案 · 自己调颜色", accent) { onOpen(1) }
         EntryRow("玻璃效果", "玻璃效果强弱和各种效果，拖一拖就能调", accent) { onOpen(2) }
+
+        // 区块：动画与性能（自由帧率调节）
+        SectionTitle("动画与性能", accent = accent)
+        EntryRow("动画帧率", "画面一秒刷新多少次，自己选顺滑还是省电", accent) { onOpen(4) }
 
         // 区块四：关于与数据
         SectionTitle("关于和数据", accent = accent)
@@ -718,6 +732,214 @@ private fun GlassParam(
                 Text(String.format(format, display), color = accent)
             }
             ThrottledSlider(value, range, onChange)
+        }
+    }
+}
+
+/**
+ * 动画与性能（自由帧率调节）：档位只列这台手机屏幕能显示的；
+ * 滑块自由调节、拖动实时显示目标帧率；实际帧率是实测统计
+ * （预览小球在动时数真正画出的帧），和目标帧率分开显示，
+ * 绝不拿目标值冒充实际值。文案按九年级能懂的话写。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AnimationPerformancePage(onBack: () -> Unit) {
+    val accent = rememberAccentColor()
+    val context = LocalContext.current
+    val frameState by FrameRateManager.state.collectAsStateWithLifecycle()
+    // 滑块拖动中的本地值：实时显示，停拖后落盘（选择会保存，下次打开恢复）
+    var dragFps by remember { mutableStateOf<Float?>(null) }
+    LaunchedEffect(Unit) { FrameRateManager.refreshEnvironment(context) }
+    LaunchedEffect(dragFps) {
+        val v = dragFps ?: return@LaunchedEffect
+        delay(150)
+        if (dragFps == v) {
+            safeSettingsAction { FrameRateManager.setManualFps(v.roundToInt()) }
+            dragFps = null
+        }
+    }
+    // 实际帧率每半秒刷新一次实测值（静止时显示没动画在动）
+    LaunchedEffect(Unit) {
+        while (true) {
+            FrameRateManager.refreshActualFps()
+            delay(500)
+        }
+    }
+    val sliderMax = FrameRatePolicy.sliderMaxFps(frameState.deviceMaxHz)
+    val shownTarget = dragFps?.roundToInt() ?: frameState.targetFps
+    SubPageScaffold("动画与性能", onBack, preview = { FrameRatePreview(accent) }) {
+        GlassCard(Modifier.fillMaxWidth(), accentBorder = accent) {
+            Column(verticalArrangement = Arrangement.spacedBy(Tokens.Spacing.sm)) {
+                Text(
+                    "帧率就是画面一秒刷新多少次，像翻页动画一秒翻多少页：" +
+                        "越高越顺滑，也越费电、手机越容易热。调低只是少画几帧，" +
+                        "电流、电压算得对不对不受影响，结果不变。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = LabColors.TextSecondary
+                )
+                Text(
+                    "这台手机的屏幕最高约 ${frameState.deviceMaxHz.roundToInt()} Hz，" +
+                        "下面只列它能显示的档位，显示不了的不摆出来。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LabColors.TextTertiary
+                )
+            }
+        }
+        GlassCard(Modifier.fillMaxWidth(), accentBorder = accent) {
+            Column(verticalArrangement = Arrangement.spacedBy(Tokens.Spacing.sm)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "自动模式",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = LabColors.TextPrimary
+                        )
+                        Text(
+                            "平时保持顺滑；手机发热、省电或粒子很多时自动降一降",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LabColors.TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = frameState.auto,
+                        onCheckedChange = { auto ->
+                            safeSettingsAction { FrameRateManager.setAuto(auto) }
+                        }
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("当前目标帧率", color = LabColors.TextSecondary)
+                    Text(
+                        "$shownTarget FPS" + if (frameState.auto && dragFps == null) "（自动）" else "",
+                        color = accent,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("当前实际帧率（实测）", color = LabColors.TextSecondary)
+                    Text(
+                        if (frameState.actualFps > 0f) {
+                            "${frameState.actualFps.toDisplayFps()} FPS"
+                        } else {
+                            "现在没动画在动"
+                        },
+                        color = LabColors.TextPrimary,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+            }
+        }
+        SectionTitle("选一个档位", "点一下就生效，会记住你的选择", accent = accent)
+        GlassCard(Modifier.fillMaxWidth(), accentBorder = accent) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                frameState.supportedTiers.forEach { tier ->
+                    val selected = !frameState.auto && dragFps == null &&
+                        frameState.manualFps == tier
+                    Box(
+                        Modifier.heightIn(min = Tokens.Touch.min)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (selected) accent else LabColors.SurfaceVariant)
+                            .clickable {
+                                safeSettingsAction { FrameRateManager.setManualFps(tier) }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "$tier FPS",
+                            color = if (selected) {
+                                Color(ThemeAccent.paletteFor(AppSettings.current.accentColor).onAccent)
+                            } else {
+                                LabColors.TextPrimary
+                            }
+                        )
+                    }
+                }
+            }
+        }
+        SectionTitle("自己拖滑块", "拖到多少就是多少，松手保存", accent = accent)
+        GlassCard(Modifier.fillMaxWidth(), accentBorder = accent) {
+            Column {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("目标帧率", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
+                    Text("$shownTarget FPS", color = accent)
+                }
+                GlassSlider(
+                    value = dragFps ?: frameState.manualFps.toFloat()
+                        .coerceIn(FrameRatePolicy.MIN_FPS.toFloat(), sliderMax.toFloat()),
+                    valueRange = FrameRatePolicy.MIN_FPS.toFloat()..sliderMax.toFloat(),
+                    onValueChange = { dragFps = it },
+                    modifier = Modifier.fillMaxWidth().height(42.dp)
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("${FrameRatePolicy.MIN_FPS} 省电", style = MaterialTheme.typography.labelMedium, color = LabColors.TextTertiary)
+                    Text("$sliderMax 最顺滑", style = MaterialTheme.typography.labelMedium, color = LabColors.TextTertiary)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 帧率预览：小球按真实时间来回动，经统一帧时钟放行——
+ * 选低帧率时能直接看出画面一秒刷新变少，实际帧率数它实测。
+ */
+@Composable
+private fun FrameRatePreview(accent: Color) {
+    var phase by remember { mutableStateOf(0f) }
+    LaunchedEffect(Unit) {
+        var last = withFrameNanos { it }
+        while (true) {
+            val now = withFrameNanos { it }
+            val dtSec = ((now - last) / 1_000_000_000f).coerceIn(0f, 0.1f)
+            last = now
+            phase = (phase + dtSec * 0.9f) % 1f
+        }
+    }
+    GlassCard(Modifier.fillMaxSize(), accentBorder = accent) {
+        Column(
+            Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                "预览：小球来回动，帧率越低越能看出是一格一格跳的",
+                style = MaterialTheme.typography.labelMedium,
+                color = LabColors.TextTertiary
+            )
+            Spacer(Modifier.height(16.dp))
+            BoxWithConstraints(Modifier.fillMaxWidth().height(36.dp)) {
+                val travelPx = with(androidx.compose.ui.platform.LocalDensity.current) {
+                    (maxWidth - 28.dp).toPx().coerceAtLeast(0f)
+                }
+                Box(
+                    Modifier.size(28.dp)
+                        .graphicsLayer {
+                            translationX = (0.5f + 0.5f * sin(phase * 6.2831855f)) * travelPx
+                        }
+                        .clip(CircleShape)
+                        .background(accent)
+                )
+            }
         }
     }
 }

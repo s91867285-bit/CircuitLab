@@ -1,5 +1,7 @@
 package com.circuitlab.app.ui.glass
 
+import com.circuitlab.app.ui.perf.FrameRateManager
+
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -444,6 +446,11 @@ class GlassCapsuleBar @JvmOverloads constructor(
     private var lastFrameTimeNanos = 0L
     private val frameCallback = Choreographer.FrameCallback { frameTimeNanos ->
         frameCallbackPosted = false
+        // 自由帧率帧门：没到目标间隔跳过本帧等下一 vsync，弹簧按真实 dt 推进
+        if (frameLoopRunning && !FrameRateManager.tryAcquireFrame(this, frameTimeNanos)) {
+            postFrame()
+            return@FrameCallback
+        }
         // V8.1 帧循环全包裹：触摸后动画帧异常只停循环降级不闪退。
         runCatching { onAnimationFrame(frameTimeNanos) }.onFailure { e ->
             Log.e("GlassCapsuleBar", "animation frame failed", e)
@@ -1796,7 +1803,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
         lastFrameTimeNanos = frameTimeNanos
         // 连续掉帧自动降档：帧时长 >25ms 连续 30 帧降一档并提示一次；
         // 超长间隔（切后台等）不计。降档后不再重复提示/降档。
-        if (!autoDowngraded && rawDtSec in 0.001f..0.1f) {
+        if (!autoDowngraded && FrameRateManager.currentTargetFps() >= 45 && rawDtSec in 0.001f..0.1f) {
             if (rawDtSec * 1000f > LiquidGlassTuning.SLOW_FRAME_MS) {
                 consecutiveSlowFrames++
                 if (LiquidGlassMath.shouldAutoDowngrade(consecutiveSlowFrames)) {

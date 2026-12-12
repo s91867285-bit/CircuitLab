@@ -1,5 +1,7 @@
 package com.circuitlab.app.ui.glass
 
+import com.circuitlab.app.ui.perf.FrameRateManager
+
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -237,6 +239,12 @@ class GlassScrollBarView @JvmOverloads constructor(
         callback = Choreographer.FrameCallback { frameNanos ->
             frameCallback = null
             if (!isAttachedToWindow) return@FrameCallback
+            // 自由帧率帧门：没到目标间隔跳过，弹簧按真实 dt 推进
+            if (!FrameRateManager.tryAcquireFrame(this, frameNanos)) {
+                frameCallback = callback
+                Choreographer.getInstance().postFrameCallback(callback)
+                return@FrameCallback
+            }
             val dt = if (lastFrameNanos == 0L) 1f / 60f else
                 ((frameNanos - lastFrameNanos) / 1_000_000_000f)
                     .coerceIn(0.001f, 0.05f)

@@ -65,6 +65,7 @@ import com.circuitlab.app.ui.circuit.scene.SceneRect
 import com.circuitlab.app.ui.circuit.scene.SceneSize
 import com.circuitlab.app.ui.circuit.scene.WireColorRole
 import com.circuitlab.app.ui.editor.EditorState
+import com.circuitlab.app.ui.perf.FrameRateManager
 import com.circuitlab.app.ui.editor.PlacedComponent
 import com.circuitlab.app.ui.editor.WireLink
 import com.circuitlab.app.ui.theme.LabColors
@@ -160,6 +161,16 @@ fun CircuitCanvas(
     val hasCurrent = remember(solution) {
         solution != null && solution.fault != CircuitFault.SHORT_CIRCUIT &&
             solution.results.values.any { it.current.isFinite() && abs(it.current) > 1e-4 }
+    }
+
+    // 自动帧率负载上报：粒子在跑/导线很多时让自动模式酌情降档；
+    // 只影响画面刷新，MNA 计算与结果不受帧率影响。
+    val wireCount = safeWires?.size ?: safeComponents.size
+    LaunchedEffect(animationEnabled, animationRunning, hasCurrent, wireCount) {
+        FrameRateManager.reportLoad(
+            animating = animationEnabled && animationRunning && hasCurrent,
+            heavyParticles = hasCurrent && wireCount >= 12
+        )
     }
 
     // ---- 接入层组装 EditorState（归一化坐标原样透传，存档格式不变） ----
@@ -317,12 +328,15 @@ fun CircuitCanvas(
             val dtMs = ((now - last) / 1_000_000f).coerceIn(0f, 100f)
             last = now
             cache.frameEmaMs = cache.frameEmaMs * 0.92f + dtMs * 0.08f
+            // 质量自适应按目标帧间隔判定：用户选低帧率时帧间隔大是
+            // 主动选择，不是卡顿，不能因此降粒子质量。
+            val expectedMs = 1000f / FrameRateManager.currentTargetFps().coerceAtLeast(1)
             if (cache.qualityCooldown > 0) {
                 cache.qualityCooldown--
-            } else if (cache.frameEmaMs > 26f && cache.quality < 3) {
+            } else if (cache.frameEmaMs > maxOf(26f, expectedMs * 1.8f) && cache.quality < 3) {
                 cache.quality++
                 cache.qualityCooldown = 45
-            } else if (cache.frameEmaMs < 13.5f && cache.quality > 0) {
+            } else if (cache.frameEmaMs < expectedMs * 1.15f && cache.quality > 0) {
                 cache.quality--
                 cache.qualityCooldown = 90
             }

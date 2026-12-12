@@ -1,5 +1,7 @@
 package com.circuitlab.app.ui.glass
 
+import com.circuitlab.app.ui.perf.FrameRateManager
+
 import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
@@ -64,10 +66,16 @@ object HighRefresh {
      */
     fun targetFps(context: Context): Float {
         val cached = cachedRate
-        if (cached > 0f) return min(TARGET_FPS, cached)
-        resolveBestMode(context)
-        val rate = cachedRate
-        return if (rate > 0f) min(TARGET_FPS, rate) else TARGET_FPS
+        val deviceCap = if (cached > 0f) {
+            min(TARGET_FPS, cached)
+        } else {
+            resolveBestMode(context)
+            val rate = cachedRate
+            if (rate > 0f) min(TARGET_FPS, rate) else TARGET_FPS
+        }
+        // 自由帧率：用户选了低帧率就不必把屏幕投到高刷档费电；
+        // 投票值 = 设备上限与当前目标帧率取小（目标已钳到设备上限内）。
+        return min(deviceCap, FrameRateManager.currentTargetFps().toFloat())
     }
 
     /** 解析并缓存最佳 mode；失败时缓存保持 0，投票退化为纯 refreshRate。 */

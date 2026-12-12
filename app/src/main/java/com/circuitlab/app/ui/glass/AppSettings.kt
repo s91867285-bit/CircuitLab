@@ -77,7 +77,11 @@ data class Settings(
     /** V8.1 滑块（透镜）大小倍率（0.70–1.80，默认 1.0；宽高同步缩放）。 */
     val glassLensSize: Float = 1.0f,
     /** V8.5 滑块圆弧度（0.10–1.00，默认 0.55；1.0=全圆，越小越方）。 */
-    val glassLensCorner: Float = 0.55f
+    val glassLensCorner: Float = 0.55f,
+    /** 动画帧率自动模式：按负载/发热动态调目标帧率（默认开）。 */
+    val animationFpsAuto: Boolean = true,
+    /** 手动目标帧率 FPS（24–144；超过屏幕最高刷新率时运行时自动降档）。 */
+    val animationFps: Int = 60
 ) {
     /** 钳制全部字段到合法范围；颜色强制不透明。 */
     fun sanitized(): Settings = copy(
@@ -106,7 +110,8 @@ data class Settings(
         glassSpringDamping = glassSpringDamping.coerceIn(0.35f, 1.0f),
         glassInertia = glassInertia.coerceIn(0f, 1.5f),
         glassLensSize = glassLensSize.coerceIn(0.70f, 1.80f),
-        glassLensCorner = glassLensCorner.coerceIn(0.10f, 1.0f)
+        glassLensCorner = glassLensCorner.coerceIn(0.10f, 1.0f),
+        animationFps = if (animationFps <= 0) 60 else animationFps.coerceIn(24, 144)
     )
 
     /** 悬浮窗实际生效的强调色：跟随时取应用色，否则取独立色。 */
@@ -254,7 +259,9 @@ object AppSettings {
             glassSpringDamping = p.getFloat(KEY_GLASS_DAMPING, d.glassSpringDamping),
             glassInertia = p.getFloat(KEY_GLASS_INERTIA, d.glassInertia),
             glassLensSize = p.getFloat(KEY_GLASS_LENS_SIZE, d.glassLensSize),
-            glassLensCorner = p.getFloat(KEY_GLASS_LENS_CORNER, d.glassLensCorner)
+            glassLensCorner = p.getFloat(KEY_GLASS_LENS_CORNER, d.glassLensCorner),
+            animationFpsAuto = p.getBoolean(KEY_ANIMATION_FPS_AUTO, d.animationFpsAuto),
+            animationFps = p.getInt(KEY_ANIMATION_FPS, d.animationFps)
         )
     }
 
@@ -292,6 +299,8 @@ object AppSettings {
             .putFloat(KEY_GLASS_INERTIA, s.glassInertia)
             .putFloat(KEY_GLASS_LENS_SIZE, s.glassLensSize)
             .putFloat(KEY_GLASS_LENS_CORNER, s.glassLensCorner)
+            .putBoolean(KEY_ANIMATION_FPS_AUTO, s.animationFpsAuto)
+            .putInt(KEY_ANIMATION_FPS, s.animationFps)
             .apply()
     }
 
@@ -327,4 +336,6 @@ object AppSettings {
     private const val KEY_GLASS_INERTIA = "glass_inertia"
     private const val KEY_GLASS_LENS_SIZE = "glass_lens_size"
     private const val KEY_GLASS_LENS_CORNER = "glass_lens_corner"
+    private const val KEY_ANIMATION_FPS_AUTO = "animation_fps_auto"
+    private const val KEY_ANIMATION_FPS = "animation_fps"
 }
