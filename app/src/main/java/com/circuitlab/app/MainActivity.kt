@@ -9,7 +9,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.material3.MaterialTheme
@@ -76,9 +76,11 @@ import kotlin.math.floor
 /**
  * 单 Activity + Compose；底部导航为英语助手移植的玻璃连体胶囊
  * （滑动实时切页、松手立即触发）。五段：首页/实验室/分析/AI设置/我的（AI设置第 4 段直达一级页，
- * 「我的」内 AI 入口亦指向同一页，不另设二级页副本）。实验室同为一级页：
- * 主胶囊常驻可见可滑动切换（无沉浸隐藏），内容区外层统一留 92dp 底部
- * 空间（胶囊 64dp + 上下各 14dp）避让，实验室内部底栏随之抬到胶囊之上。
+ * 「我的」内 AI 入口亦指向同一页，不另设二级页副本）。实验室为二级页：
+ * 点主胶囊「实验室」段（或首页入口/分析页转入）以弹性转场盖上主页面，
+ * 二级页内不显示主胶囊，顶栏有明确退出键，系统返回/边缘滑动同样退回
+ * 进入前的一级页、不退出 App；实验室玻璃操作栏在二级页底部保留。
+ * 一级页内容区统一留 92dp 底部空间（胶囊 64dp + 上下各 14dp）避让。
  * Room 数据（历史/收藏/学习记录/实验）在此接线，核心计算离线可用。
  *
  * 加固：崩溃日志最先安装；设置/AI/DB 初始化任一失败都降级运行（记录到
@@ -103,7 +105,12 @@ import kotlin.math.floor
  *   页不保活——其电流动画相位在组合期读取，隐藏保活会逐帧重组
  *   拖慢整机，离开页对即释放（与旧版行为一致）；分析页以
  *   analysisSeed 为 key，记录页打开新题时强制刷新初始电路。
- * - 记录页仍走 [AnimatedPage] 单页入场，叠在标签页之上。
+ * - 二级页（实验室/记录）统一走 [SecondaryPageHost] 弹性转场：
+ *   弹簧驱动进度（进入阻尼 0.78 微过冲、退出 0.86），位移/缩放/淡入
+ *   与内容错峰（顶栏先行、主体随后，见 host 内两层 transform）同源
+ *   一条进度曲线；中途反向（进到一半退出）Animatable 以当前值与
+ *   速度接管不跳变；进度只在 graphicsLayer 绘制期读，逐帧不重组。
+ *   设置二级页在 SettingsScreen 内用同参数弹簧 AnimatedContent。
  */
 /** 底部胶囊段数与下标（0首页 1实验室 2分析 3AI设置 4我的）。 */
 private const val TAB_COUNT = 5
@@ -182,7 +189,7 @@ private fun AppRoot() {
             if (it == null) {
                 CrashLog.record(
                     context, "AppDatabase.get",
-                    IllegalStateException("存的数据打不开，先用空的开始")
+                    IllegalStateException("存档数据无法打开，已以空电路开始")
                 )
             }
         }
@@ -230,6 +237,12 @@ private fun AppRoot() {
     // 页面动画方向：+1 向右推进（新页自右侧滑入）/ -1 返回（新页自左侧滑入）
     var pageDirection by remember { mutableIntStateOf(1) }
     var labInitialJson by remember { mutableStateOf<String?>(null) }
+    // 实验室二级页：labOpen 目标态、labMounted 动画期间保活（含退出中）、
+    // labReturnTab 进入前一级页（退出/边缘返回回此页，不退出 App）
+    var labOpen by remember { mutableStateOf(false) }
+    var labMounted by remember { mutableStateOf(false) }
+    var labReturnTab by remember { mutableIntStateOf(0) }
+    val labProgress = remember { Animatable(0f) }
     var analysisCircuit by remember { mutableStateOf<Circuit?>(null) }
     var analysisText by remember { mutableStateOf("") }
     // ---- V4 scrub / 点按过渡状态（英语助手 dragStartPage 等对应物）----
@@ -407,6 +420,25 @@ private fun AppRoot() {
         startTapTransition(target, directionOverride)
     }
 
+    /** 进实验室二级页：记下来源一级页，弹性盖上；主胶囊随之隐藏。 */
+    fun openLab(fromTab: Int = tab) {
+        if (fromTab != 1) labReturnTab = fromTab.coerceIn(0, LAST_TAB_INDEX)
+        recordTab = -1
+        capsuleSelected = 1
+        labMounted = true
+        labOpen = true
+    }
+
+    /** 退实验室二级页：回进入前一级页，胶囊选中段同步恢复。 */
+    fun closeLab() {
+        if (!labOpen) return
+        labOpen = false
+        tab = labReturnTab
+        capsuleSelected = labReturnTab
+        scrubPos.floatValue = labReturnTab.toFloat()
+        motion.lastPos = labReturnTab.toFloat()
+    }
+
     /**
      * 胶囊触发（点按松手/滑动松手 performClick，松手立即调用不等弹簧）：
      * 滑动中松手 = 确认收尾目标，页面由透镜弹簧继续 scrub 补完，
@@ -414,6 +446,11 @@ private fun AppRoot() {
      */
     fun onCapsuleSelect(index: Int) {
         val target = index.coerceIn(0, LAST_TAB_INDEX)
+        if (target == 1 && motion.dragStart < 0) {
+            // 点按实验室段：进二级页（不切一级页 tab，底层保留来源页）
+            openLab(tab)
+            return
+        }
         if (motion.dragStart >= 0) {
             motion.settleTarget = target
             motion.settleFrom = motion.lastPos
@@ -468,6 +505,7 @@ private fun AppRoot() {
     /** scrub 收尾落定：精确单页，清擦洗状态。 */
     fun onSettleFinished(index: Int) {
         val target = index.coerceIn(0, LAST_TAB_INDEX)
+        val scrubFrom = motion.dragStart
         motion.dragStart = -1
         motion.settleTarget = -1
         scrubActive = false
@@ -476,6 +514,11 @@ private fun AppRoot() {
         scrubPos.floatValue = target.toFloat()
         motion.lastPos = target.toFloat()
         markVisited(target)
+        if (target == 1) {
+            // 滑动松手落在实验室段：落定即进二级页，来源为拖动前页
+            openLab(if (scrubFrom >= 0) scrubFrom else labReturnTab)
+            tab = labReturnTab
+        }
     }
 
     /** 收尾被新按下打断：清收尾状态，保留当前过渡画面待接管。 */
@@ -490,14 +533,15 @@ private fun AppRoot() {
         recordTab = which.coerceIn(0, 2)
     }
 
-    // 系统返回/侧边滑动返回拦截：记录页先关、非首页标签先回首页，
-    // 只有首页且无记录页时才放行退出（enabled=false）。实验室为一级页
-    // （tab=1≠0），返回/边缘滑动同样回首页、不退出 App，与其他一级页一致。
+    // 系统返回/侧边滑动返回拦截：实验室二级页先退回来源一级页、
+    // 记录页先关、非首页标签先回首页，只有首页且无二级页时才放行
+    // 退出（enabled=false）。实验室边缘滑动与退出键同效，不退出 App。
     // 设置页内部子页（应用外观/玻璃效果）由其自身 BackHandler 优先
     // 接管（后组合者优先），此处只管标签/记录层级，与擦洗切页不冲突：
     // 回首页走 goTab 点按过渡，擦洗收尾中也会被 startTapTransition 清理。
-    BackHandler(enabled = recordTab in 0..2 || tab != 0) {
+    BackHandler(enabled = labOpen || recordTab in 0..2 || tab != 0) {
         when {
+            labOpen -> closeLab()
             recordTab in 0..2 -> {
                 pageDirection = -1
                 recordTab = -1
@@ -506,10 +550,29 @@ private fun AppRoot() {
         }
     }
 
+    // 实验室二级页弹性转场驱动：目标态变化即以当前进度/速度反向，
+    // 进到一半点退出（或反之）速度连续不跳变；退出动画跑完才卸载。
+    LaunchedEffect(labOpen) {
+        if (labOpen) {
+            labMounted = true
+            if (degradedTransition()) {
+                labProgress.animateTo(1f, tween(140))
+            } else {
+                labProgress.animateTo(1f, SecondaryEnterSpring)
+            }
+        } else if (labMounted) {
+            if (degradedTransition()) {
+                labProgress.animateTo(0f, tween(120))
+            } else {
+                labProgress.animateTo(0f, SecondaryExitSpring)
+            }
+            labMounted = false
+        }
+    }
+
     Box(Modifier.fillMaxSize().background(LabColors.Background)) {
-        // 主胶囊常驻（含实验室一级页）：内容区统一留 92dp
-        // （胶囊高 64 + 上下 padding 各 14），实验室画布/内部底栏
-        // 均在此区域内排布，不被主胶囊遮挡；切页无高度跳变。
+        // 一级页内容区统一留 92dp（胶囊高 64 + 上下 padding 各 14）；
+        // 实验室为二级页盖在上方（全高，含其玻璃操作栏），不占此区。
         Box(Modifier.fillMaxSize().padding(bottom = 92.dp)) {
             // 五页宿主：擦洗页对交叉 / 点按 fade-through / 保活隐藏
             PageHost(
@@ -529,33 +592,16 @@ private fun AppRoot() {
                 when (index) {
                     0 -> HomeScreen { entry ->
                         when (entry) {
-                            HomeEntry.LAB -> goTab(1)
+                            HomeEntry.LAB -> openLab(0)
                             HomeEntry.CAMERA, HomeEntry.ALBUM -> goTab(2)
                             HomeEntry.HISTORY -> openRecords(0)
                             HomeEntry.FAVORITES -> openRecords(1)
                             HomeEntry.RECORDS -> openRecords(2)
                         }
                     }
-                    1 -> LabScreen(
-                        onSaveExperiment = { name, json ->
-                            if (json.length <= 1_000_000) {
-                                launchDb("saveExperiment") { database ->
-                                    val safeName = name.ifBlank { "我的实验" }.take(50)
-                                    database.experimentDao().insert(
-                                        ExperimentEntity(name = safeName, stateJson = json)
-                                    )
-                                    database.studyRecordDao().insert(
-                                        StudyRecordEntity(
-                                            knowledgePoint = "电路实验室",
-                                            action = "保存实验：$safeName"
-                                        )
-                                    )
-                                }
-                            }
-                        },
-                        experiments = experimentPairs,
-                        initialEditorJson = labInitialJson
-                    )
+                    // 实验室段在一级页宿主中只是占位（擦洗经过时淡入淡出），
+                    // 真正的实验室是盖在上方的二级页（见下方 labMounted 层）
+                    1 -> Box(Modifier.fillMaxSize().background(LabColors.Background))
                     2 -> key(analysisSeed) {
                         AnalysisScreen(
                             initialCircuit = analysisCircuit,
@@ -565,7 +611,7 @@ private fun AppRoot() {
                                 labInitialJson = runCatching {
                                     EditorState.fromCircuit(circuit).encode()
                                 }.getOrNull()
-                                goTab(1)
+                                openLab(2)
                             },
                             onSaveHistory = { title, text, circuit, steps ->
                                 saveProblem(title, text, circuit, steps, favorite = false)
@@ -589,7 +635,7 @@ private fun AppRoot() {
             }
             // 记录页叠在标签页之上（单页入场，标签页保活不释放）
             if (recordTab in 0..2) {
-                AnimatedPage(pageKey = 100 + recordTab, direction = pageDirection) {
+                SecondaryPageHost(pageKey = 100 + recordTab, direction = pageDirection) {
                     RecordsScreen(
                         history = history,
                         favorites = favorites,
@@ -627,8 +673,39 @@ private fun AppRoot() {
                 }
             }
         }
-        // 主胶囊常驻所有一级页（含实验室），始终可点按/滑动切换
-        GlassBottomBar(
+        // 实验室二级页层：全高盖住一级页与主胶囊，弹性转场进出；
+        // 退出动画期间保活，进度归零后卸载（自动保存 onDispose 补存）
+        if (labMounted) {
+            SecondaryPageHost(
+                progress = labProgress,
+                direction = 1,
+                interactive = labOpen
+            ) {
+                LabScreen(
+                    onSaveExperiment = { name, json ->
+                        if (json.length <= 1_000_000) {
+                            launchDb("saveExperiment") { database ->
+                                val safeName = name.ifBlank { "我的实验" }.take(50)
+                                database.experimentDao().insert(
+                                    ExperimentEntity(name = safeName, stateJson = json)
+                                )
+                                database.studyRecordDao().insert(
+                                    StudyRecordEntity(
+                                        knowledgePoint = "电路实验室",
+                                        action = "保存实验：$safeName"
+                                    )
+                                )
+                            }
+                        }
+                    },
+                    experiments = experimentPairs,
+                    initialEditorJson = labInitialJson,
+                    onExit = { closeLab() }
+                )
+            }
+        }
+        // 主胶囊只在一级页显示；实验室二级页内隐藏（退出回一级页恢复）
+        if (!labMounted) GlassBottomBar(
             labels = capsuleLabels,
             selectedIndex = capsuleSelected.coerceIn(0, LAST_TAB_INDEX),
             onSelect = { onCapsuleSelect(it) },
@@ -642,36 +719,79 @@ private fun AppRoot() {
     }
 }
 
-/** 页面入场时长（ms）：与设置二级页 AnimatedContent 入场统一 300ms。 */
-private const val PAGE_ENTER_MS = 300
+/** 二级页进入弹簧：阻尼 0.78 微过冲，与玻璃抽屉弹性同级质感。 */
+private val SecondaryEnterSpring = spring<Float>(dampingRatio = 0.78f, stiffness = 320f)
+
+/** 二级页退出弹簧：阻尼更高、收得利落，不拖泥带水。 */
+private val SecondaryExitSpring = spring<Float>(dampingRatio = 0.86f, stiffness = 380f)
 
 /**
- * 单页方向感知入场：新页自 [direction] 侧滑入 + 淡入 + 轻微缩放，
- * 300ms FastOutSlowIn（与设置二级页同曲线）。
- *
- * - 只组合最新页：[pageKey] 变化时旧页立即释放（key 隔离状态/AndroidView），
- *   快速连滑不叠加退场页、不串页，动画以最新页为准重新起步；
- * - 记录页进（+1）/出（-1 返回页自左侧滑入）共用同一机制；
- * - 进度只在 graphicsLayer 绘制期读取，逐帧不重组页面内容，不拖慢切页；
- * - alpha 起点保留 0.35，避免连滑时每页从全透明闪烁。
+ * 二级页统一弹性转场宿主（实验室/记录页共用，设置二级页同参数）：
+ * 一条弹簧进度 [progress]（0 退场外 / 1 落定，可微过冲 >1）同源驱动
+ * 两层错峰 transform——外层整页自 [direction] 侧滑入 + 淡入 + 微缩放，
+ * 内层内容以滞后相位（进度映射 0.15..1）再滑一小段并淡入，形成
+ * 「页面先到、内容随后跟上」的错峰感；退出时同一曲线反向播放。
+ * 进度只在 graphicsLayer 绘制期读取，逐帧不重组页面内容；
+ * [interactive]=false（退出动画中）拦截触摸防误触底层/退场页。
  */
 @Composable
-private fun AnimatedPage(pageKey: Int, direction: Int, content: @Composable () -> Unit) {
-    // 每页独立 Animatable：切页首帧即处于入场起点，无上一页进度残留闪帧
+private fun SecondaryPageHost(
+    progress: Animatable<Float, *>,
+    direction: Int,
+    interactive: Boolean = true,
+    content: @Composable () -> Unit
+) {
+    val dir = direction.coerceIn(-1, 1).let { if (it == 0) 1 else it }
+    Box(
+        Modifier.fillMaxSize()
+            .background(LabColors.Background)
+            .graphicsLayer {
+                val p = progress.value
+                val clamped = p.coerceIn(0f, 1f)
+                alpha = clamped
+                translationX = dir * (1f - p) * size.width * 0.16f
+                val scale = 0.965f + 0.035f * p
+                scaleX = scale
+                scaleY = scale
+            }
+            .pointerInput(interactive) {
+                if (!interactive) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            awaitPointerEvent(PointerEventPass.Initial)
+                                .changes.forEach { it.consume() }
+                        }
+                    }
+                }
+            }
+    ) {
+        Box(
+            Modifier.fillMaxSize().graphicsLayer {
+                // 内容错峰：滞后相位，页面落定后内容才完全到位
+                val q = ((progress.value - 0.15f) / 0.85f).coerceIn(0f, 1f)
+                alpha = 0.25f + 0.75f * q
+                translationX = dir * (1f - q) * size.width * 0.035f
+                translationY = (1f - q) * 10f * density
+            }
+        ) {
+            content()
+        }
+    }
+}
+
+/**
+ * 单页二级入场（记录页）：[pageKey] 变化以新页弹簧入场，
+ * 旧页立即释放（key 隔离状态），快速连切以最新页为准；
+ * 退出由调用方切回一级页（本宿主只管入场，与旧 AnimatedPage 同责，
+ * 但曲线升级为与实验室一致的弹性弹簧 + 内容错峰）。
+ */
+@Composable
+private fun SecondaryPageHost(pageKey: Int, direction: Int, content: @Composable () -> Unit) {
     val progress = remember(pageKey) { Animatable(0f) }
     LaunchedEffect(pageKey) {
-        progress.animateTo(1f, tween(PAGE_ENTER_MS, easing = FastOutSlowInEasing))
+        progress.animateTo(1f, SecondaryEnterSpring)
     }
-    Box(
-        Modifier.fillMaxSize().graphicsLayer {
-            val p = progress.value
-            alpha = 0.35f + 0.65f * p
-            translationX = direction.coerceIn(-1, 1) * (1f - p) * size.width * 0.07f
-            val scale = 0.99f + 0.01f * p
-            scaleX = scale
-            scaleY = scale
-        }
-    ) {
+    SecondaryPageHost(progress = progress, direction = direction) {
         key(pageKey) { content() }
     }
 }

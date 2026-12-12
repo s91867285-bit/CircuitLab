@@ -58,8 +58,8 @@ class AiVisionRequestTest {
             AIProviderType.DEEPSEEK.defaultBaseUrl
         )
         assertNotNull(msg)
-        assertTrue(msg!!.contains("看不了图片"))
-        assertTrue(msg.contains("自己动手搭电路"))
+        assertTrue(msg!!.contains("不支持图像输入"))
+        assertTrue(msg.contains("手动搭建电路"))
     }
 
     @Test fun knownVisionModelsSupported() {
@@ -297,28 +297,28 @@ class AiVisionRequestTest {
     @Test fun httpErrorMessageClassifiesInPlainWordsWithoutServerRawText() {
         val cfg = config()
         val auth = httpErrorMessage(401, "invalid api key", cfg, imageRequest())
-        assertTrue(auth.contains("钥匙不对"))
+        assertTrue(auth.contains("API Key 无效"))
         assertFalse(auth.contains("invalid api key"))
 
         val vision400 = httpErrorMessage(
             400, "image_url is not supported by this model", cfg, imageRequest()
         )
-        assertTrue(vision400.contains("看不了图片"))
+        assertTrue(vision400.contains("不支持图像输入"))
         assertTrue(vision400.contains("gpt-4o-mini"))
 
-        assertTrue(httpErrorMessage(413, null, cfg, imageRequest()).contains("图片太大了"))
-        assertTrue(httpErrorMessage(404, null, cfg, imageRequest()).contains("找不到这个 AI 服务"))
-        assertTrue(httpErrorMessage(503, null, cfg, imageRequest()).contains("AI 那边暂时出问题了"))
+        assertTrue(httpErrorMessage(413, null, cfg, imageRequest()).contains("图片过大"))
+        assertTrue(httpErrorMessage(404, null, cfg, imageRequest()).contains("未找到该 AI 服务"))
+        assertTrue(httpErrorMessage(503, null, cfg, imageRequest()).contains("AI 服务暂时异常"))
     }
 
     @Test fun networkCategoryClassifies() {
         assertTrue(
-            AIService.networkCategory(UnknownHostException("x")).contains("网络不通")
+            AIService.networkCategory(UnknownHostException("x")).contains("网络连接失败")
         )
         assertTrue(
-            AIService.networkCategory(SocketTimeoutException("x")).contains("等太久了")
+            AIService.networkCategory(SocketTimeoutException("x")).contains("请求超时")
         )
-        assertTrue(AIService.networkCategory(SSLException("x")).contains("网络连接不安全"))
+        assertTrue(AIService.networkCategory(SSLException("x")).contains("TLS 连接失败"))
     }
 
     // ---------- 响应解析容错 ----------
@@ -346,7 +346,7 @@ class AiVisionRequestTest {
             )
             fail("应抛 Parse")
         } catch (e: AIError.Parse) {
-            assertTrue(e.message!!.contains("不愿意看"))
+            assertTrue(e.message!!.contains("拒绝处理"))
         }
         try {
             parseOpenAiResponse(
@@ -356,7 +356,7 @@ class AiVisionRequestTest {
             )
             fail("应抛 Parse")
         } catch (e: AIError.Parse) {
-            assertTrue(e.message!!.contains("还没说完"))
+            assertTrue(e.message!!.contains("输出被截断"))
         }
     }
 
@@ -373,7 +373,7 @@ class AiVisionRequestTest {
             )
             fail("应抛 Parse")
         } catch (e: AIError.Parse) {
-            assertTrue(e.message!!.contains("不愿意看"))
+            assertTrue(e.message!!.contains("拒绝处理"))
         }
         try {
             parseGeminiResponse(
@@ -383,7 +383,7 @@ class AiVisionRequestTest {
             )
             fail("应抛 Parse")
         } catch (e: AIError.Parse) {
-            assertTrue(e.message!!.contains("还没说完"))
+            assertTrue(e.message!!.contains("输出被截断"))
         }
     }
 

@@ -89,7 +89,7 @@ object OcrEngine {
 
     private fun requireValid(bitmap: Bitmap) {
         if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
-            throw IllegalArgumentException("这张图打不开，换一张图试试")
+            throw IllegalArgumentException("图片无法打开，请更换图片")
         }
     }
 
@@ -179,28 +179,28 @@ object OcrEngine {
         try {
             val opened = context.contentResolver.openInputStream(uri)
                 ?: return Result.failure(
-                    IllegalArgumentException("这张图打不开，可能已经被删掉了，请重新选一张")
+                    IllegalArgumentException("图片无法打开，可能已被删除，请重新选择")
                 )
             opened.use { BitmapFactory.decodeStream(it, null, bounds) }
         } catch (e: SecurityException) {
             return Result.failure(
-                IllegalArgumentException("没拿到看这张图的许可，请重新从相册选一次")
+                IllegalArgumentException("无图片访问权限，请重新从相册选择")
             )
         } catch (e: FileNotFoundException) {
             return Result.failure(
-                IllegalArgumentException("找不到这张图了，可能已经被删掉或挪走了，请重新选一张")
+                IllegalArgumentException("找不到该图片，可能已被删除或移动，请重新选择")
             )
         } catch (e: OutOfMemoryError) {
-            return Result.failure(IllegalArgumentException("这张图太大了，换一张小一点的图试试"))
+            return Result.failure(IllegalArgumentException("图片过大，请选择较小的图片"))
         } catch (e: Exception) {
             return Result.failure(
-                IllegalArgumentException("这张图打不开，换一张图试试")
+                IllegalArgumentException("图片无法打开，请更换图片")
             )
         }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
             return Result.failure(
                 IllegalArgumentException(
-                    "这张图打不开，可能坏了，或者是手机不认识的样子，换一张普通的图片试试"
+                    "图片无法打开，可能已损坏或格式不受支持，请更换图片"
                 )
             )
         }
@@ -214,23 +214,23 @@ object OcrEngine {
                 }
                 if (bmp == null) {
                     return Result.failure(
-                        IllegalArgumentException("这张图打不开，换一张图试试")
+                        IllegalArgumentException("图片无法打开，请更换图片")
                     )
                 }
             } catch (e: OutOfMemoryError) {
                 if (sample >= 64) {
                     return Result.failure(
-                        IllegalArgumentException("这张图太大了，换一张小一点的图试试")
+                        IllegalArgumentException("图片过大，请选择较小的图片")
                     )
                 }
                 sample *= 2
             } catch (e: SecurityException) {
                 return Result.failure(
-                    IllegalArgumentException("没拿到看这张图的许可，请重新从相册选一次")
+                    IllegalArgumentException("无图片访问权限，请重新从相册选择")
                 )
             } catch (e: Exception) {
                 return Result.failure(
-                    IllegalArgumentException("这张图打不开，换一张图试试")
+                    IllegalArgumentException("图片无法打开，请更换图片")
                 )
             }
         }
@@ -245,20 +245,20 @@ object OcrEngine {
         return if (!fixed.isRecycled && fixed.width > 0 && fixed.height > 0) {
             Result.success(fixed)
         } else {
-            Result.failure(IllegalArgumentException("这张图打不开，换一张图试试"))
+            Result.failure(IllegalArgumentException("图片无法打开，请更换图片"))
         }
     }
 
     /** bytes 图片采样解码 + EXIF 摆正（后台线程调用），失败分类同 [decodeImageUri]。 */
     fun decodeImageBytes(imageBytes: ByteArray, maxSide: Int = MAX_SIDE): Result<Bitmap> {
         if (imageBytes.isEmpty()) {
-            return Result.failure(IllegalArgumentException("这张图是空的，换一张图试试"))
+            return Result.failure(IllegalArgumentException("图片为空，请更换图片"))
         }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
             return Result.failure(
-                IllegalArgumentException("这张图打不开，可能坏了，换一张普通的图片试试")
+                IllegalArgumentException("图片无法打开，可能已损坏，请更换图片")
             )
         }
         var sample = sampleSize(bounds.outWidth, bounds.outHeight, maxSide)
@@ -268,12 +268,12 @@ object OcrEngine {
                 val opts = BitmapFactory.Options().apply { inSampleSize = sample }
                 bmp = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, opts)
                     ?: return Result.failure(
-                        IllegalArgumentException("这张图打不开，换一张图试试")
+                        IllegalArgumentException("图片无法打开，请更换图片")
                     )
             } catch (e: OutOfMemoryError) {
                 if (sample >= 64) {
                     return Result.failure(
-                        IllegalArgumentException("这张图太大了，换一张小一点的图试试")
+                        IllegalArgumentException("图片过大，请选择较小的图片")
                     )
                 }
                 sample *= 2
@@ -288,7 +288,7 @@ object OcrEngine {
         return if (!fixed.isRecycled && fixed.width > 0 && fixed.height > 0) {
             Result.success(fixed)
         } else {
-            Result.failure(IllegalArgumentException("这张图打不开，换一张图试试"))
+            Result.failure(IllegalArgumentException("图片无法打开，请更换图片"))
         }
     }
 
@@ -305,7 +305,7 @@ object OcrEngine {
                     .addOnFailureListener { e -> if (cont.isActive) cont.resumeWithException(e) }
                     .addOnCanceledListener {
                         if (cont.isActive) {
-                            cont.resumeWithException(IllegalStateException("已取消读题目文字"))
+                            cont.resumeWithException(IllegalStateException("已取消文字识别"))
                         }
                     }
             } catch (e: CancellationException) {

@@ -69,7 +69,7 @@ fun HomeScreen(onEntry: (HomeEntry) -> Unit) {
         Column(verticalArrangement = Arrangement.spacedBy(Tokens.Spacing.xs)) {
             Text("电路实验室", style = MaterialTheme.typography.headlineMedium, color = LabColors.TextPrimary)
             Text(
-                "九年级物理电学 · 认电路、算一算、自己搭、听讲解",
+                "九年级物理电学 · 电路识别、计算、搭建与讲解",
                 style = MaterialTheme.typography.bodyMedium,
                 color = LabColors.TextSecondary,
                 maxLines = 2
@@ -107,7 +107,7 @@ fun HomeScreen(onEntry: (HomeEntry) -> Unit) {
                     )
                     Spacer(Modifier.height(Tokens.Spacing.xs))
                     Text(
-                        "拍下电路题，认清怎么接的，再一步步讲",
+                        "拍摄电路题，识别连接方式并分步讲解",
                         style = MaterialTheme.typography.bodyMedium,
                         color = LabColors.TextSecondary,
                         maxLines = 2
@@ -120,27 +120,27 @@ fun HomeScreen(onEntry: (HomeEntry) -> Unit) {
         // 次级入口：相册 / 实验室
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Tokens.Spacing.lg)) {
             GlassCard(Modifier.weight(1f), onClick = { safeOnEntry(HomeEntry.ALBUM) }, accentBorder = accent) {
-                EntryContent(accent, Icons.Filled.PhotoLibrary, "相册选图", "从相册里选一张题目图片")
+                EntryContent(accent, Icons.Filled.PhotoLibrary, "相册选图", "从相册选择题目图片")
             }
             GlassCard(Modifier.weight(1f), onClick = { safeOnEntry(HomeEntry.LAB) }, accentBorder = accent) {
-                EntryContent(accent, Icons.Filled.Science, "电路实验室", "自己动手连电路，马上看结果")
+                EntryContent(accent, Icons.Filled.Science, "电路实验室", "手动连接电路，实时查看结果")
             }
         }
 
         SectionTitle("我的学习", accent = accent)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Tokens.Spacing.lg)) {
             GlassCard(Modifier.weight(1f), onClick = { safeOnEntry(HomeEntry.HISTORY) }, accentBorder = accent) {
-                EntryContent(accent, Icons.Filled.History, "历史题目", "看以前做过的题")
+                EntryContent(accent, Icons.Filled.History, "历史题目", "查看历史题目")
             }
             GlassCard(Modifier.weight(1f), onClick = { safeOnEntry(HomeEntry.FAVORITES) }, accentBorder = accent) {
-                EntryContent(accent, Icons.Filled.Star, "错题收藏", "收藏起来、要重点看的题")
+                EntryContent(accent, Icons.Filled.Star, "错题收藏", "重点题目收藏")
             }
         }
         GlassCard(Modifier.fillMaxWidth(), onClick = { safeOnEntry(HomeEntry.RECORDS) }, accentBorder = accent) {
-            EntryContent(accent, Icons.Filled.TrendingUp, "学习记录", "学过什么、练到哪了")
+            EntryContent(accent, Icons.Filled.TrendingUp, "学习记录", "学习进度与练习记录")
         }
         Text(
-            "算电路不用联网；拍照先在手机上读字，不发出去。AI 认电路、讲题要先在「AI设置」里设置好、由你点按钮才发。",
+            "电路计算无需联网；拍照先在本地识别文字，不上传。AI 识别与讲解需先在「AI 设置」中配置，且仅在点击按钮后发送。",
             style = MaterialTheme.typography.labelMedium,
             color = LabColors.TextTertiary,
             maxLines = 2,

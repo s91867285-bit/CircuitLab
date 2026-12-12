@@ -6,8 +6,7 @@ import android.content.Context
 import android.graphics.Color as AndroidColor
 import android.util.Log
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -104,8 +103,9 @@ private fun safeSettingsAction(block: () -> Unit) {
 /**
  * 设置体系移植自英语助手：主页两个入口卡 -> 二级页（应用外观 / 玻璃效果），
  * 二级页顶部常驻预览（约 35% 高，不随滚动消失）+ 下方滚动调整区；
- * 进出动画右滑入/左滑出 + 淡入淡出（入场 300ms / 退场 240ms，
- * FastOutSlowIn，与 MainActivity 底部五页/记录页动画统一曲线时长）。
+ * 进出动画统一二级页弹性转场：弹簧滑入/滑出 + 淡入淡出
+ * （进入阻尼 0.78 微过冲、退出 0.86，与实验室/记录二级页同参数；
+ * AnimatedContent 中途反向由弹簧速度接管，不跳变）。
  * 全部参数走移植的 AppSettings（SharedPreferences + StateFlow），玻璃控件实时订阅。
  */
 @Composable
@@ -125,17 +125,18 @@ fun SettingsScreen(
     AnimatedContent(
         targetState = page,
         transitionSpec = {
-            // 与主页面动画统一：入场 300ms / 退场 240ms / FastOutSlowIn
-            val enter = tween<Float>(300, easing = FastOutSlowInEasing)
-            val exit = tween<Float>(240, easing = FastOutSlowInEasing)
-            val enterOffset = tween<IntOffset>(300, easing = FastOutSlowInEasing)
-            val exitOffset = tween<IntOffset>(240, easing = FastOutSlowInEasing)
-            if (targetState > initialState) {
-                (slideInHorizontally(enterOffset) { it / 4 } + fadeIn(enter)) togetherWith
-                    (slideOutHorizontally(exitOffset) { -it / 6 } + fadeOut(exit))
+            // 统一二级页弹性：进入弹簧微过冲、退出弹簧收得利落；
+            // 位移与淡入同弹簧参数，内容随页面错峰感由位移差形成
+            val enter = spring<Float>(dampingRatio = 0.78f, stiffness = 320f)
+            val exit = spring<Float>(dampingRatio = 0.86f, stiffness = 380f)
+            val enterOffset = spring<IntOffset>(dampingRatio = 0.78f, stiffness = 320f)
+            val exitOffset = spring<IntOffset>(dampingRatio = 0.86f, stiffness = 380f)
+            if (targetState != 0) {
+                (slideInHorizontally(enterOffset) { it / 5 } + fadeIn(enter)) togetherWith
+                    (slideOutHorizontally(exitOffset) { -it / 8 } + fadeOut(exit))
             } else {
-                (slideInHorizontally(enterOffset) { -it / 6 } + fadeIn(enter)) togetherWith
-                    (slideOutHorizontally(exitOffset) { it / 4 } + fadeOut(exit))
+                (slideInHorizontally(enterOffset) { -it / 8 } + fadeIn(enter)) togetherWith
+                    (slideOutHorizontally(exitOffset) { it / 5 } + fadeOut(exit))
             }
         },
         label = "settingsPages"
@@ -173,18 +174,18 @@ private fun SettingsHome(
             .padding(horizontal = Tokens.Spacing.page, vertical = Tokens.Spacing.lg),
         verticalArrangement = Arrangement.spacedBy(Tokens.Spacing.lg)
     ) {
-        SectionTitle("我的", "学习、AI、样子和数据", accent = accent)
+        SectionTitle("我的", "学习、AI、外观与数据", accent = accent)
 
         // 区块一：学习
         SectionTitle("学习", accent = accent)
         if (onOpenRecords != null) {
-            EntryRow("历史题目", "看以前做过的题", accent) { onOpenRecords(0) }
-            EntryRow("错题收藏", "收藏起来、要重点看的题", accent) { onOpenRecords(1) }
-            EntryRow("学习记录", "学过什么、练到哪了", accent) { onOpenRecords(2) }
+            EntryRow("历史题目", "查看历史题目", accent) { onOpenRecords(0) }
+            EntryRow("错题收藏", "重点题目收藏", accent) { onOpenRecords(1) }
+            EntryRow("学习记录", "学习进度与练习记录", accent) { onOpenRecords(2) }
         } else {
             GlassCard(Modifier.fillMaxWidth(), accentBorder = accent) {
                 Text(
-                    "历史题目、错题收藏和学习记录，也可以从首页「我的学习」进去。",
+                    "历史题目、错题收藏与学习记录也可从首页「我的学习」进入。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = LabColors.TextSecondary,
                     maxLines = 2
@@ -200,23 +201,23 @@ private fun SettingsHome(
         })
 
         // 区块三：外观与玻璃（现有 28 主题/玻璃体系原样保留）
-        SectionTitle("样子（外观与玻璃）", accent = accent)
-        EntryRow("应用外观", "28 种主题色 · 配色方案 · 自己调颜色", accent) { onOpen(1) }
-        EntryRow("玻璃效果", "玻璃效果强弱和各种效果，拖一拖就能调", accent) { onOpen(2) }
+        SectionTitle("外观与玻璃效果", accent = accent)
+        EntryRow("应用外观", "28 种主题色 · 配色方案 · 自定义颜色", accent) { onOpen(1) }
+        EntryRow("玻璃效果", "玻璃效果强度与参数调节", accent) { onOpen(2) }
 
         // 区块：动画与性能（自由帧率调节）
         SectionTitle("动画与性能", accent = accent)
-        EntryRow("动画帧率", "画面一秒刷新多少次，自己选顺滑还是省电", accent) { onOpen(4) }
+        EntryRow("动画帧率", "目标帧率设置，平衡流畅度与功耗", accent) { onOpen(4) }
 
         // 区块四：关于与数据
-        SectionTitle("关于和数据", accent = accent)
+        SectionTitle("关于与数据", accent = accent)
         CrashLogCard()
         GlassCard(Modifier.fillMaxWidth(), accentBorder = accent) {
             Column {
                 Text("关于", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
                 Spacer(Modifier.height(Tokens.Spacing.xs))
                 Text(
-                    "电路实验室 V5 · 九年级物理电路小助手",
+                    "电路实验室 V5 · 九年级物理电路学习工具",
                     style = MaterialTheme.typography.bodyMedium,
                     color = LabColors.TextSecondary,
                     maxLines = 2
@@ -224,7 +225,7 @@ private fun SettingsHome(
                 TextButton(
                     onClick = { safeSettingsAction { AppSettings.resetAll() } },
                     modifier = Modifier.heightIn(min = Tokens.Touch.min)
-                ) { Text("全部恢复成默认样子", color = LabColors.Danger) }
+                ) { Text("全部恢复默认", color = LabColors.Danger) }
             }
         }
         Spacer(Modifier.height(Tokens.Spacing.sm))
@@ -249,11 +250,11 @@ private fun AiSummarySection(accent: Color, onOpenAiSettings: () -> Unit) {
     var expanded by remember { mutableStateOf(false) } // AI 默认折叠
     val cfg = config
     val summary = when {
-        cfg == null -> "正在读这台手机上存的 AI 设置…"
-        cfg.apiKey.isBlank() -> "还没填钥匙（API Key）· ${cfg.provider.displayName} / ${cfg.model.ifBlank { "还没填模型（选哪个 AI）" }}"
-        else -> (if (cfg.enabled) "AI 已打开" else "AI 没打开") +
-            " · ${cfg.provider.displayName} / ${cfg.model.ifBlank { "还没填模型（选哪个 AI）" }}" +
-            " · 钥匙 ${LabTextFormat.maskSecret(cfg.apiKey)}"
+        cfg == null -> "正在读取本机 AI 设置…"
+        cfg.apiKey.isBlank() -> "未填写 API Key · ${cfg.provider.displayName} / ${cfg.model.ifBlank { "未填写模型" }}"
+        else -> (if (cfg.enabled) "AI 已启用" else "AI 未启用") +
+            " · ${cfg.provider.displayName} / ${cfg.model.ifBlank { "未填写模型" }}" +
+            " · API Key ${LabTextFormat.maskSecret(cfg.apiKey)}"
     }
     ExpandableSection(
         title = "AI 设置",
@@ -265,20 +266,20 @@ private fun AiSummarySection(accent: Color, onOpenAiSettings: () -> Unit) {
         Column(verticalArrangement = Arrangement.spacedBy(Tokens.Spacing.sm)) {
             if (cfg != null) {
                 Text(
-                    "服务商（哪一家的 AI）：${cfg.provider.displayName}",
+                    "服务商：${cfg.provider.displayName}",
                     style = MaterialTheme.typography.bodyMedium, color = LabColors.TextSecondary
                 )
                 Text(
-                    "模型（选哪个 AI）：${cfg.model.ifBlank { "还没填" }}",
+                    "模型：${cfg.model.ifBlank { "未填写" }}",
                     style = MaterialTheme.typography.bodyMedium, color = LabColors.TextSecondary
                 )
                 Text(
-                    "API Key（AI 服务的钥匙）：${LabTextFormat.maskSecret(cfg.apiKey)}（只存在这台手机上，锁好了）",
+                    "API Key：${LabTextFormat.maskSecret(cfg.apiKey)}（仅保存在本机，加密存储）",
                     style = MaterialTheme.typography.bodyMedium, color = LabColors.TextSecondary
                 )
             }
             Text(
-                "更多设置（Base URL 网址、等多久、温度这些）在 AI 设置页里，默认收起来，点开就能改。",
+                "高级设置（Base URL、超时、温度等）位于 AI 设置页，默认折叠，展开后可修改。",
                 style = MaterialTheme.typography.bodySmall, color = LabColors.TextTertiary,
                 maxLines = 2
             )
@@ -313,10 +314,10 @@ private fun CrashLogCard() {
     var status by remember { mutableStateOf<String?>(null) }
     GlassCard(Modifier.fillMaxWidth(), accentBorder = accent) {
         Column {
-            Text("闪退记录", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
+            Text("崩溃日志", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
             Spacer(Modifier.height(4.dp))
             Text(
-                if (hasLog) "上次好像闪退过，可以查看或复制下来，发给做软件的人帮忙找原因" else "没有闪退记录",
+                if (hasLog) "检测到上次崩溃，可查看或复制日志发送给开发者排查" else "无崩溃日志",
                 style = MaterialTheme.typography.bodyMedium, color = LabColors.TextSecondary
             )
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -332,7 +333,7 @@ private fun CrashLogCard() {
                                 }
                                 logText = text
                                 expanded = true
-                                status = if (text.isBlank()) "没有闪退记录" else null
+                                status = if (text.isBlank()) "无崩溃日志" else null
                             }
                         }
                     }
@@ -345,18 +346,18 @@ private fun CrashLogCard() {
                                 runCatching { CrashLog.read(context) }.getOrDefault("")
                             }
                             if (text.isBlank()) {
-                                status = "没有闪退记录"
+                                status = "无崩溃日志"
                             } else {
                                 val clipboard = context.getSystemService(
                                     Context.CLIPBOARD_SERVICE
                                 ) as? ClipboardManager
                                 if (clipboard == null) {
-                                    status = "没复制成，再试一次"
+                                    status = "复制失败，请重试"
                                 } else {
                                     clipboard.setPrimaryClip(
-                                        ClipData.newPlainText("电路实验室闪退记录", text)
+                                        ClipData.newPlainText("电路实验室崩溃日志", text)
                                     )
-                                    status = "已复制，可以粘贴发送了"
+                                    status = "已复制，可粘贴发送"
                                 }
                             }
                         }
@@ -390,7 +391,7 @@ private fun CrashLogCard() {
                 ) {
                     SelectionContainer {
                         Text(
-                            logText.ifBlank { "没有闪退记录" },
+                            logText.ifBlank { "无崩溃日志" },
                             modifier = Modifier.fillMaxSize()
                                 .verticalScroll(rememberScrollState()),
                             fontFamily = FontFamily.Monospace,
@@ -470,14 +471,14 @@ private fun AppearancePreview() {
     val accent = Color(accentColor)
     GlassCard(Modifier.fillMaxSize(), accentBorder = accent) {
         Column(verticalArrangement = Arrangement.Center, modifier = Modifier.fillMaxSize()) {
-            Text("样子预览（一直能看到）", style = MaterialTheme.typography.labelMedium, color = LabColors.TextTertiary)
+            Text("外观预览（常驻）", style = MaterialTheme.typography.labelMedium, color = LabColors.TextTertiary)
             Spacer(Modifier.height(10.dp))
             Box(
                 Modifier.clip(RoundedCornerShape(16.dp)).background(accent)
                     .padding(horizontal = 22.dp, vertical = 12.dp)
             ) { Text("主要按钮", color = Color(ThemeAccent.paletteFor(accentColor).onAccent)) }
             Spacer(Modifier.height(12.dp))
-            Text("主题色文字的样子", color = accent, style = MaterialTheme.typography.titleMedium)
+            Text("主题色文字示例", color = accent, style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
             // key(accentColor)：GlassSeekBar onDraw 读 ThemeAccent.current，
             // 但改色无人 invalidate 它；重建 AndroidView 强制按新色重绘填充。
@@ -493,9 +494,9 @@ private fun AppearancePreview() {
 private fun AppearancePage(onBack: () -> Unit) {
     val accent = rememberAccentColor()
     SubPageScaffold("应用外观", onBack, preview = { AppearancePreview() }) {
-        SectionTitle("主题色", "28 种颜色，点一下马上变", accent = accent)
+        SectionTitle("主题色", "28 种颜色，点击立即生效", accent = accent)
         PresetGrid()
-        SectionTitle("配色方案", "点一下，主色和辅色一起换", accent = accent)
+        SectionTitle("配色方案", "点击同时应用主色与辅色", accent = accent)
         ThemeAccent.COLOR_SCHEMES.forEach { scheme ->
             GlassCard(Modifier.fillMaxWidth(), accentBorder = accent, onClick = {
                 safeSettingsAction {
@@ -515,7 +516,7 @@ private fun AppearancePage(onBack: () -> Unit) {
                 }
             }
         }
-        SectionTitle("自己调颜色", accent = accent)
+        SectionTitle("自定义颜色", accent = accent)
         HueSlider()
     }
 }
@@ -575,7 +576,7 @@ private fun GlassPreview() {
     val accent = rememberAccentColor()
     GlassCard(Modifier.fillMaxSize(), accentBorder = accent) {
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
-            Text("样子预览 · 拖动玻璃滑块试试手感", style = MaterialTheme.typography.labelMedium, color = LabColors.TextTertiary)
+            Text("外观预览 · 拖动玻璃滑块体验", style = MaterialTheme.typography.labelMedium, color = LabColors.TextTertiary)
             Spacer(Modifier.height(14.dp))
             // 改主题色后重建预览胶囊，强制按新 accent 重绘（胶囊内部订阅由 A 路负责）
             key(accent) {
@@ -588,7 +589,7 @@ private fun GlassPreview() {
             }
             Spacer(Modifier.height(10.dp))
             Text(
-                when (glassMode) { 1 -> "完整效果"; 2 -> "简化效果"; 3 -> "关闭"; else -> "自动选" },
+                when (glassMode) { 1 -> "完整效果"; 2 -> "简化效果"; 3 -> "关闭"; else -> "自动" },
                 style = MaterialTheme.typography.labelMedium, color = accent
             )
         }
@@ -611,17 +612,17 @@ private fun GlassParamList() {
         settings.glassMode == 0 && PerfGuard.suggestSimplifiedGlass(context)
     }
     val accent = Color(settings.accentColor)
-    SectionTitle("玻璃效果强弱", accent = accent)
+    SectionTitle("玻璃效果强度", accent = accent)
     if (suggestSimplify) {
         GlassCard(Modifier.fillMaxWidth(), accentBorder = accent) {
             Column {
                 Text(
-                    "手机现在有点吃力（内存不够、省电、发热，或者动画有点卡），建议换到简化效果，会更流畅。",
+                    "设备性能受限（内存不足、省电模式、发热或帧率不稳定），建议切换至简化效果以提升流畅度。",
                     style = MaterialTheme.typography.bodyMedium, color = LabColors.TextSecondary
                 )
                 TextButton(onClick = {
                     safeSettingsAction { AppSettings.update { it.copy(glassMode = 2) } }
-                }) { Text("换到简化效果", color = accent) }
+                }) { Text("切换至简化效果", color = accent) }
             }
         }
     }
@@ -655,20 +656,20 @@ private fun GlassParamList() {
     val onInertia = remember { { v: Float -> AppSettings.update { it.copy(glassInertia = v) } } }
     val onLensSize = remember { { v: Float -> AppSettings.update { it.copy(glassLensSize = v) } } }
     val onLensCorner = remember { { v: Float -> AppSettings.update { it.copy(glassLensCorner = v) } } }
-    GlassParam("折射（玻璃弯折光的程度）", settings.glassRefractionDp, RangeRefraction, "%.1f", accent, onRefraction)
+    GlassParam("折射强度", settings.glassRefractionDp, RangeRefraction, "%.1f", accent, onRefraction)
     GlassParam("边缘宽度", settings.glassEdgeBandDp, RangeEdgeBand, "%.1f", accent, onEdgeBand)
     GlassParam("背景模糊", settings.glassBlurDp, RangeBlur, "%.1f", accent, onBlur)
-    GlassParam("彩边（边缘的彩色光）", settings.glassDispersionDp, RangeDispersion, "%.2f", accent, onDispersion)
-    GlassParam("颜色有多实（不透明度）", settings.glassTintOpacity, RangeTint, "%.2f", accent, onTint)
-    GlassParam("亮边有多亮", settings.glassRimStrength, RangeRim, "%.2f ×", accent, onRim)
+    GlassParam("色散边缘", settings.glassDispersionDp, RangeDispersion, "%.2f", accent, onDispersion)
+    GlassParam("不透明度", settings.glassTintOpacity, RangeTint, "%.2f", accent, onTint)
+    GlassParam("高光边缘亮度", settings.glassRimStrength, RangeRim, "%.2f ×", accent, onRim)
     GlassParam("中心放大", settings.glassMagnify, RangeMagnify, "%.2f ×", accent, onMagnify)
-    GlassParam("弹簧有多硬（回弹快慢）", settings.glassSpringStiffness, RangeStiffness, "%.0f", accent, onStiffness)
-    GlassParam("晃动停得有多快", settings.glassSpringDamping, RangeDamping, "%.2f", accent, onDamping)
-    GlassParam("惯性（滑出去多远）", settings.glassInertia, RangeInertia, "%.0f%%", accent, onInertia)
+    GlassParam("弹簧刚度", settings.glassSpringStiffness, RangeStiffness, "%.0f", accent, onStiffness)
+    GlassParam("阻尼", settings.glassSpringDamping, RangeDamping, "%.2f", accent, onDamping)
+    GlassParam("惯性", settings.glassInertia, RangeInertia, "%.0f%%", accent, onInertia)
     GlassParam("滑块大小", settings.glassLensSize, RangeLensSize, "%.0f%%", accent, onLensSize)
-    GlassParam("滑块有多圆", settings.glassLensCorner, RangeLensCorner, "%.0f%%", accent, onLensCorner)
+    GlassParam("滑块圆角", settings.glassLensCorner, RangeLensCorner, "%.0f%%", accent, onLensCorner)
     GlassCard(Modifier.fillMaxWidth(), accentBorder = accent) {
-        TextButton(onClick = { safeSettingsAction { AppSettings.resetGlass() } }) { Text("玻璃恢复成默认样子", color = LabColors.Danger) }
+        TextButton(onClick = { safeSettingsAction { AppSettings.resetGlass() } }) { Text("玻璃效果恢复默认", color = LabColors.Danger) }
     }
 }
 
@@ -772,15 +773,15 @@ private fun AnimationPerformancePage(onBack: () -> Unit) {
         GlassCard(Modifier.fillMaxWidth(), accentBorder = accent) {
             Column(verticalArrangement = Arrangement.spacedBy(Tokens.Spacing.sm)) {
                 Text(
-                    "帧率就是画面一秒刷新多少次，像翻页动画一秒翻多少页：" +
-                        "越高越顺滑，也越费电、手机越容易热。调低只是少画几帧，" +
-                        "电流、电压算得对不对不受影响，结果不变。",
+                    "帧率即画面每秒刷新次数（fps）：" +
+                        "帧率越高动画越流畅，功耗与发热也越高。降低帧率仅减少绘制帧数，" +
+                        "不影响电流、电压计算结果。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = LabColors.TextSecondary
                 )
                 Text(
-                    "这台手机的屏幕最高约 ${frameState.deviceMaxHz.roundToInt()} Hz，" +
-                        "下面只列它能显示的档位，显示不了的不摆出来。",
+                    "本机屏幕最高刷新率约 ${frameState.deviceMaxHz.roundToInt()} Hz，" +
+                        "以下仅列出设备支持的档位。",
                     style = MaterialTheme.typography.bodySmall,
                     color = LabColors.TextTertiary
                 )
@@ -800,7 +801,7 @@ private fun AnimationPerformancePage(onBack: () -> Unit) {
                             color = LabColors.TextPrimary
                         )
                         Text(
-                            "平时保持顺滑；手机发热、省电或粒子很多时自动降一降",
+                            "保持流畅；设备发热、省电模式或粒子负载较高时自动降低帧率",
                             style = MaterialTheme.typography.bodySmall,
                             color = LabColors.TextSecondary
                         )
@@ -832,7 +833,7 @@ private fun AnimationPerformancePage(onBack: () -> Unit) {
                         if (frameState.actualFps > 0f) {
                             "${frameState.actualFps.toDisplayFps()} FPS"
                         } else {
-                            "现在没动画在动"
+                            "当前无动画运行"
                         },
                         color = LabColors.TextPrimary,
                         style = MaterialTheme.typography.titleMedium
@@ -840,7 +841,7 @@ private fun AnimationPerformancePage(onBack: () -> Unit) {
                 }
             }
         }
-        SectionTitle("选一个档位", "点一下就生效，会记住你的选择", accent = accent)
+        SectionTitle("选择档位", "点击立即生效并保存", accent = accent)
         GlassCard(Modifier.fillMaxWidth(), accentBorder = accent) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -871,7 +872,7 @@ private fun AnimationPerformancePage(onBack: () -> Unit) {
                 }
             }
         }
-        SectionTitle("自己拖滑块", "拖到多少就是多少，松手保存", accent = accent)
+        SectionTitle("自定义帧率", "拖动调节，释放后保存", accent = accent)
         GlassCard(Modifier.fillMaxWidth(), accentBorder = accent) {
             Column {
                 Row(
@@ -892,8 +893,8 @@ private fun AnimationPerformancePage(onBack: () -> Unit) {
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("${FrameRatePolicy.MIN_FPS} 省电", style = MaterialTheme.typography.labelMedium, color = LabColors.TextTertiary)
-                    Text("$sliderMax 最顺滑", style = MaterialTheme.typography.labelMedium, color = LabColors.TextTertiary)
+                    Text("${FrameRatePolicy.MIN_FPS} 低功耗", style = MaterialTheme.typography.labelMedium, color = LabColors.TextTertiary)
+                    Text("$sliderMax 最高", style = MaterialTheme.typography.labelMedium, color = LabColors.TextTertiary)
                 }
             }
         }
@@ -922,7 +923,7 @@ private fun FrameRatePreview(accent: Color) {
             verticalArrangement = Arrangement.Center
         ) {
             Text(
-                "预览：小球来回动，帧率越低越能看出是一格一格跳的",
+                "预览：帧率越低，动画跳帧越明显",
                 style = MaterialTheme.typography.labelMedium,
                 color = LabColors.TextTertiary
             )

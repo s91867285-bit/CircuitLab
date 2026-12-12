@@ -45,13 +45,13 @@ object DynamicAnalyzer {
 
         for (c in after.components) {
             if (c.id !in beforeById) {
-                lines += "新接上了${name(c)}，接法变了，要重新看清是串联（一个接一个排队）还是并联（并排分开走）。"
+                lines += "已接入${name(c)}，连接方式已改变，需重新判断串联或并联关系。"
                 causeFound = true
             }
         }
         for (c in before.components) {
             if (c.id !in afterById) {
-                lines += "拿掉了${name(c)}，原来经过它的那条支路（分开走的一条路）断开了。"
+                lines += "已移除${name(c)}，原经过它的支路已断开。"
                 causeFound = true
             }
         }
@@ -62,10 +62,10 @@ object DynamicAnalyzer {
                 ComponentType.SWITCH -> if (b.closed != a.closed) {
                     causeFound = true
                     lines += if (a.closed) {
-                        "${prefixedName(a, "开关")}由断开变为闭合（合上）：它所在的那条路通了，开始有电流（电荷开始流动）通过。"
+                        "${prefixedName(a, "开关")}由断开变为闭合：该支路接通，开始有电流通过。"
                     } else {
-                        "${prefixedName(a, "开关")}由闭合（合上）变为断开：它所在的那条路被切断，电流变成 0；" +
-                            "如果它是干路（还没分开的那段总路）上的开关，整个电路就断路（连不成一圈），所有用电器都不工作了。"
+                        "${prefixedName(a, "开关")}由闭合变为断开：该支路被切断，电流为 0；" +
+                            "如果它是干路上的开关，整个电路断路，所有用电器均无法工作。"
                     }
                 }
                 ComponentType.RHEOSTAT -> {
@@ -76,15 +76,15 @@ object DynamicAnalyzer {
                         causeFound = true
                         val pctB = (b.sliderPosition * 100).toInt()
                         val pctA = (a.sliderPosition * 100).toInt()
-                        lines += "${prefixedName(a, "滑动变阻器")}的滑片动了（位置 $pctB% → $pctA%），" +
-                            "连进电路的电阻（阻碍电流的程度）由 ${fmt(rBefore)}Ω 变为 ${fmt(rAfter)}Ω，" +
-                            "也就是连进来的电阻${trendWord(rBefore, rAfter)}。"
+                        lines += "${prefixedName(a, "滑动变阻器")}的滑片位置：$pctB% → $pctA%，" +
+                            "接入电路的电阻由 ${fmt(rBefore)}Ω 变为 ${fmt(rAfter)}Ω，" +
+                            "即接入电阻${trendWord(rBefore, rAfter)}。"
                     }
                 }
                 ComponentType.RESISTOR, ComponentType.LAMP -> {
                     if (abs(b.resistance - a.resistance) > EPS) {
                         causeFound = true
-                        lines += "${name(a)}的电阻（阻碍电流的程度）由 ${fmt(b.resistance)}Ω 变为 ${fmt(a.resistance)}Ω，" +
+                        lines += "${name(a)}的电阻由 ${fmt(b.resistance)}Ω 变为 ${fmt(a.resistance)}Ω，" +
                             "电阻${trendWord(b.resistance, a.resistance)}。"
                     }
                 }
@@ -92,7 +92,7 @@ object DynamicAnalyzer {
                     if (abs(b.voltage - a.voltage) > EPS) {
                         causeFound = true
                         lines += "${prefixedName(a, "电源")}电压由 ${fmt(b.voltage)}V 变为 ${fmt(a.voltage)}V，" +
-                            "电源的电压（推动电荷流动的“劲儿”）${trendWord(b.voltage, a.voltage)}。"
+                            "电源电压${trendWord(b.voltage, a.voltage)}。"
                     }
                 }
                 else -> Unit
@@ -100,13 +100,13 @@ object DynamicAnalyzer {
             // 连接关系改变（改接线）
             if (b.nodeA != a.nodeA || b.nodeB != a.nodeB) {
                 causeFound = true
-                lines += "${name(a)}的接线位置变了，是串联还是并联也要重新看。"
+                lines += "${name(a)}的连接位置已改变，需重新判断串联或并联关系。"
             }
         }
 
         val faultChanged = beforeSolution.fault != afterSolution.fault
         if (!causeFound && !faultChanged && !solutionsDiffer(beforeSolution, afterSolution)) {
-            return listOf("电路没有变，每个元件的电压、电流和电表读数都不变。")
+            return listOf("电路未发生变化，各元件的电压、电流及电表读数均不变。")
         }
 
         // ---------- 2. 总电阻 → 欧姆定律 → 干路电流 ----------
@@ -122,17 +122,17 @@ object DynamicAnalyzer {
                 if (rTotalBefore != null && rTotalAfter != null &&
                     abs(rTotalBefore - rTotalAfter) > 1e-6
                 ) {
-                    lines += "电源电压不变，整个电路的总电阻（所有阻碍合起来）由约 ${fmt(rTotalBefore)}Ω 变为约 ${fmt(rTotalAfter)}Ω，" +
+                    lines += "电源电压不变，电路总电阻由约 ${fmt(rTotalBefore)}Ω 变为约 ${fmt(rTotalAfter)}Ω，" +
                         "总电阻${trendWord(rTotalBefore, rTotalAfter)}。"
                 } else if (sliderMoved) {
-                    lines += "电源电压不变：连进电路的电阻变大，整个电路的总电阻也变大；连进来的变小，总电阻也变小。"
+                    lines += "电源电压不变：接入电路的电阻增大时总电阻增大，减小时总电阻减小。"
                 }
             }
             if (iBefore != null && iAfter != null && abs(iBefore - iAfter) > 1e-6) {
-                lines += "用欧姆定律 I=U/R（电流=电压÷电阻，电源电压不变）算，" +
-                    "干路电流（还没分开的总电流）由 ${fmt(iBefore)}A 变为 ${fmt(iAfter)}A，电流${trendWord(iBefore, iAfter)}。"
+                lines += "由欧姆定律 I=U/R（电源电压不变），" +
+                    "干路电流由 ${fmt(iBefore)}A 变为 ${fmt(iAfter)}A，电流${trendWord(iBefore, iAfter)}。"
             } else if (sliderMoved) {
-                lines += "用欧姆定律 I=U/R（电流=电压÷电阻）能看出：总电阻变大，电流就变小；总电阻变小，电流就变大。两者正好相反。"
+                lines += "由欧姆定律 I=U/R 可知：电源电压不变时，总电阻增大则电流减小，总电阻减小则电流增大。"
             }
         }
 
@@ -149,7 +149,7 @@ object DynamicAnalyzer {
                 val iB = abs(rb.current); val iA = abs(ra.current)
                 if (abs(uB - uA) <= 1e-6 && abs(iB - iA) <= 1e-6) {
                     lines += "${name(a)}两端电压（${fmt(uA)}V）和通过它的电流（${fmt(iA)}A）都不变" +
-                        "（并联的各条支路互不影响，或者它两头的电压直接由电源决定）。"
+                        "（并联各支路互不影响，或其两端电压由电源直接决定）。"
                     continue
                 }
                 val parts = mutableListOf<String>()
@@ -162,17 +162,17 @@ object DynamicAnalyzer {
                 var line = "${name(a)}：" + parts.joinToString("，") + "。"
                 if (a.type == ComponentType.LAMP) {
                     val pB = abs(rb.power); val pA = abs(ra.power)
-                    line += "实际功率（它现在每秒用掉的电能）由 ${fmt(pB)}W 变为 ${fmt(pA)}W，灯泡" +
+                    line += "实际功率由 ${fmt(pB)}W 变为 ${fmt(pA)}W，灯泡" +
                         when {
                             pA <= EPS -> "熄灭（无电流通过）"
                             pA > pB + 1e-6 -> "变亮"
                             pA < pB - 1e-6 -> "变暗"
                             else -> "亮度不变"
-                        } + "（亮不亮由实际功率决定，功率越大越亮）。"
+                        } + "（亮度由实际功率决定，实际功率越大越亮）。"
                     if (a.ratedPower > EPS && pA > a.ratedPower + 1e-6) {
-                        line += "注意：实际功率已经超过额定功率（正常工作时的功率）${fmt(a.ratedPower)}W，灯泡可能会烧坏。"
+                        line += "注意：实际功率已超过额定功率${fmt(a.ratedPower)}W，灯泡可能损坏。"
                     } else if (a.ratedPower > EPS && abs(pA - a.ratedPower) <= 1e-6) {
-                        line += "这时实际功率正好等于额定功率（正常工作时的功率），灯泡正常发光。"
+                        line += "此时实际功率等于额定功率，灯泡正常发光。"
                     }
                 }
                 lines += line
@@ -188,18 +188,18 @@ object DynamicAnalyzer {
                 if (a.type == ComponentType.AMMETER) {
                     val vB = abs(rb.current); val vA = abs(ra.current)
                     lines += if (abs(vB - vA) <= 1e-6) {
-                        "${prefixedName(a, "电流表")}读数不变，还是 ${fmt(vA)}A（量的是${meterTarget(after, a)}）。"
+                        "${prefixedName(a, "电流表")}读数不变，仍为 ${fmt(vA)}A（测量对象：${meterTarget(after, a)}）。"
                     } else {
                         "${prefixedName(a, "电流表")}读数由 ${fmt(vB)}A 变为 ${fmt(vA)}A，读数${trendWord(vB, vA)}" +
-                            "（量的是${meterTarget(after, a)}）。"
+                            "（测量对象：${meterTarget(after, a)}）。"
                     }
                 } else {
                     val vB = abs(rb.voltage); val vA = abs(ra.voltage)
                     lines += if (abs(vB - vA) <= 1e-6) {
-                        "${prefixedName(a, "电压表")}读数不变，还是 ${fmt(vA)}V（量的是${meterTarget(after, a)}）。"
+                        "${prefixedName(a, "电压表")}读数不变，仍为 ${fmt(vA)}V（测量对象：${meterTarget(after, a)}）。"
                     } else {
                         "${prefixedName(a, "电压表")}读数由 ${fmt(vB)}V 变为 ${fmt(vA)}V，读数${trendWord(vB, vA)}" +
-                            "（量的是${meterTarget(after, a)}）。"
+                            "（测量对象：${meterTarget(after, a)}）。"
                     }
                 }
             }
@@ -217,7 +217,7 @@ object DynamicAnalyzer {
     fun analyzeStructure(circuit: Circuit): List<String> {
         val lines = mutableListOf<String>()
         val comps = circuit.components
-        if (comps.isEmpty()) return listOf("电路里还没有元件。先放上电源和用电器（灯泡、电阻这些用电的），再用导线连成一圈（这叫回路）。")
+        if (comps.isEmpty()) return listOf("电路中尚无元件。请先添加电源和用电器（如灯泡、电阻），再用导线连接成闭合回路。")
 
         val sources = comps.filter { it.type == ComponentType.POWER_SOURCE }
         val loads = comps.filter {
@@ -225,14 +225,14 @@ object DynamicAnalyzer {
                 it.type == ComponentType.RHEOSTAT
         }
         if (sources.isEmpty()) {
-            lines += "电路里没有电源，用电器不会工作。先接上电源，注意正极、负极别接反。"
+            lines += "电路中没有电源，用电器无法工作。请接入电源，并注意正、负极不要接反。"
         } else {
             lines += sources.joinToString("；") {
                 "${prefixedName(it, "电源")}电压 ${fmt(it.voltage)}V"
-            } + "。电压就是推动电荷流动的“劲儿”，电流就是电荷流动的多少。"
+            } + "。电压是使电路中形成电流的原因，电流是电荷定向移动形成的。"
         }
         if (loads.isEmpty()) {
-            lines += "电路里没有用电器（电阻、灯泡、滑动变阻器这些用电的）；如果导线直接把电源两头连上，就会短路（电流一下子变得很大，会烧坏电源）。"
+            lines += "电路中没有用电器（如电阻、灯泡、滑动变阻器）；若导线直接连接电源两端，将造成短路，电流急剧增大并可能损坏电源。"
         }
 
         // 串并联判断：以导通支路（电压表、断开的开关视为断开）建图
@@ -249,37 +249,37 @@ object DynamicAnalyzer {
 
         when {
             loads.size == 1 ->
-                lines += "只有一个用电器${name(loads[0])}，它和电源、开关一个接一个排队连在同一圈里，这叫串联；" +
-                    "通过它的电流就是干路电流（总电流），它两头的电压等于电源电压（导线和电表分走的那一点点电压先忽略）。"
+                lines += "只有一个用电器${name(loads[0])}，它与电源、开关首尾相接、只有一条电流路径，属于串联；" +
+                    "通过它的电流即干路电流，其两端电压等于电源电压（忽略导线和电表的微小电压降）。"
             loads.size >= 2 && branchNodes.isEmpty() ->
-                lines += "各用电器首尾相接、只有一条路可走，属于串联电路（一个接一个排队）：" +
-                    "电流处处一样大，总电压等于每个用电器电压加起来，总电阻等于各电阻加起来（" +
+                lines += "各用电器首尾相接、只有一条电流路径，属于串联电路：" +
+                    "电流处处相等，总电压等于各用电器两端电压之和，总电阻等于各电阻之和（" +
                     loads.joinToString(" + ") { "${name(it)} ${fmt(it.effectiveResistance() ?: 0.0)}Ω" } +
                     " = ${fmt(loads.sumOf { it.effectiveResistance() ?: 0.0 })}Ω）。"
             parallelGroups.isNotEmpty() && parallelGroups.sumOf { it.size } == loads.size &&
                 loads.all { setOf(it.nodeA, it.nodeB) == setOf(loads[0].nodeA, loads[0].nodeB) } -> {
                 val rs = loads.mapNotNull { it.effectiveResistance() }.filter { it > EPS }
                 val eq = if (rs.size == loads.size && rs.isNotEmpty()) {
-                    "，合起来相当于一个约 ${fmt(1.0 / rs.sumOf { r -> 1.0 / r })}Ω 的电阻（这叫等效电阻）"
+                    "，等效为一个约 ${fmt(1.0 / rs.sumOf { r -> 1.0 / r })}Ω 的电阻（等效电阻）"
                 } else ""
-                lines += "各用电器两头分别连在一起，属于并联电路（并排分开走）：" +
-                    "每条支路两头的电压一样大（都等于电源电压），干路电流（总电流）等于各支路电流加起来$eq。"
+                lines += "各用电器两端分别相连，属于并联电路：" +
+                    "各支路两端电压相等（等于电源电压），干路电流等于各支路电流之和$eq。"
             }
             loads.size >= 2 -> {
-                lines += "电流有分叉的地方，属于混联电路（串联和并联混在一起）：" +
-                    "先把并联的那部分合起来算出它相当于多大的电阻，再和串联部分相加，" +
-                    "最后用欧姆定律 I=U/R（电流=电压÷电阻）算干路电流（总电流）。"
+                lines += "电路中同时存在串联与并联，属于混联电路：" +
+                    "先求并联部分的等效电阻，再与串联部分电阻相加，" +
+                    "最后由欧姆定律 I=U/R 求干路电流。"
                 for (g in parallelGroups) {
                     lines += g.joinToString("、") { name(it) } +
-                        "两头接在相同的地方，彼此并联（并排分开走），它们两头的电压一样大。"
+                        "两端接在相同两点之间，彼此并联，两端电压相等。"
                 }
             }
         }
 
         // 开关状态
         for (s in comps.filter { it.type == ComponentType.SWITCH }) {
-            lines += if (s.closed) "${prefixedName(s, "开关")}闭合（合上了），它所在的那条路通了。"
-            else "${prefixedName(s, "开关")}断开，它所在的那条路没有电流；如果它是干路上的开关，整个电路就断路（连不成一圈）。"
+            lines += if (s.closed) "${prefixedName(s, "开关")}闭合，该支路接通。"
+            else "${prefixedName(s, "开关")}断开，该支路无电流；若该开关位于干路，整个电路断路。"
         }
 
         // 电表测量对象 + 接法提醒
@@ -287,19 +287,19 @@ object DynamicAnalyzer {
             it.type == ComponentType.AMMETER || it.type == ComponentType.VOLTMETER
         }) {
             if (m.type == ComponentType.AMMETER) {
-                lines += "${prefixedName(m, "电流表")}串联（一个接一个排队）接在电路里，量的是${meterTarget(circuit, m)}；" +
-                    "电流表自己的电阻几乎是 0，千万不能直接并排接在电源或用电器两头，那样会短路。"
+                lines += "${prefixedName(m, "电流表")}串联接入电路，测量对象是${meterTarget(circuit, m)}；" +
+                    "电流表内阻近似为 0，严禁直接并联在电源或用电器两端，否则会造成短路。"
                 val parallelWith = comps.firstOrNull {
                     it.id != m.id && setOf(it.nodeA, it.nodeB) == setOf(m.nodeA, m.nodeB) &&
                         (it.type == ComponentType.POWER_SOURCE || it in loads)
                 }
                 if (parallelWith != null) {
-                    lines += "警告：${prefixedName(m, "电流表")}和${name(parallelWith)}并联（并排接在一起），" +
-                        "电流表几乎不阻碍电流，等于用导线把${name(parallelWith)}短接了，会短路，必须改成串联（排队接）。"
+                    lines += "警告：${prefixedName(m, "电流表")}和${name(parallelWith)}并联，" +
+                        "电流表内阻近似为 0，相当于用导线将${name(parallelWith)}短接，会造成短路，必须改为串联接入。"
                 }
             } else {
-                lines += "${prefixedName(m, "电压表")}并联（并排）接上，量的是${meterTarget(circuit, m)}；" +
-                    "电压表几乎不让电流通过，它所在的那条路几乎没有电流。"
+                lines += "${prefixedName(m, "电压表")}并联接入，测量对象是${meterTarget(circuit, m)}；" +
+                    "电压表内阻很大，通过它的电流近似为 0。"
                 // 电压表串联在唯一回路中：去掉它后其两节点在导通图中不再连通，且它与用电器共节点链
                 val onlyPath = !connectedWithout(circuit, m.nodeA, m.nodeB, excludeId = m.id)
                 val touchesLoad = comps.any {
@@ -307,8 +307,8 @@ object DynamicAnalyzer {
                         it.nodeA == m.nodeB || it.nodeB == m.nodeB)
                 }
                 if (onlyPath && touchesLoad && sources.isNotEmpty()) {
-                    lines += "提醒：${prefixedName(m, "电压表")}好像串联（排队）接在回路里了，这样电路几乎是断开的，" +
-                        "用电器不工作，电压表读数会接近电源电压。电压表应该并排接在被测元件两头。"
+                    lines += "提醒：${prefixedName(m, "电压表")}串联接入了回路，电路近似断路，" +
+                        "用电器无法工作，电压表读数接近电源电压。电压表应并联在被测元件两端。"
                 }
             }
         }
@@ -316,8 +316,8 @@ object DynamicAnalyzer {
         // 短路预检（与引擎一致的零电阻通路判断，仅作结构提醒）
         for (s in sources) {
             if (zeroResistancePath(circuit, s.nodeA, s.nodeB)) {
-                lines += "警告：${prefixedName(s, "电源")}两头被导线、合上的开关或电流表直接连上了，中间几乎没有电阻，" +
-                    "这是短路：电流会变得很大，会烧坏电源。马上断开开关，检查接线。"
+                lines += "警告：${prefixedName(s, "电源")}两端被导线、闭合的开关或电流表直接连接，中间电阻近似为 0，" +
+                    "形成短路：电流将急剧增大，可能损坏电源。请立即断开开关并检查接线。"
             }
         }
         return lines
@@ -334,25 +334,25 @@ object DynamicAnalyzer {
         val lines = mutableListOf<String>()
         when (afterSolution.fault) {
             CircuitFault.SHORT_CIRCUIT -> lines +=
-                "出问题了：短路。电源两头被导线（或合上的开关、电流表）直接连上，中间几乎没有电阻，" +
-                    "用 I=U/R（电流=电压÷电阻）看，电流会非常大，可能烧坏电源和导线。马上断开开关，把线改对。"
+                "故障：短路。电源两端被导线（或闭合的开关、电流表）直接连接，中间电阻近似为 0，" +
+                    "由 I=U/R 可知电流将非常大，可能损坏电源和导线。请立即断开开关并改正接线。"
             CircuitFault.OPEN_CIRCUIT -> {
                 val openSwitches = after.components.filter {
                     it.type == ComponentType.SWITCH && !it.closed
                 }
-                lines += "出问题了：断路。电路没有连成一圈，各条支路都没有电流，用电器不工作" +
+                lines += "故障：断路。电路未构成闭合回路，各支路均无电流，用电器无法工作" +
                     (if (openSwitches.isNotEmpty()) {
-                        "（${openSwitches.joinToString("、") { prefixedName(it, "开关") }}还断开着）"
-                    } else "（检查导线接好了没有、开关合上了没有）") +
-                    "。注意：断路时，如果电压表并排接在电源两头，它的读数还是可以等于电源电压。"
+                        "（${openSwitches.joinToString("、") { prefixedName(it, "开关") }}仍处于断开状态）"
+                    } else "（请检查导线连接与开关状态）") +
+                    "。注意：断路时，若电压表并联在电源两端，其读数仍可等于电源电压。"
             }
             CircuitFault.NO_POWER_SOURCE ->
-                lines += "出问题了：电路里没有电源，没有推动电荷的劲儿，就没有电流。先接上电源，再合上开关。"
+                lines += "故障：电路中没有电源，无法形成电流。请先接入电源，再闭合开关。"
             CircuitFault.UNSUPPORTED ->
-                lines += "出问题了：现在的接法有点乱，我算不出来（可能有线头没接上，或者接错了地方），检查一下接线全不全。"
+                lines += "故障：当前连接关系无法求解（可能存在未连接的端子或接线错误），请检查接线是否完整。"
             CircuitFault.NONE -> {
                 if (beforeSolution.fault != CircuitFault.NONE) {
-                    lines += "问题解决了：电路又连成一圈了，每个元件都按欧姆定律 I=U/R（电流=电压÷电阻）工作。"
+                    lines += "故障已排除：电路已构成闭合回路，各元件工作状态符合欧姆定律 I=U/R。"
                 }
             }
         }
@@ -391,14 +391,14 @@ object DynamicAnalyzer {
                 parallel.any { it.type == ComponentType.POWER_SOURCE } -> "电源电压"
                 parallel.isNotEmpty() ->
                     parallel.joinToString("、") { name(it) } + "两端的电压"
-                else -> "它两头（两个接线柱之间）的电压"
+                else -> "其两接线柱之间的电压"
             }
         }
         val source = circuit.components.firstOrNull { it.type == ComponentType.POWER_SOURCE }
         if (source != null &&
             !connectedWithout(circuit, source.nodeA, source.nodeB, excludeId = meter.id)
         ) {
-            return "干路电流（还没分开的总电流）"
+            return "干路电流"
         }
         val neighbours = circuit.components.filter {
             it.id != meter.id &&
@@ -408,9 +408,9 @@ object DynamicAnalyzer {
                     it.nodeA == meter.nodeB || it.nodeB == meter.nodeB)
         }.distinctBy { it.id }
         return if (neighbours.size == 1) {
-            "通过${name(neighbours[0])}的那条支路的电流"
+            "通过${name(neighbours[0])}所在支路的电流"
         } else {
-            "它所在的那条支路的电流"
+            "其所在支路的电流"
         }
     }
 

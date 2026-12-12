@@ -1,5 +1,6 @@
 package com.circuitlab.app.ui.lab
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
@@ -36,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Bolt
@@ -174,7 +176,9 @@ private val LabSheetTierSpring = spring<Float>(dampingRatio = 0.88f, stiffness =
 fun LabScreen(
     onSaveExperiment: (String, String) -> Unit = { _, _ -> },
     experiments: List<Pair<String, String>> = emptyList(),
-    initialEditorJson: String? = null
+    initialEditorJson: String? = null,
+    // 二级页退出：顶栏退出键触发（系统返回/边缘滑动由上层同效处理）
+    onExit: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val engine = remember { CachingCircuitEngine(MnaCircuitEngine()) }
@@ -307,10 +311,10 @@ fun LabScreen(
         hintToken++
         hintState = when {
             wiringMode -> makeLabHint(
-                "连线中：拖一个端子（接线点）", LabHintScope.WIRING, token = hintToken
+                "连线中：拖动端子", LabHintScope.WIRING, token = hintToken
             )
             placingType != null -> makeLabHint(
-                "放${typeName(placingType!!)}：点一下画布",
+                "放置${typeName(placingType!!)}：点击画布",
                 LabHintScope.PLACING, token = hintToken
             )
             else -> null
@@ -346,7 +350,7 @@ fun LabScreen(
         runCatching { engine.solve(circuit) }.getOrElse {
             CircuitSolution(
                 emptyMap(), emptyMap(), CircuitFault.UNSUPPORTED,
-                "接法有点乱，我算不出来，检查一下接线。"
+                "当前连接关系无法求解，请检查接线。"
             )
         }
     }
@@ -354,7 +358,7 @@ fun LabScreen(
     val structureLines = remember(circuit, showDetails) {
         if (!showDetails) emptyList()
         else runCatching { DynamicAnalyzer.analyzeStructure(circuit) }
-            .getOrElse { listOf("说明暂时看不了，先检查一下接线。") }
+            .getOrElse { listOf("说明暂不可用，请先检查接线。") }
     }
     val positions = remember(editor) {
         editor.components.associate { it.id to Offset(it.x, it.y) }
@@ -375,7 +379,7 @@ fun LabScreen(
     val status = remember(circuit, solution) { circuitStatus(editor, solution) }
 
     var reasoning by remember {
-        mutableStateOf(listOf("动一动滑片、合上或断开开关、改一改数值，这里会一步步说清为什么会这样变。"))
+        mutableStateOf(listOf("调节滑片、闭合或断开开关、修改数值后，这里将逐步说明各量变化的原因。"))
     }
     var prevSnapshot by remember { mutableStateOf<Pair<Circuit, CircuitSolution>?>(null) }
     LaunchedEffect(circuit, showDetails) {
@@ -385,7 +389,7 @@ fun LabScreen(
         if (prev != null && prev.first != circuit) {
             reasoning = runCatching {
                 DynamicAnalyzer.analyze(prev.first, prev.second, circuit, solution)
-            }.getOrElse { listOf("一步步说明暂时看不了，图上的数已经按最新的接法重新算好了。") }
+            }.getOrElse { listOf("分步说明暂不可用；图中数值已按最新连接重新计算。") }
         }
         prevSnapshot = circuit to solution
     }
@@ -428,7 +432,7 @@ fun LabScreen(
     // 短路警告走顶部单行提示（故障存续常驻、解除即清），不再用画布内长条
     LaunchedEffect(solution.fault) {
         if (solution.fault == CircuitFault.SHORT_CIRCUIT) {
-            showHint("⚠ 短路了：先断开开关", LabHintScope.WARNING)
+            showHint("⚠ 短路：请先断开开关", LabHintScope.WARNING)
         }
     }
 
@@ -521,12 +525,12 @@ fun LabScreen(
         if (type == ComponentType.WIRE) {
             wiringMode = true
             sheet = LabSheet.NONE
-            showHint("连线中：拖一个端子（接线点）", LabHintScope.WIRING)
+            showHint("连线中：拖动端子", LabHintScope.WIRING)
             return
         }
         val state = editorState.value
         if (state.components.size >= EditorState.MAX_COMPONENTS) {
-            showSnack("元件已经放满了（最多 ${EditorState.MAX_COMPONENTS} 个），先删掉一些再放。")
+            showSnack("元件数量已达上限（最多 ${EditorState.MAX_COMPONENTS} 个），请先删除部分元件。")
             return
         }
         val (x, y) = state.findFreePosition(preferredX, preferredY)
@@ -548,7 +552,7 @@ fun LabScreen(
         sheet = LabSheet.NONE
         // 「已添加」是一次性回显（TRANSIENT，3 秒淡出）：若用 SELECTION，
         // 上面 sheet 关闭的副作用会把刚发的提示立即清掉（拖放路径）。
-        showHint("已放上${typeName(type)} $label")
+        showHint("已添加${typeName(type)} $label")
     }
 
     /** 建线统一入口（点选/拖拽共用）：非法只 Snackbar 警告、不阻止。 */
@@ -560,9 +564,9 @@ fun LabScreen(
         }
         when {
             state.hasWireBetween(fromId, fromA, toId, toA) ->
-                showSnack("这两个端子（接线点）之间已经有导线了。")
+                showSnack("这两个端子之间已有导线连接。")
             state.wires.size >= EditorState.MAX_WIRES ->
-                showSnack("导线已经连满了（最多 ${EditorState.MAX_WIRES} 根），先删掉一些再连。")
+                showSnack("导线数量已达上限（最多 ${EditorState.MAX_WIRES} 根），请先删除部分导线。")
             else -> {
                 val warning = state.connectionWarning(fromId, fromA, toId, toA)
                 val wire = WireLink(
@@ -594,7 +598,7 @@ fun LabScreen(
         val pending = pendingTerminal
         if (pending != null && editorState.value.component(pending.first) == null) {
             pendingTerminal = null
-            showHint("刚才那个元件删掉了，重新选端子")
+            showHint("该元件已删除，请重新选择端子")
             return
         }
         val tappedLabel = editorState.value.component(componentId)?.label ?: componentId
@@ -602,7 +606,7 @@ fun LabScreen(
             pending == null -> {
                 pendingTerminal = componentId to isA
                 showHint(
-                    "选好了 $tappedLabel.${if (isA) "A" else "B"}：再点另一个端子",
+                    "已选 $tappedLabel.${if (isA) "A" else "B"}：请选择另一个端子",
                     LabHintScope.PENDING,
                     pendingHintOwner(componentId, isA)
                 )
@@ -624,7 +628,7 @@ fun LabScreen(
             if (sheet == LabSheet.PARAM) sheet = LabSheet.NONE
         }
         if (pendingTerminal?.first == id) pendingTerminal = null
-        showSnack("已删掉 $label 和连着它的导线。", action = "撤销")
+        showSnack("已删除 $label 及其连接的导线。", action = "撤销")
     }
 
     fun requestDeleteWire(id: String) {
@@ -634,7 +638,7 @@ fun LabScreen(
             selectedWireId = null
             if (sheet == LabSheet.WIRE) sheet = LabSheet.NONE
         }
-        showSnack("已删掉这根导线。", action = "撤销")
+        showSnack("已删除该导线。", action = "撤销")
     }
 
     fun finishCoach() {
@@ -642,6 +646,16 @@ fun LabScreen(
         runCatching {
             context.getSharedPreferences("circuit_lab", 0).edit()
                 .putBoolean("lab_guide_seen", true).apply()
+        }
+    }
+
+    // 二级页内返回分层：抽屉/菜单/引导打开时先关它们，
+    // 都关了才由上层退出实验室（边缘滑动同效，不直接退 App）
+    BackHandler(enabled = sheet != LabSheet.NONE || showMoreMenu || coachStep != null) {
+        when {
+            coachStep != null -> finishCoach()
+            showMoreMenu -> showMoreMenu = false
+            else -> { sheet = LabSheet.NONE; clearSelectionHints() }
         }
     }
 
@@ -661,6 +675,33 @@ fun LabScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                if (onExit != null) {
+                    // 明确退出键：二级页回主页面（实验已自动保存，不丢失）
+                    Row(
+                        Modifier.height(44.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(Tokens.Colors.SurfaceVariant.copy(alpha = 0.92f))
+                            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(22.dp))
+                            .clickable { runCatching { onExit() } }
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "退出实验室",
+                            tint = LabColors.TextPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            "退出",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = LabColors.TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
                 Column(Modifier.weight(1f)) {
                     Text(
                         "电路实验室",
@@ -756,7 +797,7 @@ fun LabScreen(
                         val c = editorState.value.component(id)
                         if (c != null && c.confidence.isFinite() && c.confidence < 0.8) {
                             showHint(
-                                "${c.label} 看得不太清，请核对",
+                                "${c.label} 识别不确定，请核对",
                                 LabHintScope.SELECTION, id
                             )
                         } else {
@@ -882,7 +923,7 @@ fun LabScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     // 操作回显不再提示（L09）：适应/网格结果本身可见
-                    CanvasIconButton("看全电路", active = false) { fitSignal++ }
+                    CanvasIconButton("显示完整电路", active = false) { fitSignal++ }
                     CanvasIconButton("网格", active = showGrid) { showGrid = !showGrid }
                 }
             }
@@ -924,16 +965,16 @@ fun LabScreen(
                             LabColors.TextPrimary.toArgb()
                         },
                         contentDescription = if (animRunning) {
-                            "动画运行中，点按暂停，长按从头来"
+                            "动画运行中，点击暂停，长按重播"
                         } else {
-                            "动画已暂停，点按运行，长按从头来"
+                            "动画已暂停，点击运行，长按重播"
                         }
                     )
                 )
                 if (!animRunning) {
                     add(
                         GlassActionSegment(
-                            label = "走一步", icon = GlassActionIcon.STEP
+                            label = "单步", icon = GlassActionIcon.STEP
                         )
                     )
                 }
@@ -957,7 +998,7 @@ fun LabScreen(
                                 wiringMode = !wiringMode
                                 if (wiringMode) {
                                     showHint(
-                                        "连线中：拖一个端子（接线点）", LabHintScope.WIRING
+                                        "连线中：拖动端子", LabHintScope.WIRING
                                     )
                                 } else {
                                     pendingTerminal = null
@@ -1054,7 +1095,7 @@ fun LabScreen(
                                 wiringMode = !wiringMode
                                 sheet = LabSheet.NONE
                                 if (wiringMode) {
-                                    showHint("连线中：拖一个端子（接线点）", LabHintScope.WIRING)
+                                    showHint("连线中：拖动端子", LabHintScope.WIRING)
                                 } else {
                                     pendingTerminal = null
                                     clearHint()
@@ -1066,7 +1107,7 @@ fun LabScreen(
                                     selectedWireId = null
                                     sheet = LabSheet.NONE
                                     showHint(
-                                        "放${typeName(type)}：点一下画布",
+                                        "放置${typeName(type)}：点击画布",
                                         LabHintScope.PLACING
                                     )
                                 } else {
@@ -1152,9 +1193,9 @@ fun LabScreen(
                                         )
                                         Text(
                                             if (solution.fault == CircuitFault.SHORT_CIRCUIT) {
-                                                "这条导线可能把电路短接了（电流绕近路、变得很大），删掉后数会重新算。"
+                                                "这条导线可能造成短路（电流急剧增大）；删除后将重新计算。"
                                             } else {
-                                                "导线几乎不阻碍电流；删掉它，只断开这一处连接。"
+                                                "导线电阻近似为 0；删除后仅断开此处连接。"
                                             },
                                             color = LabColors.TextSecondary,
                                             style = MaterialTheme.typography.bodyMedium
@@ -1163,7 +1204,7 @@ fun LabScreen(
                                     LabChip("删除导线", danger = true) {
                                         requestDeleteWire(selectedWire.id)
                                     }
-                                    IconCircle(Icons.Filled.Close, "关掉导线说明") {
+                                    IconCircle(Icons.Filled.Close, "关闭导线说明") {
                                         selectedWireId = null
                                         sheet = LabSheet.NONE
                                     }
@@ -1208,8 +1249,8 @@ fun LabScreen(
                                 saveFeedback = "已保存实验「$name」。"
                                 showSnack("已保存实验「$name」。")
                             }.onFailure {
-                                saveFeedback = "没保存好，再试一次。"
-                                showSnack("没保存好，再试一次。")
+                                saveFeedback = "保存失败，请重试。"
+                                showSnack("保存失败，请重试。")
                             }
                         },
                         onLoad = { name, json ->
@@ -1225,8 +1266,8 @@ fun LabScreen(
                                     sheet = LabSheet.NONE
                                 }
                                 .onFailure {
-                                    saveFeedback = "实验「$name」存的数据坏了，打不开。"
-                                    showSnack("实验「$name」存的数据坏了，打不开。")
+                                    saveFeedback = "实验「$name」数据已损坏，无法打开。"
+                                    showSnack("实验「$name」数据已损坏，无法打开。")
                                 }
                         },
                         onClose = { sheet = LabSheet.NONE }
@@ -1373,7 +1414,7 @@ fun LabScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        "会删掉全部元件和导线。清空后 5 秒内，可以在底部点「撤销」找回来。",
+                        "将删除全部元件和导线。清空后 5 秒内可在底部点击「撤销」恢复。",
                         style = Tokens.Type.body,
                         color = LabColors.TextSecondary
                     )
@@ -1756,13 +1797,13 @@ private fun ToolboxContent(
     ) {
         Column {
             Text(
-                "工具箱：放元件",
+                "工具箱：添加元件",
                 color = LabColors.TextPrimary,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
             Text(
-                "点一个元件，再点画布放下；也可以直接拖进画布",
+                "点选元件后点击画布放置，或将元件直接拖入画布",
                 color = LabColors.TextSecondary,
                 style = MaterialTheme.typography.bodyMedium
             )
@@ -1835,7 +1876,7 @@ private fun WiringToolRow(active: Boolean, onClick: () -> Unit) {
                 maxLines = 1
             )
             Text(
-                "拖动或点选两个端子（元件两头的接线点）",
+                "拖动或依次点选两个端子进行连线",
                 color = LabColors.TextTertiary,
                 fontSize = 12.sp,
                 maxLines = 1
@@ -1957,8 +1998,8 @@ private fun DetailsContent(
                                 LabChip(if (animRunning) "暂停" else "运行") {
                                     onToggleRunning()
                                 }
-                                LabChip("走一步") { onStep() }
-                                LabChip("动画从头来") { onResetSim() }
+                                LabChip("单步") { onStep() }
+                                LabChip("重播动画") { onResetSim() }
                             }
                             Spacer(Modifier.height(12.dp))
                             MenuSwitchRow(
@@ -2020,7 +2061,7 @@ private fun DetailsContent(
                             if (experiments.isNotEmpty()) {
                                 Spacer(Modifier.height(12.dp))
                                 Text(
-                                    "保存过的实验",
+                                    "已保存的实验",
                                     color = LabColors.TextPrimary,
                                     fontWeight = FontWeight.Medium
                                 )
@@ -2066,13 +2107,13 @@ private fun ReadingsTable(
     GlassCard(Modifier.fillMaxWidth()) {
         Column {
             Text(
-                "现在算出来的数",
+                "当前计算结果",
                 style = MaterialTheme.typography.titleMedium,
                 color = LabColors.TextPrimary
             )
             Spacer(Modifier.height(8.dp))
             if (editor.components.isEmpty()) {
-                Text("画布上还没有元件。", color = LabColors.TextSecondary)
+                Text("画布上尚无元件。", color = LabColors.TextSecondary)
             } else {
                 Row(
                     Modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -2138,7 +2179,7 @@ private fun ReadingsTable(
                                 )
                                 val sub = when (c.type) {
                                     ComponentType.SWITCH ->
-                                        if (c.closed) "合上了" else "断开了"
+                                        if (c.closed) "已闭合" else "已断开"
                                     ComponentType.VOLTMETER -> r?.let {
                                         "读数 ${fmt(abs(it.voltage))} V"
                                     }
@@ -2193,8 +2234,8 @@ private fun ReadingsTable(
                     when (solution.fault) {
                         CircuitFault.SHORT_CIRCUIT -> "⚠ 短路：${solution.message}"
                         CircuitFault.OPEN_CIRCUIT -> "断路：${solution.message}"
-                        CircuitFault.NO_POWER_SOURCE -> "还没有电源：先放上电源，再连成一圈。"
-                        CircuitFault.UNSUPPORTED -> "算不出来：${solution.message}"
+                        CircuitFault.NO_POWER_SOURCE -> "尚无电源：请先添加电源，再连接成闭合回路。"
+                        CircuitFault.UNSUPPORTED -> "无法求解：${solution.message}"
                         else -> ""
                     },
                     color = if (solution.fault == CircuitFault.SHORT_CIRCUIT) {
@@ -2233,11 +2274,11 @@ private fun ExplanationCards(
             else -> ruleLines += line
         }
     }
-    ExplanationCard("是怎么连的", loopLines.ifEmpty { listOf("还看不出是怎么连的，先把电路连成一圈。") })
+    ExplanationCard("连接方式", loopLines.ifEmpty { listOf("尚未构成完整电路，无法判断连接方式。") })
     GlassCard(Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                "要记住的规律",
+                "电路规律",
                 style = MaterialTheme.typography.titleMedium,
                 color = LabColors.TextPrimary
             )
@@ -2251,8 +2292,8 @@ private fun ExplanationCards(
         }
     }
     ExplanationCard(
-        "电表量的是谁",
-        meterLines.ifEmpty { listOf("电路中没有电流表或电压表。") }
+        "电表测量对象",
+        meterLines.ifEmpty { listOf("电路中无电流表或电压表。") }
     )
     GlassCard(Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -2263,7 +2304,7 @@ private fun ExplanationCards(
             )
             Spacer(Modifier.height(4.dp))
             if (editor.wires.isEmpty()) {
-                Text("还没有导线。", color = LabColors.TextSecondary)
+                Text("尚无导线。", color = LabColors.TextSecondary)
             } else {
                 for (wire in editor.wires) {
                     val fromLabel = editor.component(wire.fromComponent)?.label
@@ -2372,16 +2413,16 @@ private fun LabOverflowMenu(
             .verticalScroll(rememberScrollState())
             .padding(vertical = 8.dp)
     ) {
-        MenuGroupTitle("怎么看")
-        MenuSwitchRow(Icons.Filled.Label, "显示名字", showLabels, onToggleLabels)
+        MenuGroupTitle("显示选项")
+        MenuSwitchRow(Icons.Filled.Label, "显示名称", showLabels, onToggleLabels)
         MenuSwitchRow(
             Icons.Filled.Visibility, "显示数值", showValues, onToggleValues,
             subtitle = if (unplacedLabelCount > 0) {
-                "$unplacedLabelCount 个名字/数值放不下，没显示"
+                "$unplacedLabelCount 个标签因空间不足未显示"
             } else null
         )
         MenuSwitchRow(Icons.Filled.GridOn, "网格", showGrid, onToggleGrid)
-        MenuActionRow(Icons.Filled.CenterFocusStrong, "看全电路", onClick = onFitView)
+        MenuActionRow(Icons.Filled.CenterFocusStrong, "显示完整电路", onClick = onFitView)
         MenuGroupTitle("动画")
         MenuSwitchRow(Icons.Filled.Bolt, "电流动画", animEnabled, onToggleAnim)
         Row(
@@ -2411,11 +2452,11 @@ private fun LabOverflowMenu(
                 modifier = Modifier.weight(1f)
             )
         }
-        MenuActionRow(Icons.Filled.Refresh, "动画从头来", onClick = onResetSim)
+        MenuActionRow(Icons.Filled.Refresh, "重播动画", onClick = onResetSim)
         MenuGroupTitle("排布")
-        MenuActionRow(Icons.Filled.Dashboard, "帮我排整齐", onClick = onAutoArrange)
+        MenuActionRow(Icons.Filled.Dashboard, "自动排布", onClick = onAutoArrange)
         MenuGroupTitle("帮助")
-        MenuActionRow(Icons.Filled.Help, "怎么操作", onClick = onGuide)
+        MenuActionRow(Icons.Filled.Help, "操作说明", onClick = onGuide)
         MenuActionRow(Icons.Filled.Info, "图例", onClick = onLegend)
         MenuGroupTitle("实验")
         MenuActionRow(Icons.Filled.Science, "打开示例电路", onClick = onExample)
@@ -2582,32 +2623,32 @@ private data class CoachStepDef(
 private val COACH_STEPS = listOf(
     CoachStepDef(
         "1 · 添加元件",
-        "点底部「工具箱」，点选元件（电源、灯泡这些零件）后点画布放下，也可以把元件直接拖进画布。",
+        "点击底部「工具箱」点选元件（如电源、灯泡）后点击画布放置，也可将元件直接拖入画布。",
         Alignment.BottomStart, 120, 64
     ),
     CoachStepDef(
         "2 · 连接导线",
-        "点底部「连线」：把一个端子（元件一头的接线点）拖到另一个端子上松手，靠近了会自动连上；也可以依次点两个端子。再点「连线」或点空白处退出。",
+        "点击底部「连线」：将一个端子拖至另一个端子后释放，接近时自动连接；也可依次点选两个端子。再次点击「连线」或点击空白处退出。",
         Alignment.BottomCenter, 120, 64
     ),
     CoachStepDef(
         "3 · 移动与缩放",
-        "单指拖元件（会自动对齐格子），拖空白处移动画布，双指捏合放大缩小；右下按钮可以看全电路、打开或关掉格子。",
+        "单指拖动元件（自动对齐网格），拖动空白处平移画布，双指捏合缩放；右下按钮可显示完整电路、开关网格。",
         Alignment.Center, 180, 120
     ),
     CoachStepDef(
-        "4 · 改数值",
-        "点一个元件，下面会弹出它的数值：拖上面的小横条可以变高变矮；滑动变阻器的滑片也能直接在画布上拖，改完数马上重新算。",
+        "4 · 修改数值",
+        "点击元件后下方弹出参数面板，可拖动顶部把手调整高度；滑动变阻器滑片也可直接在画布上拖动，数值修改后立即重新计算。",
         Alignment.CenterEnd, 150, 120
     ),
     CoachStepDef(
-        "5 · 看状态",
-        "画布上面的小牌子显示电路现在怎么样，是按真实接法算的；颜色的意思：青绿色通电、灰蓝色没通电、青蓝色选中、橙色警告或正等着连、红色短路。更多菜单里点「图例」可以查。",
+        "5 · 查看状态",
+        "画布顶部状态标识按实际连接计算显示电路状态；颜色含义：青绿色为通电、灰蓝色为未通电、青蓝色为选中、橙色为警告或待连接、红色为短路。可在更多菜单「图例」中查看。",
         Alignment.TopStart, 170, 64
     ),
     CoachStepDef(
         "6 · 动画与详情",
-        "底部运行键显示现在是运行还是暂停，暂停时旁边有「走一步」、长按让动画从头来；「详情」里有读数、说明、运行三页，还能保存和打开实验。",
+        "底部运行键显示运行/暂停状态，暂停时旁有「单步」，长按重播动画；「详情」含读数、说明、运行三页，并可保存和打开实验。",
         Alignment.BottomEnd, 150, 64
     )
 )
@@ -2780,10 +2821,10 @@ private fun ParameterPanel(
                 )
                 Text(
                     when {
-                        shortCircuit -> "短路了：先断开开关，或删掉短接的那根导线"
-                        connectedCount == 2 -> "两头都接上了 · 读数是按现在的接法算的"
-                        connectedCount == 1 -> "还有一个端子（接线点）没接上（空心圆圈）"
-                        else -> "还没接线：把它的端子拖到别的元件的端子上"
+                        shortCircuit -> "短路：请断开开关，或删除造成短接的导线"
+                        connectedCount == 2 -> "两端均已连接 · 读数按当前连接计算"
+                        connectedCount == 1 -> "尚有一个端子未连接（空心圆圈）"
+                        else -> "尚未接线：将端子拖至其他元件的端子"
                     },
                     color = if (shortCircuit) LabColors.Danger else LabColors.TextSecondary,
                     style = MaterialTheme.typography.bodyMedium,
@@ -2792,12 +2833,12 @@ private fun ParameterPanel(
                 )
             }
             LabChip("删除", danger = true) { onDelete() }
-            IconCircle(Icons.Filled.Close, "关掉数值面板") { onClose() }
+            IconCircle(Icons.Filled.Close, "关闭参数面板") { onClose() }
         }
         if (c.confidence.isFinite() && c.confidence < 0.8) {
             Spacer(Modifier.height(6.dp))
             Text(
-                "这个元件看得不太清，请核对它是什么、数值对不对，再看计算结果。",
+                "该元件识别不确定，请核对元件类型与数值后再查看计算结果。",
                 color = Tokens.Colors.Warning,
                 style = MaterialTheme.typography.bodyMedium
             )
@@ -2813,14 +2854,14 @@ private fun ParameterPanel(
             ReadingTile("功率", resultPower?.let { "${fmt(abs(it))} W" } ?: "—", Modifier.weight(1f))
             when (c.type) {
                 ComponentType.RHEOSTAT -> ReadingTile(
-                    "连进电路的电阻", "${fmt(c.maxResistance * c.sliderPosition)} Ω",
+                    "接入电路的电阻", "${fmt(c.maxResistance * c.sliderPosition)} Ω",
                     Modifier.weight(1f)
                 )
                 ComponentType.LAMP -> ReadingTile(
                     "灯丝电阻", "${fmt(c.resistance)} Ω", Modifier.weight(1f)
                 )
-                ComponentType.AMMETER -> ReadingTile("最多测", "3 A", Modifier.weight(1f))
-                ComponentType.VOLTMETER -> ReadingTile("最多测", "15 V", Modifier.weight(1f))
+                ComponentType.AMMETER -> ReadingTile("量程上限", "3 A", Modifier.weight(1f))
+                ComponentType.VOLTMETER -> ReadingTile("量程上限", "15 V", Modifier.weight(1f))
                 else -> Unit
             }
         }
@@ -2829,7 +2870,7 @@ private fun ParameterPanel(
             ComponentType.POWER_SOURCE -> {
                 ParamSlider(
                     key = "${c.id}-voltage",
-                    title = "电源电压（推动电荷流动的劲儿）",
+                    title = "电源电压",
                     valueText = "${fmt(c.voltage)} V",
                     value = c.voltage.toFloat(),
                     range = 0f..24f,
@@ -2841,9 +2882,9 @@ private fun ParameterPanel(
                     }
                 }
                 Text(
-                    "送出的电流 ${resultCurrent?.let { fmt(abs(it)) } ?: "—"} A · " +
-                        "送出的功率 ${resultPower?.let { fmt(abs(it)) } ?: "—"} W" +
-                        "（初中实验常用 1.5–12 V）",
+                    "输出电流 ${resultCurrent?.let { fmt(abs(it)) } ?: "—"} A · " +
+                        "输出功率 ${resultPower?.let { fmt(abs(it)) } ?: "—"} W" +
+                        "（初中实验常用范围 1.5–12 V）",
                     color = LabColors.TextSecondary,
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -2851,7 +2892,7 @@ private fun ParameterPanel(
             ComponentType.RESISTOR -> {
                 ParamSlider(
                     key = "${c.id}-resistance",
-                    title = "电阻（阻碍电流的程度）",
+                    title = "电阻",
                     valueText = "${fmt(c.resistance)} Ω",
                     value = c.resistance.toFloat(),
                     range = 1f..100f,
@@ -2864,7 +2905,7 @@ private fun ParameterPanel(
                 }
                 Text(
                     "两端电压 ${resultVoltage?.let { fmt(abs(it)) } ?: "—"} V · " +
-                        "通过电流 ${resultCurrent?.let { fmt(abs(it)) } ?: "—"} A。电阻越大，电流越小。",
+                        "通过电流 ${resultCurrent?.let { fmt(abs(it)) } ?: "—"} A。电压不变时，电阻越大，电流越小。",
                     color = LabColors.TextSecondary,
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -2872,7 +2913,7 @@ private fun ParameterPanel(
             ComponentType.LAMP -> {
                 ParamSlider(
                     key = "${c.id}-ratedVoltage",
-                    title = "额定电压（正常工作时的电压）",
+                    title = "额定电压",
                     valueText = "${fmt(c.ratedVoltage)} V",
                     value = c.ratedVoltage.toFloat(),
                     range = 1f..24f,
@@ -2891,7 +2932,7 @@ private fun ParameterPanel(
                 }
                 ParamSlider(
                     key = "${c.id}-ratedPower",
-                    title = "额定功率（正常工作时的功率）",
+                    title = "额定功率",
                     valueText = "${fmt(c.ratedPower)} W",
                     value = c.ratedPower.toFloat(),
                     range = 0.5f..25f,
@@ -2914,10 +2955,10 @@ private fun ParameterPanel(
                     abs(resultPower) / c.ratedPower
                 } else 0.0
                 Text(
-                    "现在的功率 ${resultPower?.let { fmt(abs(it)) } ?: "—"} W，" +
+                    "当前功率 ${resultPower?.let { fmt(abs(it)) } ?: "—"} W，" +
                         "是额定功率的 ${(ratio * 100).toInt()}%" +
-                        "（功率越大灯越亮${if (ratio > 1.05) "，已经超过正常功率了！" else ""}）；" +
-                        "灯丝电阻（灯丝阻碍电流的程度）R=U额²/P额=${fmt(c.resistance)} Ω",
+                        "（实际功率越大，灯泡越亮${if (ratio > 1.05) "，已经超过正常功率了！" else ""}）；" +
+                        "灯丝电阻 R=U额²/P额=${fmt(c.resistance)} Ω",
                     color = if (ratio > 1.05) LabColors.Danger else LabColors.TextSecondary,
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -2925,9 +2966,9 @@ private fun ParameterPanel(
             ComponentType.RHEOSTAT -> {
                 ParamSlider(
                     key = "${c.id}-slider",
-                    title = "滑片位置（也可直接拖画布上的滑片）",
+                    title = "滑片位置（也可直接拖动滑片）",
                     valueText = "${(c.sliderPosition * 100).toInt()}% · " +
-                        "连进电路 ${fmt(c.maxResistance * c.sliderPosition)} Ω",
+                        "接入电路 ${fmt(c.maxResistance * c.sliderPosition)} Ω",
                     value = c.sliderPosition.toFloat(),
                     range = 0f..1f,
                     step = 0.05f,
@@ -2956,7 +2997,7 @@ private fun ParameterPanel(
                     }
                 }
                 Text(
-                    "连进电路的电阻 = 最大电阻 × 滑片位置；滑片一动，电流和电压马上重新算，面板和画布一起变。",
+                    "接入电路的电阻 = 最大电阻 × 滑片位置；滑片移动后电流与电压立即重新计算，面板与画布同步更新。",
                     color = LabColors.TextSecondary,
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -2968,11 +3009,11 @@ private fun ParameterPanel(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        if (c.closed) "开关合上了（电路通了）" else "开关断开了（电路不通）",
+                        if (c.closed) "开关闭合（电路接通）" else "开关断开（电路未接通）",
                         color = if (c.closed) LabColors.Primary else Tokens.Colors.WireIdle,
                         style = MaterialTheme.typography.bodyLarge
                     )
-                    LabChip(if (c.closed) "断开开关" else "合上开关") { onToggleSwitch() }
+                    LabChip(if (c.closed) "断开开关" else "闭合开关") { onToggleSwitch() }
                 }
             }
             ComponentType.AMMETER -> {
@@ -2980,7 +3021,7 @@ private fun ParameterPanel(
                     label = "电流表读数",
                     value = resultCurrent?.let { abs(it) },
                     unit = "A",
-                    rangeText = "量程 0–3 A（最多测 3 A），要一个接一个串在电路里；千万别并排接在电源两头，那样会短路。"
+                    rangeText = "量程 0–3 A，应串联接入被测电路；严禁并联在电源两端，否则会造成短路。"
                 )
             }
             ComponentType.VOLTMETER -> {
@@ -2988,11 +3029,11 @@ private fun ParameterPanel(
                     label = "电压表读数",
                     value = resultVoltage?.let { abs(it) },
                     unit = "V",
-                    rangeText = "量程 0–15 V（最多测 15 V），并排接在被测元件两头；它所在的那条路几乎没有电流。"
+                    rangeText = "量程 0–15 V，应并联在被测元件两端；通过电压表的电流近似为 0。"
                 )
             }
             ComponentType.WIRE -> Text(
-                "这是以前存的导线：它几乎不阻碍电流，把两个端子直接连通；现在连线请用「连线」拖端子。画布上的导线可以点选删掉。",
+                "这是旧存档中的导线元件：电阻近似为 0，直接连通两个端子；新建连接请使用「连线」拖动端子。画布上的导线可点选删除。",
                 color = LabColors.TextSecondary,
                 style = MaterialTheme.typography.bodyMedium
             )
@@ -3017,46 +3058,46 @@ private fun paramWarnings(
     shortCircuit: Boolean
 ): List<String> {
     val out = mutableListOf<String>()
-    if (shortCircuit) out += "电路短路了，读数先别信，先把短接的导线拆掉。"
+    if (shortCircuit) out += "电路短路，读数不可靠，请先拆除造成短接的导线。"
     when (c.type) {
         ComponentType.POWER_SOURCE -> {
-            if (c.voltage > 12.0) out += "电源电压 ${fmt(c.voltage)} V，比初中实验常用的（不超过 12 V）还大。"
-            if (c.voltage <= 0.0) out += "电源电压是 0，没有推动电荷的劲儿，电路不会通电。"
+            if (c.voltage > 12.0) out += "电源电压 ${fmt(c.voltage)} V，高于初中实验常用上限（12 V）。"
+            if (c.voltage <= 0.0) out += "电源电压为 0，电路中不会形成电流。"
             if (current != null && abs(current) > 3.0) {
-                out += "送出的电流 ${fmt(abs(current))} A 太大了，检查一下是不是短路了，或者电阻太小了。"
+                out += "输出电流 ${fmt(abs(current))} A 过大，请检查是否短路或电阻过小。"
             }
         }
         ComponentType.RESISTOR -> {
             if (power != null && abs(power) > 5.0) {
-                out += "电阻的功率 ${fmt(abs(power))} W 偏大，真做实验时会发热。"
+                out += "电阻功率 ${fmt(abs(power))} W 偏大，实际实验中会明显发热。"
             }
         }
         ComponentType.LAMP -> {
             if (power != null && c.ratedPower > 0.01 && abs(power) > c.ratedPower * 1.05) {
-                out += "实际功率 ${fmt(abs(power))} W 超过额定功率（正常工作时的功率）${fmt(c.ratedPower)} W，灯泡可能会烧坏。"
+                out += "实际功率 ${fmt(abs(power))} W 超过额定功率${fmt(c.ratedPower)} W，灯泡可能损坏。"
             }
             if (voltage != null && c.ratedVoltage > 0.01 &&
                 abs(voltage) > c.ratedVoltage * 1.2
             ) {
-                out += "灯泡两头电压 ${fmt(abs(voltage))} V，明显超过额定电压（正常工作时的电压）${fmt(c.ratedVoltage)} V。"
+                out += "灯泡两端电压 ${fmt(abs(voltage))} V，明显超过额定电压${fmt(c.ratedVoltage)} V。"
             }
         }
         ComponentType.RHEOSTAT -> {
             if (c.sliderPosition <= 0.001) {
-                out += "连进电路的电阻是 0，等于一根导线，小心别造成短路。"
+                out += "接入电路的电阻为 0，相当于导线，注意避免短路。"
             }
             if (current != null && abs(current) > 2.0) {
-                out += "通过滑动变阻器的电流 ${fmt(abs(current))} A 偏大（一般最多允许约 2 A）。"
+                out += "通过滑动变阻器的电流 ${fmt(abs(current))} A 偏大（一般允许电流约不超过 2 A）。"
             }
         }
         ComponentType.AMMETER -> {
             if (current != null && abs(current) > 3.0) {
-                out += "电流 ${fmt(abs(current))} A 超过电流表量程（最多测 3 A）。"
+                out += "电流 ${fmt(abs(current))} A 超过电流表量程（0–3 A）。"
             }
         }
         ComponentType.VOLTMETER -> {
             if (voltage != null && abs(voltage) > 15.0) {
-                out += "电压 ${fmt(abs(voltage))} V 超过电压表量程（最多测 15 V）。"
+                out += "电压 ${fmt(abs(voltage))} V 超过电压表量程（0–15 V）。"
             }
         }
         else -> Unit
@@ -3162,11 +3203,11 @@ private fun ParamSlider(
                     val parsed = text.toFloatOrNull()
                     val raw = parsed?.div(displayScale)
                     when {
-                        text.isBlank() -> inputError = "这里不能为空"
+                        text.isBlank() -> inputError = "不能为空"
                         parsed == null || raw == null || !raw.isFinite() ->
-                            inputError = "请填一个数字"
+                            inputError = "请输入数字"
                         raw < range.start || raw > range.endInclusive ->
-                            inputError = "只能填 ${fmt((range.start * displayScale).toDouble())}–" +
+                            inputError = "取值范围 ${fmt((range.start * displayScale).toDouble())}–" +
                                 "${fmt((range.endInclusive * displayScale).toDouble())} $unit"
                         else -> {
                             inputError = null
@@ -3384,7 +3425,7 @@ private fun ToolItem(
             maxLines = 1
         )
         Text(
-            if (isWireMode) "拖/点端子" else typeSpec(type),
+            if (isWireMode) "拖动/点选端子" else typeSpec(type),
             color = LabColors.TextTertiary,
             fontSize = 12.sp,
             maxLines = 1
@@ -3523,9 +3564,9 @@ private data class LabStatus(val text: String, val color: Color)
 
 /** 真实电路状态：由连接关系 + 引擎求解共同决定，不做预设。 */
 private fun circuitStatus(editor: EditorState, solution: CircuitSolution): LabStatus {
-    if (editor.components.isEmpty()) return LabStatus("还没连好", LabColors.TextTertiary)
+    if (editor.components.isEmpty()) return LabStatus("未连接完整", LabColors.TextTertiary)
     if (solution.fault == CircuitFault.SHORT_CIRCUIT) {
-        return LabStatus("⚠ 短路了", LabColors.Danger)
+        return LabStatus("⚠ 短路", LabColors.Danger)
     }
     val anyCurrent = solution.results.values.any {
         it.current.isFinite() && abs(it.current) > 1e-4
@@ -3535,22 +3576,22 @@ private fun circuitStatus(editor: EditorState, solution: CircuitSolution): LabSt
             .filter { it.type == ComponentType.POWER_SOURCE }
             .sumOf { abs(solution.results[it.id]?.power ?: 0.0) }
         return LabStatus(
-            if (totalPower > 0.01) "通电中 · ${fmt(totalPower)} W" else "通电中",
+            if (totalPower > 0.01) "通电 · ${fmt(totalPower)} W" else "通电",
             LabColors.Primary
         )
     }
     if (editor.components.none { it.type == ComponentType.POWER_SOURCE }) {
-        return LabStatus("还没有电源", LabColors.TextSecondary)
+        return LabStatus("尚无电源", LabColors.TextSecondary)
     }
     val openSwitch = editor.components.any {
         it.type == ComponentType.SWITCH && !it.closed
     }
     val unconnected = editor.unconnectedTerminals().size
     return when {
-        openSwitch && unconnected == 0 -> LabStatus("断开 · 开关没合上", Tokens.Colors.WireIdle)
-        unconnected > 0 -> LabStatus("还没连完整 · $unconnected 个端子没接", Tokens.Colors.WireIdle)
-        openSwitch -> LabStatus("断开 · 开关没合上", Tokens.Colors.WireIdle)
-        else -> LabStatus("连好了 · 还没通电", LabColors.Secondary)
+        openSwitch && unconnected == 0 -> LabStatus("断开 · 开关未闭合", Tokens.Colors.WireIdle)
+        unconnected > 0 -> LabStatus("未连接完整 · $unconnected 个端子未连接", Tokens.Colors.WireIdle)
+        openSwitch -> LabStatus("断开 · 开关未闭合", Tokens.Colors.WireIdle)
+        else -> LabStatus("已连接 · 未通电", LabColors.Secondary)
     }
 }
 
@@ -3698,13 +3739,13 @@ private fun typeName(type: ComponentType): String = when (type) {
 
 private fun typeSpec(type: ComponentType): String = when (type) {
     ComponentType.POWER_SOURCE -> "默认 6 V"
-    ComponentType.SWITCH -> "合上/断开"
+    ComponentType.SWITCH -> "闭合/断开"
     ComponentType.RESISTOR -> "默认 10 Ω"
     ComponentType.LAMP -> "6 V · 3 W"
     ComponentType.RHEOSTAT -> "0–20 Ω"
-    ComponentType.AMMETER -> "最多测 3 A"
-    ComponentType.VOLTMETER -> "最多测 15 V"
-    ComponentType.WIRE -> "几乎不阻碍电流"
+    ComponentType.AMMETER -> "量程 0–3 A"
+    ComponentType.VOLTMETER -> "量程 0–15 V"
+    ComponentType.WIRE -> "电阻近似为 0"
 }
 
 private fun typeAccent(type: ComponentType): Color = when (type) {

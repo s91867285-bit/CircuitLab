@@ -64,42 +64,42 @@ object AIQuotaService {
 
     fun unsupportedFor(config: AIConfig): QuotaResult.Unsupported = when (config.provider) {
         AIProviderType.GEMINI -> QuotaResult.Unsupported(
-            "Gemini 这里查不到还剩多少：要到 Google AI Studio 里看（那里按每分钟、每天能用多少次来算）。下面是这台手机上用过多少次的记录。",
+            "Gemini 不提供余额查询接口，额度请在 Google AI Studio 查看（按每分钟/每日请求限额计算）。以下为本机用量统计。",
             GEMINI_QUOTA_URL,
-            "打开 AI Studio 看还剩多少"
+            "打开 AI Studio 查看额度"
         )
         AIProviderType.DOUBAO -> QuotaResult.Unsupported(
-            "豆包/火山引擎还剩多少，要用火山账号另外查，这里查不了。下面是这台手机上用过多少次的记录。"
+            "豆包/火山引擎额度需通过火山引擎账号查询，此处不支持。以下为本机用量统计。"
         )
         AIProviderType.CLAUDE -> QuotaResult.Unsupported(
-            "Claude 这里查不到还剩多少（要用管理员的钥匙到官网看）。下面是这台手机上用过多少次的记录。"
+            "Claude 不提供普通 API Key 的额度查询（需管理员密钥在官网查看）。以下为本机用量统计。"
         )
         AIProviderType.OPENAI_COMPATIBLE -> QuotaResult.Unsupported(
-            "OpenAI 这里查不到还剩多少（要用管理员的钥匙到官网看）。下面是这台手机上用过多少次的记录。"
+            "OpenAI 不提供普通 API Key 的额度查询（需管理员密钥在官网查看）。以下为本机用量统计。"
         )
         else -> QuotaResult.Unsupported(
-            "这一家这里查不到还剩多少。下面是这台手机上用过多少次的记录。"
+            "该服务商不支持额度查询。以下为本机用量统计。"
         )
     }
 
     suspend fun fetchQuota(config: AIConfig): QuotaResult {
         if (!supportsBalance(config)) return unsupportedFor(config)
-        if (config.apiKey.isBlank()) return QuotaResult.Failure("还没填 API Key（AI 服务的钥匙），查不了还剩多少")
+        if (config.apiKey.isBlank()) return QuotaResult.Failure("未填写 API Key，无法查询额度")
         return try {
             withContext(Dispatchers.IO) { fetchDeepSeekBalance(config) }
         } catch (e: AIError) {
-            QuotaResult.Failure(e.message ?: "没查到，再试一次")
+            QuotaResult.Failure(e.message ?: "查询失败，请重试")
         } catch (e: IOException) {
             QuotaResult.Failure(
                 when (e) {
-                    is UnknownHostException -> "网络不通，检查一下再试"
-                    is SocketTimeoutException -> "等太久了，检查一下网络再试"
-                    is SSLException -> "网络连接不安全或连不上，检查一下网络和手机时间"
-                    else -> "网络不通，检查一下再试"
+                    is UnknownHostException -> "网络连接失败，请检查后重试"
+                    is SocketTimeoutException -> "请求超时，请检查网络后重试"
+                    is SSLException -> "TLS 连接失败，请检查网络与设备时间"
+                    else -> "网络连接失败，请检查后重试"
                 }
             )
         } catch (e: Exception) {
-            QuotaResult.Failure("没查到，再试一次")
+            QuotaResult.Failure("查询失败，请重试")
         }
     }
 
@@ -119,17 +119,17 @@ object AIQuotaService {
                 throw AIError.Http(
                     response.code,
                     when (response.code) {
-                        401, 403 -> "钥匙不对（检查一下 API Key，也就是 AI 服务的钥匙）"
-                        429 -> "问得太勤了，等一会儿再查"
-                        in 500..599 -> "AI 那边暂时出问题了，等一会儿再查"
-                        else -> "这次没查成，再试一次"
+                        401, 403 -> "API Key 无效，请检查"
+                        429 -> "请求过于频繁，请稍后查询"
+                        in 500..599 -> "AI 服务暂时异常，请稍后查询"
+                        else -> "查询失败，请重试"
                     }
                 )
             }
-            val body = response.body ?: throw AIError.Parse("没查到还剩多少，再试一次")
+            val body = response.body ?: throw AIError.Parse("额度查询失败，请重试")
             val source = body.source()
             source.request(MAX_QUOTA_BYTES + 1)
-            if (source.buffer.size > MAX_QUOTA_BYTES) throw AIError.Parse("回的话太长了，没读完，再试一次")
+            if (source.buffer.size > MAX_QUOTA_BYTES) throw AIError.Parse("响应过长，读取未完成，请重试")
             return parseDeepSeekBalance(source.buffer.readUtf8(), System.currentTimeMillis())
         }
     }
@@ -139,7 +139,7 @@ object AIQuotaService {
         val json = try {
             JSONObject(raw)
         } catch (e: Exception) {
-            throw AIError.Parse("回的话没看懂，没查到还剩多少，再试一次")
+            throw AIError.Parse("响应无法解析，额度查询失败，请重试")
         }
         val infos = mutableListOf<BalanceInfo>()
         val array = json.optJSONArray("balance_infos")
@@ -154,7 +154,7 @@ object AIQuotaService {
                 )
             }
         }
-        if (infos.isEmpty()) throw AIError.Parse("没查到还剩多少，再试一次")
+        if (infos.isEmpty()) throw AIError.Parse("额度查询失败，请重试")
         return QuotaResult.Balance(
             isAvailable = json.optBoolean("is_available", false),
             infos = infos,

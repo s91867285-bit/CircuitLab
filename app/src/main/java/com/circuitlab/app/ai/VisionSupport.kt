@@ -93,19 +93,19 @@ object VisionSupport {
     /** 当前服务商可用的视觉模型建议（供引导文案，名称以各服务商控制台为准）。 */
     fun suggestions(provider: AIProviderType): String = when (provider) {
         AIProviderType.DEEPSEEK ->
-            "DeepSeek 官方的 AI 还看不了图片，没法认电路图。请到「AI设置」换一个能看图片的，" +
-                "比如 Gemini（gemini-2.5-flash）、豆包、gpt-4o-mini 或 Claude"
+            "DeepSeek 官方模型不支持图像输入，无法识别电路图。请在「AI 设置」中更换支持视觉输入的模型，" +
+                "如 Gemini（gemini-2.5-flash）、豆包、gpt-4o-mini 或 Claude"
         AIProviderType.DOUBAO ->
-            "请先在火山方舟开通能看图片的 AI（比如 doubao-seed-1-6-vision），" +
-                "把开通后给的名字、或 ep- 开头的编号，填到「AI设置」里"
+            "请先在火山方舟开通支持视觉输入的模型（如 doubao-seed-1-6-vision），" +
+                "将模型名称或接入点 ID（ep- 开头）填入「AI 设置」"
         AIProviderType.GEMINI ->
-            "请到「AI设置」换一个能看图片的 Gemini，比如 gemini-2.5-flash / gemini-2.5-flash-lite"
+            "请在「AI 设置」中更换支持视觉输入的 Gemini 模型，如 gemini-2.5-flash / gemini-2.5-flash-lite"
         AIProviderType.CLAUDE ->
-            "请到「AI设置」换一个能看图片的 Claude，比如 claude-3-5-sonnet / claude-3-5-haiku 或更新的"
+            "请在「AI 设置」中更换支持视觉输入的 Claude 模型，如 claude-3-5-sonnet / claude-3-5-haiku 或更新版本"
         AIProviderType.OPENAI_COMPATIBLE ->
-            "请到「AI设置」换一个能看图片的，比如 gpt-4o-mini / gpt-4o / gpt-4.1（gpt-3.5 只能看文字，看不了图）"
+            "请在「AI 设置」中更换支持视觉输入的模型，如 gpt-4o-mini / gpt-4o / gpt-4.1（gpt-3.5 仅支持文本）"
         AIProviderType.CUSTOM ->
-            "请确认填的这个 AI 能看图片，比如 qwen-vl、glm-4v、gpt-4o-mini 这样的"
+            "请确认所填模型支持视觉输入，如 qwen-vl、glm-4v、gpt-4o-mini"
     }
 
     /**
@@ -114,8 +114,8 @@ object VisionSupport {
      */
     fun blockMessage(provider: AIProviderType, model: String, baseUrl: String): String? {
         if (verdict(provider, model, baseUrl) != VisionVerdict.UNSUPPORTED) return null
-        return "现在选的这个 AI「${model.trim().ifBlank { "（还没填）" }}」看不了图片，电路图发过去也认不出来，所以先没发。" +
-            suggestions(provider) + "。也可以先自己动手搭电路。"
+        return "当前模型「${model.trim().ifBlank { "（未填写）" }}」不支持图像输入，未发送电路图。" +
+            suggestions(provider) + "。也可先手动搭建电路。"
     }
 
     /** 服务端 400 错误信息是否像「模型不支持图片」，用于把笼统 400 翻译成换模型引导。 */

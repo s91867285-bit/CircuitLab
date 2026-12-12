@@ -67,7 +67,7 @@ class DynamicAnalyzerTextTest {
             groundNodeId = "gnd"
         )
         val lines = DynamicAnalyzer.analyzeStructure(circuit)
-        assertTrue(lines.any { it.contains("开关已闭合") || it.contains("开关闭合") })
+        assertTrue(lines.any { it.contains("开关闭合") || it.contains("开关闭合") })
         assertFalse(lines.any { it.contains("开关开关") })
         assertFalse(lines.any { it.contains("电流表电流表") })
     }

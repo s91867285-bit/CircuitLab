@@ -69,17 +69,17 @@ data class AIResponse(val text: String, val model: String)
  * message 不含 API Key 与完整响应体；服务端摘要经 [sanitizeServerMessage] 脱敏截断。
  */
 sealed class AIError(message: String) : Exception(message) {
-    class Disabled : AIError("AI 还没打开：先去「AI设置」打开开关，或者自己动手搭电路")
-    class NoKey : AIError("还没设置好 AI：先去「AI设置」里填一下，或者自己动手搭电路")
+    class Disabled : AIError("AI 未启用：请在「AI 设置」中开启，或手动搭建电路")
+    class NoKey : AIError("AI 配置不完整：请在「AI 设置」中补全配置，或手动搭建电路")
     class InvalidConfig(msg: String) : AIError(msg)
     class VisionUnsupported(msg: String) : AIError(msg)
     class Network(msg: String) : AIError(msg)
-    class Timeout(msg: String = "等太久了还没回话：检查一下网络再试，或者自己动手搭电路") :
+    class Timeout(msg: String = "请求超时：请检查网络后重试，或手动搭建电路") :
         AIError(msg)
     class Http(val code: Int, msg: String, val serverMessage: String? = null) :
         AIError(msg)
     class Parse(msg: String) : AIError(msg)
-    class RateLimited : AIError("问得太勤了，先等一会儿再试")
+    class RateLimited : AIError("请求过于频繁，请稍后重试")
     class Unexpected(msg: String) : AIError(msg)
 }
 
@@ -134,8 +134,8 @@ private fun post(
     request: AIRequest
 ): String {
     val httpUrl = url.toHttpUrlOrNull()
-        ?: throw AIError.InvalidConfig("AI 设置里的网址好像不对，先去「AI设置」检查一下")
-    validateHttpUrl(httpUrl)?.let { throw AIError.InvalidConfig("AI 设置里的网址好像不对，先去「AI设置」检查一下") }
+        ?: throw AIError.InvalidConfig("Base URL 无效，请在「AI 设置」中检查")
+    validateHttpUrl(httpUrl)?.let { throw AIError.InvalidConfig("Base URL 无效，请在「AI 设置」中检查") }
     val builder = Request.Builder().url(httpUrl).post(body.toString().toRequestBody(JSON_MEDIA))
     headers.forEach { (k, v) -> builder.addHeader(k, v) }
     client.newCall(builder.build()).execute().use { response ->
@@ -147,12 +147,12 @@ private fun post(
                 serverMessage
             )
         }
-        val responseBody = response.body ?: throw AIError.Parse("AI 没回话，再试一次吧")
+        val responseBody = response.body ?: throw AIError.Parse("AI 无响应，请重试")
         val source = responseBody.source()
         // 先请求上限+1 字节，超限直接判失败，不把整包读进内存。
         source.request(MAX_RESPONSE_BYTES + 1)
         if (source.buffer.size > MAX_RESPONSE_BYTES) {
-            throw AIError.Parse("AI 回的话太长了，没读完，再试一次吧")
+            throw AIError.Parse("AI 响应过长，读取未完成，请重试")
         }
         return source.buffer.readUtf8()
     }
@@ -212,21 +212,21 @@ internal fun httpErrorMessage(
     val base = when (code) {
         400 -> when {
             request.hasImage && VisionSupport.looksLikeVisionRejection(serverMessage) ->
-                "现在选的这个 AI 还看不了图片。" +
+                "当前模型不支持图像输入。" +
                     VisionSupport.suggestions(config.provider)
             request.hasImage ->
-                "这次没发成功，可能是现在选的 AI 看不了图片。" +
-                    VisionSupport.suggestions(config.provider) + "。也可以先自己动手搭电路。"
-            else -> "这次没发成功，先去「AI设置」检查一下填得对不对，再试一次"
+                "发送失败，可能是当前模型不支持图像输入。" +
+                    VisionSupport.suggestions(config.provider) + "。也可先手动搭建电路。"
+            else -> "发送失败，请在「AI 设置」中检查配置后重试"
         }
-        401, 403 -> "AI 的钥匙不对，或者还没开通：先去「AI设置」检查一下"
-        404 -> "找不到这个 AI 服务：先去「AI设置」检查一下填得对不对"
-        408 -> "等太久了还没回话，检查一下网络再试"
-        413 -> "图片太大了，换一张小一点的图再试"
-        422 -> "这次发的内容 AI 没收下，先去「AI设置」检查一下再试"
-        429 -> "问得太勤了，或者额度用完了：等一会儿再试，或者先去「AI设置」看看额度"
-        in 500..599 -> "AI 那边暂时出问题了，等一会儿再试"
-        else -> "这次没发成功，再试一次；还不行就去「AI设置」检查一下"
+        401, 403 -> "API Key 无效或服务未开通：请在「AI 设置」中检查"
+        404 -> "未找到该 AI 服务（HTTP 404）：请在「AI 设置」中检查 Base URL 与模型名称"
+        408 -> "请求超时，请检查网络后重试"
+        413 -> "图片过大（HTTP 413），请选择较小的图片重试"
+        422 -> "请求内容被拒绝，请在「AI 设置」中检查配置后重试"
+        429 -> "请求过于频繁或额度已用完（HTTP 429）：请稍后重试，或在「AI 设置」中查看额度"
+        in 500..599 -> "AI 服务暂时异常，请稍后重试"
+        else -> "发送失败，请重试；仍失败请在「AI 设置」中检查配置"
     }
     return base
 }
@@ -250,7 +250,7 @@ private fun parseResponse(raw: String, extract: (JSONObject) -> AIResponse): AIR
     } catch (e: AIError) {
         throw e
     } catch (e: Exception) {
-        throw AIError.Parse("AI 回的话没看懂，再试一次吧")
+        throw AIError.Parse("AI 响应无法解析，请重试")
     }
 
 /** 200 响应里也可能藏 error 对象（部分兼容端点），先统一拦截。 */
@@ -259,7 +259,7 @@ private fun throwIfErrorBody(j: JSONObject) {
     val msg = err.optString("message").takeIf { it.isNotBlank() }
         ?: err.optString("msg").takeIf { it.isNotBlank() }
     if (msg != null) {
-        throw AIError.Parse("AI 那边说这次不行，再试一次；还不行就去「AI设置」检查一下")
+        throw AIError.Parse("AI 服务拒绝了本次请求，请重试；仍失败请在「AI 设置」中检查配置")
     }
 }
 
@@ -384,9 +384,9 @@ internal fun buildClaudeBody(config: AIConfig, request: AIRequest): JSONObject {
 internal fun parseOpenAiResponse(j: JSONObject, fallbackModel: String): AIResponse {
     throwIfErrorBody(j)
     val choice = j.optJSONArray("choices")?.optJSONObject(0)
-        ?: throw AIError.Parse("AI 没回话，再试一次吧")
+        ?: throw AIError.Parse("AI 无响应，请重试")
     val message = choice.optJSONObject("message")
-        ?: throw AIError.Parse("AI 没回话，再试一次吧")
+        ?: throw AIError.Parse("AI 无响应，请重试")
     val refusal = message.optString("refusal").takeIf { it.isNotBlank() }
     val content = message.opt("content")
     val text = when (content) {
@@ -404,12 +404,12 @@ internal fun parseOpenAiResponse(j: JSONObject, fallbackModel: String): AIRespon
     if (text.isBlank()) {
         when {
             refusal != null -> throw AIError.Parse(
-                "AI 不愿意看这道题，换一张图再试，或者自己动手搭电路"
+                "AI 拒绝处理该题目，请更换图片重试，或手动搭建电路"
             )
             choice.optString("finish_reason") == "length" -> throw AIError.Parse(
-                "AI 的话还没说完就停了：先去「AI设置」把「一次最多说多长」调大一点，再试"
+                "AI 输出被截断：请在「AI 设置」中调大最大输出长度（Max Tokens）后重试"
             )
-            else -> throw AIError.Parse("AI 没回话，再试一次吧")
+            else -> throw AIError.Parse("AI 无响应，请重试")
         }
     }
     return AIResponse(text, j.optString("model", fallbackModel))
@@ -422,8 +422,8 @@ internal fun parseGeminiResponse(j: JSONObject, fallbackModel: String): AIRespon
     val candidate = j.optJSONArray("candidates")?.optJSONObject(0)
     if (candidate == null) {
         throw AIError.Parse(
-            if (blockReason != null) "这张图 AI 不愿意看，换一张清晰的图再试"
-            else "AI 没回话，再试一次吧"
+            if (blockReason != null) "AI 拒绝处理该图片，请更换清晰图片重试"
+            else "AI 无响应，请重试"
         )
     }
     val respParts = candidate.optJSONObject("content")?.optJSONArray("parts")
@@ -440,12 +440,12 @@ internal fun parseGeminiResponse(j: JSONObject, fallbackModel: String): AIRespon
     if (text.isBlank()) {
         when (candidate.optString("finishReason")) {
             "MAX_TOKENS" -> throw AIError.Parse(
-                "AI 的话还没说完就停了：先去「AI设置」把「一次最多说多长」调大一点，再试"
+                "AI 输出被截断：请在「AI 设置」中调大最大输出长度（Max Tokens）后重试"
             )
             "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST" -> throw AIError.Parse(
-                "这张图 AI 不愿意看，换一张清晰的图再试"
+                "AI 拒绝处理该图片，请更换清晰图片重试"
             )
-            else -> throw AIError.Parse("AI 没回话，再试一次吧")
+            else -> throw AIError.Parse("AI 无响应，请重试")
         }
     }
     return AIResponse(text, fallbackModel)
@@ -454,7 +454,7 @@ internal fun parseGeminiResponse(j: JSONObject, fallbackModel: String): AIRespon
 internal fun parseClaudeResponse(j: JSONObject, fallbackModel: String): AIResponse {
     throwIfErrorBody(j)
     val blocks = j.optJSONArray("content")
-        ?: throw AIError.Parse("AI 没回话，再试一次吧")
+        ?: throw AIError.Parse("AI 无响应，请重试")
     val text = buildString {
         for (i in 0 until blocks.length()) {
             val block = blocks.optJSONObject(i) ?: continue
@@ -463,9 +463,9 @@ internal fun parseClaudeResponse(j: JSONObject, fallbackModel: String): AIRespon
     }
     if (text.isBlank()) {
         if (j.optString("stop_reason") == "max_tokens") {
-            throw AIError.Parse("AI 的话还没说完就停了：先去「AI设置」把「一次最多说多长」调大一点，再试")
+            throw AIError.Parse("AI 输出被截断：请在「AI 设置」中调大最大输出长度（Max Tokens）后重试")
         }
-        throw AIError.Parse("AI 没回话，再试一次吧")
+        throw AIError.Parse("AI 无响应，请重试")
     }
     return AIResponse(text, j.optString("model", fallbackModel))
 }
@@ -614,7 +614,7 @@ object AIService {
     }
 
     fun config(): AIConfig =
-        AIConfigStore(app ?: throw IllegalStateException("AI 还没准备好，先自己动手搭电路")).load()
+        AIConfigStore(app ?: throw IllegalStateException("AI 尚未配置完成，请先手动搭建电路")).load()
 
     private fun provider(c: AIConfig): AIProvider = when (c.provider) {
         AIProviderType.GEMINI -> GeminiProvider()
@@ -630,9 +630,9 @@ object AIService {
         if (!c.enabled) throw AIError.Disabled()
         if (c.apiKey.isBlank()) throw AIError.NoKey()
         if (c.model.isBlank()) throw AIError.InvalidConfig(
-            "AI 设置还没填完整：先去「AI设置」填一下，或者自己动手搭电路"
+            "AI 配置不完整：请在「AI 设置」中补全，或手动搭建电路"
         )
-        validateBaseUrl(c.baseUrl)?.let { throw AIError.InvalidConfig("AI 设置还没填对：先去「AI设置」检查一下，或者自己动手搭电路") }
+        validateBaseUrl(c.baseUrl)?.let { throw AIError.InvalidConfig("AI 配置有误：请在「AI 设置」中检查，或手动搭建电路") }
         if (request.hasImage) {
             VisionSupport.blockMessage(c.provider, c.model, c.baseUrl)
                 ?.let { throw AIError.VisionUnsupported(it) }
@@ -714,12 +714,12 @@ object AIService {
                 } catch (e: Exception) {
                     // 非网络异常不再伪装成「网络请求失败」，保留类型便于定位。
                     throw AIError.Unexpected(
-                        "AI 这次没成功，再试一次；还不行就去「AI设置」检查一下，或者自己动手搭电路"
+                        "AI 请求失败，请重试；仍失败请在「AI 设置」中检查配置，或手动搭建电路"
                     )
                 }
             }
             @Suppress("UNREACHABLE_CODE")
-            throw AIError.Network("网络不通，检查一下再试")
+            throw AIError.Network("网络连接失败，请检查后重试")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -750,7 +750,7 @@ object AIService {
         val probe = AIRequest("只回复 OK", "连接测试", false)
         return try {
             if (config.apiKey.isBlank()) throw AIError.NoKey()
-            if (config.model.isBlank()) throw AIError.InvalidConfig("还没填模型（选哪个 AI）：填好再测试")
+            if (config.model.isBlank()) throw AIError.InvalidConfig("未填写模型名称：填写后测试")
             validateBaseUrl(config.baseUrl)?.let { throw AIError.InvalidConfig(it) }
             val sanitized = config.sanitized()
             val r = withTimeout(sanitized.timeoutSec * 1000 + 20_000) {
@@ -773,17 +773,17 @@ object AIService {
             Result.failure(AIError.Network(networkCategory(e)))
         } catch (e: Exception) {
             Result.failure(
-                AIError.Unexpected("没连上：检查一下网络和上面的填写，再试一次")
+                AIError.Unexpected("连接失败：请检查网络与上方配置后重试")
             )
         }
     }
 
     /** 网络异常分类（纯函数可单测）：只报分类，不把异常原文（可能含 URL）带进 UI。 */
     internal fun networkCategory(e: IOException): String = when (e) {
-        is UnknownHostException -> "网络不通，检查一下再试"
-        is SocketTimeoutException -> "等太久了还没回话：检查一下网络再试"
-        is SSLException -> "网络连接不安全或连不上：检查一下网络和手机时间，再试"
-        else -> "网络不通，检查一下再试"
+        is UnknownHostException -> "网络连接失败，请检查后重试"
+        is SocketTimeoutException -> "请求超时：请检查网络后重试"
+        is SSLException -> "TLS 连接失败：请检查网络与设备时间后重试"
+        else -> "网络连接失败，请检查后重试"
     }
 
     fun cancelAll() {

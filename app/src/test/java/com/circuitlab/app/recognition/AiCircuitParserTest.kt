@@ -49,15 +49,15 @@ class AiCircuitParserTest {
         assertNull(r.circuit)
         assertTrue(r.parseFailed)
         assertEquals("OCR文字", r.problemText)
-        assertTrue(r.uncertainties.any { it.contains("识别没成功") })
-        assertTrue(r.uncertainties.any { it.contains("自己动手搭电路") })
+        assertTrue(r.uncertainties.any { it.contains("识别失败") })
+        assertTrue(r.uncertainties.any { it.contains("手动搭建电路") })
     }
 
     @Test fun parseEmptyComponentsFailsExplicitly() {
         val r = AiCircuitParser.parseJson("""{"components":[],"uncertainties":["图太糊"]}""")
         assertNull(r.circuit)
         assertTrue(r.parseFailed)
-        assertTrue(r.uncertainties.any { it.contains("一个元件都没认出来") })
+        assertTrue(r.uncertainties.any { it.contains("未识别出任何元件") })
     }
 
     @Test fun parseUnitStringsAndPercentAndSynonyms() {
@@ -116,9 +116,9 @@ class AiCircuitParserTest {
         assertEquals(2, r.circuit!!.components.size)
         assertNotNull(r.circuit.component("R1-2"))
         assertTrue(r.uncertainties.any { it.contains("重复") })
-        assertTrue(r.uncertainties.any { it.contains("没认出来是什么") })
-        assertTrue(r.uncertainties.any { it.contains("两头没接完整") })
-        assertTrue(r.uncertainties.any { it.contains("没认出电源") })
+        assertTrue(r.uncertainties.any { it.contains("未能识别") })
+        assertTrue(r.uncertainties.any { it.contains("两端连接不完整") })
+        assertTrue(r.uncertainties.any { it.contains("未识别出电源") })
     }
 
     @Test fun parseTrailingCommas() {

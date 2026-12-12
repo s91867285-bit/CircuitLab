@@ -1,6 +1,11 @@
 package com.circuitlab.app.ui.records
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -76,7 +81,7 @@ fun RecordsScreen(
     onDeleteProblem: (ProblemEntity) -> Unit = {},
     onStudyRecordClick: (StudyRecordEntity) -> Unit = {},
     onBack: (() -> Unit)? = null,
-    // 空状态行动（如去拍照分析）；未接线时回退到 onBack（返回），不留假按钮
+    // 空状态行动（如拍照分析）；未接线时回退到 onBack（返回），不留假按钮
     onEmptyAction: (() -> Unit)? = null
 ) {
     var tab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
@@ -91,12 +96,15 @@ fun RecordsScreen(
 
     val current = reviewing
     if (current != null) {
-        ProblemReview(
-            problem = current,
-            modifier = modifier,
-            onBack = { reviewing = null },
-            onToggleFavorite = { runCatching { onToggleFavorite(current) } }
-        )
+        // 详情二级页：统一弹性转场入场（与实验室/设置二级页同参数）
+        ElasticSecondaryEnter(pageKey = current.id, direction = 1) {
+            ProblemReview(
+                problem = current,
+                modifier = modifier,
+                onBack = { reviewing = null },
+                onToggleFavorite = { runCatching { onToggleFavorite(current) } }
+            )
+        }
         return
     }
 
@@ -104,7 +112,7 @@ fun RecordsScreen(
         // 56dp 统一标题栏（AppTopBar，返回区 ≥44dp）
         AppTopBar(
             title = "记录",
-            subtitle = "做过的题、收藏的题和学习记录",
+            subtitle = "历史题目、收藏题目与学习记录",
             onBack = onBack,
             accent = accent,
             modifier = Modifier.zIndex(2f)
@@ -152,9 +160,9 @@ fun RecordsScreen(
         when (tab) {
             0 -> ProblemList(
                 problems = history,
-                emptyTitle = "还没有做过的题",
-                emptyDesc = "做过的题会出现在这里，可以回头再看一遍讲解。",
-                emptyActionLabel = if (onEmptyAction != null) "去拍照分析" else if (onBack != null) "返回" else null,
+                emptyTitle = "尚无历史题目",
+                emptyDesc = "已完成的题目将显示在这里，可回看讲解。",
+                emptyActionLabel = if (onEmptyAction != null) "拍照分析" else if (onBack != null) "返回" else null,
                 onEmptyAction = onEmptyAction ?: onBack,
                 onClick = { reviewing = it; onProblemClick(it) },
                 onToggleFavorite = onToggleFavorite,
@@ -162,10 +170,10 @@ fun RecordsScreen(
             )
             1 -> ProblemList(
                 problems = favorites,
-                emptyTitle = "还没有收藏的题",
-                emptyDesc = "收藏的重点题会出现在这里，可以反复看。",
+                emptyTitle = "尚无收藏题目",
+                emptyDesc = "收藏的重点题目将显示在这里。",
                 emptyActionLabel = if (history.isNotEmpty()) "查看历史题目"
-                    else if (onEmptyAction != null) "去拍照分析" else if (onBack != null) "返回" else null,
+                    else if (onEmptyAction != null) "拍照分析" else if (onBack != null) "返回" else null,
                 onEmptyAction = if (history.isNotEmpty()) ({ tab = 0 }) else (onEmptyAction ?: onBack),
                 onClick = { reviewing = it; onProblemClick(it) },
                 onToggleFavorite = onToggleFavorite,
@@ -174,8 +182,8 @@ fun RecordsScreen(
             else -> {
                 if (studyRecords.isEmpty()) {
                     EmptyState(
-                        "还没有学习记录", "学过什么、练过什么，会记在这里。",
-                        actionLabel = if (onEmptyAction != null) "去拍照分析" else if (onBack != null) "返回" else null,
+                        "尚无学习记录", "学习与练习记录将显示在这里。",
+                        actionLabel = if (onEmptyAction != null) "拍照分析" else if (onBack != null) "返回" else null,
                         onAction = onEmptyAction ?: onBack
                     )
                 } else {
@@ -349,7 +357,7 @@ private fun ProblemReview(
         if (shownCircuit != null) {
             GlassCard(Modifier.fillMaxWidth()) {
                 Column {
-                    Text("电路里有什么", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
+                    Text("电路元件", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
                     Spacer(Modifier.height(6.dp))
                     shownCircuit.components.take(200).forEach { c ->
                         Text(
@@ -363,9 +371,9 @@ private fun ProblemReview(
         }
         val shownSteps = steps
         if (shownSteps != null && shownSteps.isEmpty()) {
-            EmptyState("还没有讲解", "这道题保存的时候，还没有生成一步步的讲解。")
+            EmptyState("尚无讲解", "该题保存时尚未生成分步讲解。")
         } else {
-            SectionTitle("一步步讲解（回看）")
+            SectionTitle("分步讲解（回看）")
             shownSteps.orEmpty().forEach { step ->
                 GlassCard(Modifier.fillMaxWidth()) {
                     Column {
@@ -395,4 +403,39 @@ private fun formatTime(millis: Long): String =
     // 极端时间戳（损坏数据）格式化可能抛错，降级为占位文案
     runCatching {
         timeFormat.get()!!.format(Date(millis.coerceIn(0L, 4_102_444_800_000L))) // 1970..2100
-    }.getOrDefault("不知道是什么时候")
+    }.getOrDefault("时间未知")
+
+/**
+ * 二级页弹性入场（记录详情）：弹簧进度同源驱动整页滑入/淡入/微缩放
+ * 与内容滞后错峰，参数与 MainActivity SecondaryPageHost 一致
+ * （进入阻尼 0.78 微过冲）；进度只在绘制期读，逐帧不重组内容。
+ */
+@Composable
+private fun ElasticSecondaryEnter(pageKey: Long, direction: Int, content: @Composable () -> Unit) {
+    val progress = remember(pageKey) { Animatable(0f) }
+    LaunchedEffect(pageKey) {
+        progress.animateTo(1f, spring(dampingRatio = 0.78f, stiffness = 320f))
+    }
+    val dir = if (direction < 0) -1 else 1
+    Box(
+        Modifier.fillMaxSize().graphicsLayer {
+            val p = progress.value
+            alpha = p.coerceIn(0f, 1f)
+            translationX = dir * (1f - p) * size.width * 0.16f
+            val scale = 0.965f + 0.035f * p
+            scaleX = scale
+            scaleY = scale
+        }
+    ) {
+        Box(
+            Modifier.fillMaxSize().graphicsLayer {
+                val q = ((progress.value - 0.15f) / 0.85f).coerceIn(0f, 1f)
+                alpha = 0.25f + 0.75f * q
+                translationX = dir * (1f - q) * size.width * 0.035f
+                translationY = (1f - q) * 10f * density
+            }
+        ) {
+            key(pageKey) { content() }
+        }
+    }
+}

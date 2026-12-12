@@ -15,7 +15,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
  * 服务商枚举 + 配置数据类 + EncryptedSharedPreferences 安全存储 + Base URL 校验。
  */
 enum class AIProviderType(val displayName: String, val defaultBaseUrl: String, val defaultModel: String) {
-    OPENAI_COMPATIBLE("OpenAI（兼容的也能用）", "https://api.openai.com/v1", "gpt-4o-mini"),
+    OPENAI_COMPATIBLE("OpenAI（兼容接口）", "https://api.openai.com/v1", "gpt-4o-mini"),
     DEEPSEEK("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
     DOUBAO("豆包/火山引擎", "https://ark.cn-beijing.volces.com/api/v3", ""),
     GEMINI("Gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-3.5-flash-lite"),
@@ -208,16 +208,16 @@ class AIConfigStore(context: Context) {
  */
 fun validateBaseUrl(baseUrl: String): String? {
     val trimmed = baseUrl.trim()
-    if (trimmed.isEmpty()) return "Base URL（AI 服务的网址）还没填"
-    val url = trimmed.toHttpUrlOrNull() ?: return "Base URL（AI 服务的网址）写得不对，检查一下"
+    if (trimmed.isEmpty()) return "Base URL 未填写"
+    val url = trimmed.toHttpUrlOrNull() ?: return "Base URL 格式不正确"
     return validateHttpUrl(url)
 }
 
 internal fun validateHttpUrl(url: HttpUrl): String? = when {
-    url.scheme != "https" -> "Base URL（AI 服务的网址）要以 https:// 开头"
+    url.scheme != "https" -> "Base URL 须以 https:// 开头"
     url.username.isNotEmpty() || url.password.isNotEmpty() ->
-        "Base URL（AI 服务的网址）里不能带用户名和密码"
-    url.query != null -> "Base URL（AI 服务的网址）后面不能带 ? 开头的一串"
-    url.fragment != null -> "Base URL（AI 服务的网址）后面不能带 # 开头的一串"
+        "Base URL 不能包含用户名和密码"
+    url.query != null -> "Base URL 不能包含查询参数（? 之后的内容）"
+    url.fragment != null -> "Base URL 不能包含片段标识（# 之后的内容）"
     else -> null
 }
