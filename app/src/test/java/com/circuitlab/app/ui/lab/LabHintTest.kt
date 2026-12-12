@@ -10,10 +10,10 @@ class LabHintTest {
 
     @Test
     fun hintTextIsSingleLineAndCappedAt24Chars() {
-        val hint = makeLabHint("已选中 电源，下方改参数；\n拖端子连线，拖滑片调阻值，继续写很长很长")
+        val hint = makeLabHint("已选中电源，下面改数值；\n拖端子连线，拖滑片调电阻，继续写很长很长")
         assertTrue(hint.text.length <= LAB_HINT_MAX_CHARS)
         assertFalse(hint.text.contains("\n"))
-        assertEquals("连线模式：拖动端子", makeLabHint("连线模式：拖动端子").text)
+        assertEquals("连线中：拖一个端子（接线点）", makeLabHint("连线中：拖一个端子（接线点）").text)
         assertEquals(3000L, LAB_HINT_DISPLAY_MS)
     }
 
@@ -35,7 +35,7 @@ class LabHintTest {
 
     @Test
     fun modeHintsPersistOnlyWhileModeActive() {
-        val wiring = makeLabHint("连线模式：拖动端子", LabHintScope.WIRING)
+        val wiring = makeLabHint("连线中：拖一个端子（接线点）", LabHintScope.WIRING)
         assertTrue(wiring.persistent)
         assertFalse(isLabHintStale(wiring, null, null, false, true, null))
         assertTrue(isLabHintStale(wiring, null, null, false, false, null))

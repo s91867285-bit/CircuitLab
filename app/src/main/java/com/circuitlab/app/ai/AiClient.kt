@@ -26,44 +26,83 @@ import javax.net.ssl.SSLException
 
 /**
  * AI 调用层：照搬英语助手（AIModels.kt）改包名，去掉英语专用 prompts，
- * 新增图片输入（电路题拍照识别用）：
- * - OpenAI 兼容：user content 数组 + image_url data URI
- * - Gemini：parts + inlineData
- * - Claude：content 数组 + image source(base64)
- * 纯文本模型（如 DeepSeek chat）带图时服务端会报错，错误如实返回（状态码分类，
- * 不带响应体原文），不做假装支持。
+ * 新增图片输入（电路题拍照识别用）。各 provider 图片字段按官方规范：
+ * - OpenAI 兼容（含豆包/火山方舟、DeepSeek 入口）：user content 数组 +
+ *   {"type":"image_url","image_url":{"url":"data:<mime>;base64,<...>"}}
+ * - Gemini：contents[].parts[] + {"inlineData":{"mimeType":...,"data":...}}，
+ *   系统提示走 systemInstruction（旧版拼进 user 文本，指令权重低且易被忽略）
+ * - Claude：content 数组 + {"type":"image","source":{"type":"base64",
+ *   "media_type":...,"data":...}}；temperature 官方上限 1.0，须钳制
+ *
+ * V7 全链路排查修复要点：
+ * - OkHttp 默认 read/write 超时仅 10s，旧版只设 callTimeout 不覆盖读超时，
+ *   视觉请求服务端思考 >10s 必 SocketTimeout —— 这是「上传识别不成功」主因之一。
+ * - 已知纯文本模型（默认 DeepSeek deepseek-chat）带图发前拦截，引导换视觉模型。
+ * - HTTP 错误读取并摘要服务端 error.message（脱敏截断），不再笼统 400。
+ * - 响应解析容错：content 数组/refusal、Gemini thought 分片与安全拦截、
+ *   Claude 多 text 块、截断（finish/stop reason）明确报错。
  *
  * @param imageBase64 图片 base64（不含 data: 前缀）；null 表示纯文本请求
  * @param imageMime 图片 MIME，如 image/jpeg / image/png
+ * @param maxTokensOverride 本次请求的输出上限下限覆盖（如电路 JSON 需更大，
+ *        防默认 1024 截断）；null 用配置值
+ * @param timeoutSecOverride 本次请求超时下限覆盖（如带图需更久）；null 用配置值
  */
 data class AIRequest(
     val systemPrompt: String,
     val userPrompt: String,
     val jsonMode: Boolean = true,
     val imageBase64: String? = null,
-    val imageMime: String = "image/jpeg"
-)
+    val imageMime: String = "image/jpeg",
+    val maxTokensOverride: Int? = null,
+    val timeoutSecOverride: Long? = null
+) {
+    val hasImage: Boolean get() = !imageBase64.isNullOrBlank()
+}
 
 data class AIResponse(val text: String, val model: String)
 
 /**
- * AI 错误分类。message 只含状态码/分类说明，绝不带响应体原文
- * （响应体可能含服务商返回的敏感信息，且会直接进 UI）。
+ * AI 错误分类，UI 按 message 直接展示，必须能区分：
+ * 未启用 / 没配 Key / 配置错误 / 模型不支持图片 / 网络 / 超时 /
+ * HTTP 状态码+服务端摘要 / 响应解析失败 / 限流。
+ * message 不含 API Key 与完整响应体；服务端摘要经 [sanitizeServerMessage] 脱敏截断。
  */
 sealed class AIError(message: String) : Exception(message) {
-    class Disabled : AIError("AI 未启用")
-    class NoKey : AIError("未配置 API Key")
+    class Disabled : AIError("AI 还没打开：先去「AI设置」打开开关，或者自己动手搭电路")
+    class NoKey : AIError("还没设置好 AI：先去「AI设置」里填一下，或者自己动手搭电路")
     class InvalidConfig(msg: String) : AIError(msg)
+    class VisionUnsupported(msg: String) : AIError(msg)
     class Network(msg: String) : AIError(msg)
-    class Timeout : AIError("请求超时")
-    class Http(val code: Int, msg: String) : AIError("HTTP $code: $msg")
+    class Timeout(msg: String = "等太久了还没回话：检查一下网络再试，或者自己动手搭电路") :
+        AIError(msg)
+    class Http(val code: Int, msg: String, val serverMessage: String? = null) :
+        AIError(msg)
     class Parse(msg: String) : AIError(msg)
-    class RateLimited : AIError("请求过于频繁")
+    class RateLimited : AIError("问得太勤了，先等一会儿再试")
+    class Unexpected(msg: String) : AIError(msg)
 }
 
 interface AIProvider {
     suspend fun chat(config: AIConfig, request: AIRequest): AIResponse
 }
+
+/** 本次请求实际生效配置：覆盖值只抬下限不压低用户配置，数值再钳制。 */
+internal fun AIConfig.effectiveFor(request: AIRequest): AIConfig {
+    val base = sanitized()
+    return base.copy(
+        maxTokens = maxOf(base.maxTokens, request.maxTokensOverride ?: 0)
+            .coerceIn(AIConfig.MIN_MAX_TOKENS, AIConfig.MAX_MAX_TOKENS),
+        timeoutSec = maxOf(
+            base.timeoutSec,
+            request.timeoutSecOverride ?: 0L,
+            // 带图请求服务端处理普遍 >30s，超时下限 60s 防默认 30s 误杀。
+            if (request.hasImage) MIN_IMAGE_TIMEOUT_SEC else 0L
+        ).coerceIn(AIConfig.MIN_TIMEOUT_SEC, AIConfig.MAX_TIMEOUT_SEC)
+    )
+}
+
+internal const val MIN_IMAGE_TIMEOUT_SEC = 60L
 
 /** 模型名作为单个路径段编码，防自定义模型名里的 / ? # 等破坏 URL 结构。 */
 private fun encodePathSegment(segment: String): String {
@@ -83,43 +122,126 @@ private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 /** 响应体读取上限，防异常/恶意端点返回超大内容撑爆内存。 */
 private const val MAX_RESPONSE_BYTES = 1024L * 1024L
 
-private fun post(client: OkHttpClient, url: String, headers: Map<String, String>, body: JSONObject): String {
+/** 错误响应体只读前 16KB 提取摘要，足够定位问题。 */
+private const val MAX_ERROR_BYTES = 16L * 1024L
+
+private fun post(
+    client: OkHttpClient,
+    url: String,
+    headers: Map<String, String>,
+    body: JSONObject,
+    config: AIConfig,
+    request: AIRequest
+): String {
     val httpUrl = url.toHttpUrlOrNull()
-        ?: throw AIError.InvalidConfig("Base URL 格式不正确")
-    validateHttpUrl(httpUrl)?.let { throw AIError.InvalidConfig(it) }
+        ?: throw AIError.InvalidConfig("AI 设置里的网址好像不对，先去「AI设置」检查一下")
+    validateHttpUrl(httpUrl)?.let { throw AIError.InvalidConfig("AI 设置里的网址好像不对，先去「AI设置」检查一下") }
     val builder = Request.Builder().url(httpUrl).post(body.toString().toRequestBody(JSON_MEDIA))
     headers.forEach { (k, v) -> builder.addHeader(k, v) }
     client.newCall(builder.build()).execute().use { response ->
         if (!response.isSuccessful) {
-            // 不读、不回传响应体原文，只给状态码与分类。
-            // 带图请求打到纯文本模型时多为 400，如实报「请求参数不正确」。
-            throw AIError.Http(response.code, httpErrorCategory(response.code))
+            val serverMessage = readErrorSummary(response.body)
+            throw AIError.Http(
+                response.code,
+                httpErrorMessage(response.code, serverMessage, config, request),
+                serverMessage
+            )
         }
-        val responseBody = response.body ?: throw AIError.Parse("响应为空")
+        val responseBody = response.body ?: throw AIError.Parse("AI 没回话，再试一次吧")
         val source = responseBody.source()
         // 先请求上限+1 字节，超限直接判失败，不把整包读进内存。
         source.request(MAX_RESPONSE_BYTES + 1)
         if (source.buffer.size > MAX_RESPONSE_BYTES) {
-            throw AIError.Parse("响应内容过大")
+            throw AIError.Parse("AI 回的话太长了，没读完，再试一次吧")
         }
         return source.buffer.readUtf8()
     }
 }
 
-private fun httpErrorCategory(code: Int): String = when (code) {
-    400 -> "请求参数不正确（检查模型名/Base URL；带图请求需视觉模型）"
-    401, 403 -> "鉴权失败（检查 API Key）"
-    404 -> "接口或模型不存在（检查 Base URL/模型名）"
-    408 -> "请求超时"
-    429 -> "请求过于频繁"
-    in 500..599 -> "服务商暂时不可用"
-    else -> "请求被拒绝"
+/** 读错误体并提取服务端摘要；读不到/解析不了返回 null（只报状态码分类）。 */
+private fun readErrorSummary(body: okhttp3.ResponseBody?): String? {
+    if (body == null) return null
+    return runCatching {
+        val source = body.source()
+        source.request(MAX_ERROR_BYTES)
+        val text = source.buffer.readUtf8()
+        extractServerErrorMessage(text)
+    }.getOrNull()
 }
 
-private fun clientFor(config: AIConfig): OkHttpClient =
-    OkHttpClient.Builder()
-        .callTimeout(config.sanitized().timeoutSec, TimeUnit.SECONDS)
+/**
+ * 从各 provider 错误体提取 message：
+ * OpenAI/豆包/DeepSeek {"error":{"message":...}}、Gemini {"error":{"message":...}}、
+ * Claude {"error":{"message":...}}、以及 {"message":...}/{"detail":...} 等变体。
+ * 纯函数（org.json），可 JVM 单测。
+ */
+internal fun extractServerErrorMessage(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    val json = runCatching { JSONObject(trimmed) }.getOrNull()
+        ?: return sanitizeServerMessage(trimmed)
+    val candidates = listOfNotNull(
+        json.optJSONObject("error")?.optString("message"),
+        json.optJSONObject("error")?.optString("msg"),
+        json.optString("message").takeIf { it.isNotBlank() },
+        json.optString("error_description").takeIf { it.isNotBlank() },
+        json.optString("detail").takeIf { it.isNotBlank() },
+        json.optString("msg").takeIf { it.isNotBlank() },
+        json.optString("error").takeIf { it.isNotBlank() && !it.startsWith("{") }
+    )
+    return candidates.firstOrNull { it.isNotBlank() }?.let { sanitizeServerMessage(it) }
+}
+
+/** 服务端摘要脱敏：去控制字符/换行、抹掉疑似 Key、截断 180 字，防原文进 UI。 */
+internal fun sanitizeServerMessage(raw: String): String? {
+    var s = raw.replace(Regex("[\\u0000-\\u001F\\u007F]"), " ")
+        .replace(Regex("\\s+"), " ").trim()
+    // 抹掉疑似密钥串（sk-…、Bearer …、长十六进制/base64 串）
+    s = s.replace(Regex("(?i)(sk-[A-Za-z0-9_\\-]{8,}|bearer\\s+\\S+|api[_-]?key\\s*[:=]\\s*\\S+)"), "***")
+    if (s.isEmpty()) return null
+    return if (s.length > 180) s.take(180) + "…" else s
+}
+
+/** HTTP 错误分类文案：状态码含义 + 服务端摘要 + 针对性引导（纯函数可单测）。 */
+internal fun httpErrorMessage(
+    code: Int,
+    serverMessage: String?,
+    config: AIConfig,
+    request: AIRequest
+): String {
+    val base = when (code) {
+        400 -> when {
+            request.hasImage && VisionSupport.looksLikeVisionRejection(serverMessage) ->
+                "现在选的这个 AI 还看不了图片。" +
+                    VisionSupport.suggestions(config.provider)
+            request.hasImage ->
+                "这次没发成功，可能是现在选的 AI 看不了图片。" +
+                    VisionSupport.suggestions(config.provider) + "。也可以先自己动手搭电路。"
+            else -> "这次没发成功，先去「AI设置」检查一下填得对不对，再试一次"
+        }
+        401, 403 -> "AI 的钥匙不对，或者还没开通：先去「AI设置」检查一下"
+        404 -> "找不到这个 AI 服务：先去「AI设置」检查一下填得对不对"
+        408 -> "等太久了还没回话，检查一下网络再试"
+        413 -> "图片太大了，换一张小一点的图再试"
+        422 -> "这次发的内容 AI 没收下，先去「AI设置」检查一下再试"
+        429 -> "问得太勤了，或者额度用完了：等一会儿再试，或者先去「AI设置」看看额度"
+        in 500..599 -> "AI 那边暂时出问题了，等一会儿再试"
+        else -> "这次没发成功，再试一次；还不行就去「AI设置」检查一下"
+    }
+    return base
+}
+
+private fun clientFor(config: AIConfig, request: AIRequest): OkHttpClient {
+    val timeout = config.effectiveFor(request).timeoutSec
+    return OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        // 关键修复：OkHttp 默认 read/write 均为 10s，只设 callTimeout 不会延长
+        // 读超时，视觉/长文本生成 >10s 必失败。读写超时须与配置超时对齐。
+        .readTimeout(timeout, TimeUnit.SECONDS)
+        .writeTimeout(maxOf(30L, timeout), TimeUnit.SECONDS)
+        .callTimeout(timeout + 15, TimeUnit.SECONDS)
         .build()
+}
 
 /** 解析响应 JSON；失败只报分类，不把原文带进异常 message。 */
 private fun parseResponse(raw: String, extract: (JSONObject) -> AIResponse): AIResponse =
@@ -128,158 +250,346 @@ private fun parseResponse(raw: String, extract: (JSONObject) -> AIResponse): AIR
     } catch (e: AIError) {
         throw e
     } catch (e: Exception) {
-        throw AIError.Parse("响应解析失败（服务商返回格式异常）")
+        throw AIError.Parse("AI 回的话没看懂，再试一次吧")
     }
+
+/** 200 响应里也可能藏 error 对象（部分兼容端点），先统一拦截。 */
+private fun throwIfErrorBody(j: JSONObject) {
+    val err = j.optJSONObject("error") ?: return
+    val msg = err.optString("message").takeIf { it.isNotBlank() }
+        ?: err.optString("msg").takeIf { it.isNotBlank() }
+    if (msg != null) {
+        throw AIError.Parse("AI 那边说这次不行，再试一次；还不行就去「AI设置」检查一下")
+    }
+}
+
+// ==================== 请求构造（纯函数，JVM 单测覆盖各 provider 图片字段） ====================
+
+/** OpenAI 推理系（o1/o3/o4/gpt-5）拒绝 max_tokens 与非默认 temperature。 */
+internal fun isOpenAiReasoningModel(model: String): Boolean {
+    val m = model.trim().lowercase()
+    return Regex("^(o1|o3|o4)(-|$)").containsMatchIn(m) || m.startsWith("gpt-5")
+}
+
+internal fun buildOpenAiBody(config: AIConfig, request: AIRequest): JSONObject {
+    val eff = config.effectiveFor(request)
+    val userContent: Any = if (!request.hasImage) {
+        request.userPrompt
+    } else {
+        JSONArray()
+            .put(JSONObject().put("type", "text").put("text", request.userPrompt))
+            .put(
+                JSONObject().put("type", "image_url").put(
+                    "image_url",
+                    JSONObject().put(
+                        "url",
+                        "data:${request.imageMime};base64,${request.imageBase64}"
+                    )
+                )
+            )
+    }
+    val body = JSONObject()
+        .put("model", config.model.trim())
+        .put(
+            "messages", JSONArray()
+                .put(JSONObject().put("role", "system").put("content", request.systemPrompt))
+                .put(JSONObject().put("role", "user").put("content", userContent))
+        )
+    if (isOpenAiReasoningModel(config.model)) {
+        body.put("max_completion_tokens", eff.maxTokens)
+        // 推理系只接受默认 temperature，显式传 0.3 会 400，故省略。
+    } else {
+        body.put("temperature", eff.temperature)
+        body.put("max_tokens", eff.maxTokens)
+    }
+    // 不加 response_format=json_object：豆包视觉等部分兼容端点不支持该字段会整单 400，
+    // JSON 约束靠提示词 + 解析端容错（见 AiCircuitParser）。
+    return body
+}
+
+internal fun buildGeminiBody(config: AIConfig, request: AIRequest): JSONObject {
+    val eff = config.effectiveFor(request)
+    val parts = JSONArray()
+    if (request.hasImage) {
+        // 图片在前、文字在后为官方示例顺序。
+        parts.put(
+            JSONObject().put(
+                "inlineData",
+                JSONObject()
+                    .put("mimeType", request.imageMime)
+                    .put("data", request.imageBase64)
+            )
+        )
+    }
+    val isGemini = config.model.trim().lowercase().startsWith("gemini")
+    // Gemma 等非 Gemini 模型不支持 systemInstruction，回退拼进 user 文本。
+    val userText = if (isGemini) request.userPrompt
+    else request.systemPrompt + "\n" + request.userPrompt
+    parts.put(JSONObject().put("text", userText))
+    val body = JSONObject()
+        .put(
+            "contents", JSONArray().put(
+                JSONObject().put("role", "user").put("parts", parts)
+            )
+        )
+        .put(
+            "generationConfig", JSONObject()
+                .put("temperature", eff.temperature)
+                .put("maxOutputTokens", eff.maxTokens)
+                .put("responseMimeType", if (request.jsonMode) "application/json" else "text/plain")
+        )
+    if (isGemini && request.systemPrompt.isNotBlank()) {
+        body.put(
+            "systemInstruction",
+            JSONObject().put(
+                "parts", JSONArray().put(JSONObject().put("text", request.systemPrompt))
+            )
+        )
+    }
+    return body
+}
+
+internal fun buildClaudeBody(config: AIConfig, request: AIRequest): JSONObject {
+    val eff = config.effectiveFor(request)
+    val userContent: Any = if (!request.hasImage) {
+        request.userPrompt
+    } else {
+        JSONArray()
+            .put(
+                JSONObject().put("type", "image").put(
+                    "source",
+                    JSONObject()
+                        .put("type", "base64")
+                        .put("media_type", request.imageMime)
+                        .put("data", request.imageBase64)
+                )
+            )
+            .put(JSONObject().put("type", "text").put("text", request.userPrompt))
+    }
+    return JSONObject()
+        .put("model", config.model.trim())
+        .put("max_tokens", eff.maxTokens)
+        // Claude 官方 temperature 范围 0..1，配置允许到 2.0，不钳制必 400。
+        .put("temperature", eff.temperature.coerceIn(0.0, 1.0))
+        .put("system", request.systemPrompt)
+        .put(
+            "messages", JSONArray().put(
+                JSONObject().put("role", "user").put("content", userContent)
+            )
+        )
+}
+
+// ==================== 响应解析（纯函数，容错各 provider 结构变体） ====================
+
+internal fun parseOpenAiResponse(j: JSONObject, fallbackModel: String): AIResponse {
+    throwIfErrorBody(j)
+    val choice = j.optJSONArray("choices")?.optJSONObject(0)
+        ?: throw AIError.Parse("AI 没回话，再试一次吧")
+    val message = choice.optJSONObject("message")
+        ?: throw AIError.Parse("AI 没回话，再试一次吧")
+    val refusal = message.optString("refusal").takeIf { it.isNotBlank() }
+    val content = message.opt("content")
+    val text = when (content) {
+        is String -> content
+        is JSONArray -> buildString {
+            for (i in 0 until content.length()) {
+                val part = content.optJSONObject(i) ?: continue
+                if (part.optString("type") in setOf("text", "output_text", "")) {
+                    append(part.optString("text"))
+                }
+            }
+        }
+        else -> ""
+    }
+    if (text.isBlank()) {
+        when {
+            refusal != null -> throw AIError.Parse(
+                "AI 不愿意看这道题，换一张图再试，或者自己动手搭电路"
+            )
+            choice.optString("finish_reason") == "length" -> throw AIError.Parse(
+                "AI 的话还没说完就停了：先去「AI设置」把「一次最多说多长」调大一点，再试"
+            )
+            else -> throw AIError.Parse("AI 没回话，再试一次吧")
+        }
+    }
+    return AIResponse(text, j.optString("model", fallbackModel))
+}
+
+internal fun parseGeminiResponse(j: JSONObject, fallbackModel: String): AIResponse {
+    throwIfErrorBody(j)
+    val blockReason = j.optJSONObject("promptFeedback")?.optString("blockReason")
+        ?.takeIf { it.isNotBlank() }
+    val candidate = j.optJSONArray("candidates")?.optJSONObject(0)
+    if (candidate == null) {
+        throw AIError.Parse(
+            if (blockReason != null) "这张图 AI 不愿意看，换一张清晰的图再试"
+            else "AI 没回话，再试一次吧"
+        )
+    }
+    val respParts = candidate.optJSONObject("content")?.optJSONArray("parts")
+    val text = buildString {
+        if (respParts != null) {
+            for (i in 0 until respParts.length()) {
+                val part = respParts.optJSONObject(i) ?: continue
+                // thought 分片是思考摘要，混入会污染 JSON，必须跳过。
+                if (part.optBoolean("thought", false)) continue
+                append(part.optString("text"))
+            }
+        }
+    }
+    if (text.isBlank()) {
+        when (candidate.optString("finishReason")) {
+            "MAX_TOKENS" -> throw AIError.Parse(
+                "AI 的话还没说完就停了：先去「AI设置」把「一次最多说多长」调大一点，再试"
+            )
+            "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST" -> throw AIError.Parse(
+                "这张图 AI 不愿意看，换一张清晰的图再试"
+            )
+            else -> throw AIError.Parse("AI 没回话，再试一次吧")
+        }
+    }
+    return AIResponse(text, fallbackModel)
+}
+
+internal fun parseClaudeResponse(j: JSONObject, fallbackModel: String): AIResponse {
+    throwIfErrorBody(j)
+    val blocks = j.optJSONArray("content")
+        ?: throw AIError.Parse("AI 没回话，再试一次吧")
+    val text = buildString {
+        for (i in 0 until blocks.length()) {
+            val block = blocks.optJSONObject(i) ?: continue
+            if (block.optString("type") == "text") append(block.optString("text"))
+        }
+    }
+    if (text.isBlank()) {
+        if (j.optString("stop_reason") == "max_tokens") {
+            throw AIError.Parse("AI 的话还没说完就停了：先去「AI设置」把「一次最多说多长」调大一点，再试")
+        }
+        throw AIError.Parse("AI 没回话，再试一次吧")
+    }
+    return AIResponse(text, j.optString("model", fallbackModel))
+}
 
 class OpenAICompatibleProvider : AIProvider {
     override suspend fun chat(config: AIConfig, request: AIRequest): AIResponse {
-        val userContent: Any = if (request.imageBase64.isNullOrBlank()) {
-            request.userPrompt
-        } else {
-            JSONArray()
-                .put(JSONObject().put("type", "text").put("text", request.userPrompt))
-                .put(
-                    JSONObject().put("type", "image_url").put(
-                        "image_url",
-                        JSONObject().put(
-                            "url",
-                            "data:${request.imageMime};base64,${request.imageBase64}"
-                        )
-                    )
-                )
-        }
-        val body = JSONObject()
-            .put("model", config.model)
-            .put("temperature", config.temperature)
-            .put("max_tokens", config.maxTokens)
-            .put(
-                "messages", JSONArray()
-                    .put(JSONObject().put("role", "system").put("content", request.systemPrompt))
-                    .put(JSONObject().put("role", "user").put("content", userContent))
-            )
         val raw = post(
-            clientFor(config),
+            clientFor(config, request),
             config.baseUrl.trim().trimEnd('/') + "/chat/completions",
-            mapOf("Authorization" to "Bearer ${config.apiKey}"),
-            body
+            mapOf("Authorization" to "Bearer ${config.apiKey.trim()}"),
+            buildOpenAiBody(config, request),
+            config, request
         )
-        return parseResponse(raw) { j ->
-            AIResponse(
-                j.getJSONArray("choices").getJSONObject(0)
-                    .getJSONObject("message").getString("content"),
-                j.optString("model", config.model)
-            )
-        }
+        return parseResponse(raw) { parseOpenAiResponse(it, config.model) }
     }
 }
 
 class GeminiProvider : AIProvider {
     override suspend fun chat(config: AIConfig, request: AIRequest): AIResponse {
-        val prompt = request.systemPrompt + "\n" + request.userPrompt
-        val parts = JSONArray().put(JSONObject().put("text", prompt))
-        if (!request.imageBase64.isNullOrBlank()) {
-            parts.put(
-                JSONObject().put(
-                    "inlineData",
-                    JSONObject()
-                        .put("mimeType", request.imageMime)
-                        .put("data", request.imageBase64)
-                )
-            )
-        }
-        val body = JSONObject()
-            .put(
-                "contents", JSONArray().put(
-                    JSONObject().put("parts", parts)
-                )
-            )
-            .put(
-                "generationConfig", JSONObject()
-                    .put("temperature", config.temperature)
-                    .put("maxOutputTokens", config.maxTokens)
-                    .put("responseMimeType", if (request.jsonMode) "application/json" else "text/plain")
-            )
         val raw = post(
-            clientFor(config),
+            clientFor(config, request),
             config.baseUrl.trim().trimEnd('/') +
-                "/models/${encodePathSegment(config.model)}:generateContent",
-            mapOf("x-goog-api-key" to config.apiKey),
-            body
+                "/models/${encodePathSegment(config.model.trim())}:generateContent",
+            mapOf("x-goog-api-key" to config.apiKey.trim()),
+            buildGeminiBody(config, request),
+            config, request
         )
-        return parseResponse(raw) { j ->
-            val respParts = j.getJSONArray("candidates").getJSONObject(0)
-                .getJSONObject("content").getJSONArray("parts")
-            val text = buildString {
-                for (i in 0 until respParts.length()) {
-                    respParts.optJSONObject(i)?.optString("text")?.let { append(it) }
-                }
-            }
-            if (text.isEmpty()) throw AIError.Parse("响应解析失败（服务商返回格式异常）")
-            AIResponse(text, config.model)
-        }
+        return parseResponse(raw) { parseGeminiResponse(it, config.model) }
     }
 }
 
 class ClaudeProvider : AIProvider {
     override suspend fun chat(config: AIConfig, request: AIRequest): AIResponse {
-        val userContent: Any = if (request.imageBase64.isNullOrBlank()) {
-            request.userPrompt
-        } else {
-            JSONArray()
-                .put(
-                    JSONObject().put("type", "image").put(
-                        "source",
-                        JSONObject()
-                            .put("type", "base64")
-                            .put("media_type", request.imageMime)
-                            .put("data", request.imageBase64)
-                    )
-                )
-                .put(JSONObject().put("type", "text").put("text", request.userPrompt))
-        }
-        val body = JSONObject()
-            .put("model", config.model)
-            .put("max_tokens", config.maxTokens)
-            .put("temperature", config.temperature)
-            .put("system", request.systemPrompt)
-            .put(
-                "messages", JSONArray().put(
-                    JSONObject().put("role", "user").put("content", userContent)
-                )
-            )
         val raw = post(
-            clientFor(config),
+            clientFor(config, request),
             config.baseUrl.trim().trimEnd('/') + "/messages",
-            mapOf("x-api-key" to config.apiKey, "anthropic-version" to "2023-06-01"),
-            body
+            mapOf("x-api-key" to config.apiKey.trim(), "anthropic-version" to "2023-06-01"),
+            buildClaudeBody(config, request),
+            config, request
         )
-        return parseResponse(raw) { j ->
-            val blocks = j.getJSONArray("content")
-            var text: String? = null
-            for (i in 0 until blocks.length()) {
-                val block = blocks.optJSONObject(i) ?: continue
-                if (block.optString("type") == "text") {
-                    text = block.optString("text")
-                    break
-                }
-            }
-            AIResponse(
-                text ?: blocks.getJSONObject(0).getString("text"),
-                j.optString("model", config.model)
-            )
-        }
+        return parseResponse(raw) { parseClaudeResponse(it, config.model) }
     }
 }
 
 object AIResultParser {
-    fun extractJson(text: String): JSONObject? {
-        val clean = text.trim().removePrefix("```json").removePrefix("```")
-            .removeSuffix("```").trim()
-        val a = clean.indexOf('{')
-        val b = clean.lastIndexOf('}')
-        if (a < 0 || b <= a) return null
-        return runCatching { JSONObject(clean.substring(a, b + 1)) }.getOrNull()
+    /**
+     * 从模型回复提取第一个可解析的 JSON 对象：剥 Markdown 代码块、
+     * 容忍前后解释文字与尾随逗号。找不到返回 null（调用方明确报错，不编造）。
+     */
+    fun extractJson(text: String): JSONObject? =
+        extractJsonObjectText(text)?.let { runCatching { JSONObject(it) }.getOrNull() }
+}
+
+/**
+ * 平衡括号扫描提取 JSON 对象文本（纯函数）：逐个 '{' 起点做带字符串/转义
+ * 感知的平衡扫描，候选须能被 JSONObject 解析才接受；修复尾随逗号。
+ * 旧版 indexOf('{')..lastIndexOf('}') 在解释文字含花括号时必坏。
+ */
+internal fun extractJsonObjectText(raw: String): String? {
+    val text = raw.trim()
+    if (text.isEmpty()) return null
+    var from = 0
+    while (true) {
+        val start = text.indexOf('{', from)
+        if (start < 0) return null
+        val end = balancedObjectEnd(text, start)
+        if (end > start) {
+            val candidate = repairTrailingCommas(text.substring(start, end + 1))
+            if (runCatching { JSONObject(candidate) }.isSuccess) return candidate
+        }
+        from = start + 1
     }
+}
+
+private fun balancedObjectEnd(text: String, start: Int): Int {
+    var depth = 0
+    var inString = false
+    var escaped = false
+    for (i in start until text.length) {
+        val ch = text[i]
+        if (inString) {
+            when {
+                escaped -> escaped = false
+                ch == '\\' -> escaped = true
+                ch == '"' -> inString = false
+            }
+        } else when (ch) {
+            '"' -> inString = true
+            '{' -> depth++
+            '}' -> {
+                depth--
+                if (depth == 0) return i
+            }
+        }
+    }
+    return -1
+}
+
+/** 去掉字符串外的尾随逗号（",}" / ",]"），模型输出常见小毛病。 */
+internal fun repairTrailingCommas(json: String): String {
+    val sb = StringBuilder(json.length)
+    var inString = false
+    var escaped = false
+    for (i in json.indices) {
+        val ch = json[i]
+        if (inString) {
+            sb.append(ch)
+            when {
+                escaped -> escaped = false
+                ch == '\\' -> escaped = true
+                ch == '"' -> inString = false
+            }
+        } else if (ch == '"') {
+            inString = true
+            sb.append(ch)
+        } else if (ch == ',') {
+            var j = i + 1
+            while (j < json.length && json[j].isWhitespace()) j++
+            if (j < json.length && (json[j] == '}' || json[j] == ']')) {
+                // 尾随逗号：丢弃
+            } else sb.append(ch)
+        } else sb.append(ch)
+    }
+    return sb.toString()
 }
 
 object AIService {
@@ -304,7 +614,7 @@ object AIService {
     }
 
     fun config(): AIConfig =
-        AIConfigStore(app ?: throw IllegalStateException("AIService 未初始化")).load()
+        AIConfigStore(app ?: throw IllegalStateException("AI 还没准备好，先自己动手搭电路")).load()
 
     private fun provider(c: AIConfig): AIProvider = when (c.provider) {
         AIProviderType.GEMINI -> GeminiProvider()
@@ -313,10 +623,28 @@ object AIService {
     }
 
     /**
+     * 发前配置校验（分类报错，纯逻辑）：未启用/无 Key/模型空/Base URL 不合法/
+     * 已知纯文本模型带图。chat 与解析层共用，UI 拿到即是可展示文案。
+     */
+    internal fun validateForRequest(c: AIConfig, request: AIRequest) {
+        if (!c.enabled) throw AIError.Disabled()
+        if (c.apiKey.isBlank()) throw AIError.NoKey()
+        if (c.model.isBlank()) throw AIError.InvalidConfig(
+            "AI 设置还没填完整：先去「AI设置」填一下，或者自己动手搭电路"
+        )
+        validateBaseUrl(c.baseUrl)?.let { throw AIError.InvalidConfig("AI 设置还没填对：先去「AI设置」检查一下，或者自己动手搭电路") }
+        if (request.hasImage) {
+            VisionSupport.blockMessage(c.provider, c.model, c.baseUrl)
+                ?.let { throw AIError.VisionUnsupported(it) }
+        }
+    }
+
+    /**
      * 缓存键含 provider+baseUrl+model+temperature+maxTokens+jsonMode+提示词
      * +图片哈希：改配置/换图片后旧结果不会串用。
      */
     private fun cacheKey(c: AIConfig, request: AIRequest): String {
+        val eff = c.effectiveFor(request)
         val imageDigest = request.imageBase64
             ?.takeIf { it.isNotBlank() }
             ?.let {
@@ -325,8 +653,8 @@ object AIService {
                     .joinToString("") { b -> "%02x".format(b) }
             } ?: ""
         val material = listOf(
-            c.provider.name, c.baseUrl.trim(), c.model,
-            c.temperature.toString(), c.maxTokens.toString(),
+            c.provider.name, c.baseUrl.trim(), c.model.trim(),
+            eff.temperature.toString(), eff.maxTokens.toString(),
             request.jsonMode.toString(), request.systemPrompt, request.userPrompt,
             request.imageMime, imageDigest
         ).joinToString("\u0001")
@@ -342,9 +670,7 @@ object AIService {
         return try {
             // 配置解密 + 缓存键 SHA-256（图片 base64 可达 MB 级）移 Default
             val c = withContext(Dispatchers.Default) { config() }
-            if (!c.enabled) throw AIError.Disabled()
-            if (c.apiKey.isBlank()) throw AIError.NoKey()
-            validateBaseUrl(c.baseUrl)?.let { throw AIError.InvalidConfig(it) }
+            validateForRequest(c, request)
             val key = withContext(Dispatchers.Default) { cacheKey(c, request) }
             // 缓存命中未发请求，不计本地用量。
             cache[key]?.let { return Result.success(it) }
@@ -354,10 +680,13 @@ object AIService {
                 if (wait > 0) delay(wait)
                 lastCall = System.currentTimeMillis()
             }
+            // 带图请求单次可达 90s，重试次数压到 1 次防用户干等数分钟；
+            // 纯文本保留 2 次重试。读超时（SocketTimeout）重试无意义，直接报超时。
+            val maxRetries = if (request.hasImage) 1 else 2
             var attempt = 0
             while (true) {
                 try {
-                    val result = withTimeout(c.sanitized().timeoutSec * 1000) {
+                    val result = withTimeout(c.effectiveFor(request).timeoutSec * 1000 + 20_000) {
                         withContext(Dispatchers.IO) { provider(c).chat(c, request) }
                     }
                     cache[key] = result
@@ -369,23 +698,28 @@ object AIService {
                     throw e
                 } catch (e: AIError.Http) {
                     if (e.code == 429) throw AIError.RateLimited()
-                    if (e.code >= 500 && attempt < 2) {
+                    if (e.code >= 500 && attempt < maxRetries) {
                         attempt++
                         delay(500L * attempt)
                     } else throw e
                 } catch (e: AIError) {
                     throw e
+                } catch (e: SocketTimeoutException) {
+                    throw AIError.Timeout()
                 } catch (e: IOException) {
-                    if (attempt < 2) {
+                    if (attempt < maxRetries) {
                         attempt++
                         delay(500L * attempt)
                     } else throw AIError.Network(networkCategory(e))
                 } catch (e: Exception) {
-                    throw AIError.Network("网络请求失败")
+                    // 非网络异常不再伪装成「网络请求失败」，保留类型便于定位。
+                    throw AIError.Unexpected(
+                        "AI 这次没成功，再试一次；还不行就去「AI设置」检查一下，或者自己动手搭电路"
+                    )
                 }
             }
             @Suppress("UNREACHABLE_CODE")
-            throw AIError.Network("网络请求失败")
+            throw AIError.Network("网络不通，检查一下再试")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -416,9 +750,10 @@ object AIService {
         val probe = AIRequest("只回复 OK", "连接测试", false)
         return try {
             if (config.apiKey.isBlank()) throw AIError.NoKey()
+            if (config.model.isBlank()) throw AIError.InvalidConfig("还没填模型（选哪个 AI）：填好再测试")
             validateBaseUrl(config.baseUrl)?.let { throw AIError.InvalidConfig(it) }
             val sanitized = config.sanitized()
-            val r = withTimeout(sanitized.timeoutSec * 1000) {
+            val r = withTimeout(sanitized.timeoutSec * 1000 + 20_000) {
                 withContext(Dispatchers.IO) {
                     provider(sanitized).chat(sanitized, probe)
                 }
@@ -432,19 +767,23 @@ object AIService {
             throw e
         } catch (e: AIError) {
             Result.failure(e)
+        } catch (e: SocketTimeoutException) {
+            Result.failure(AIError.Timeout())
         } catch (e: IOException) {
             Result.failure(AIError.Network(networkCategory(e)))
         } catch (e: Exception) {
-            Result.failure(AIError.Network("网络请求失败"))
+            Result.failure(
+                AIError.Unexpected("没连上：检查一下网络和上面的填写，再试一次")
+            )
         }
     }
 
-    /** 网络异常只报分类，不把异常原文（可能含 URL 等）带进 UI。 */
-    private fun networkCategory(e: IOException): String = when (e) {
-        is UnknownHostException -> "网络不可用（域名解析失败）"
-        is SocketTimeoutException -> "请求超时"
-        is SSLException -> "TLS 连接失败"
-        else -> "网络请求失败"
+    /** 网络异常分类（纯函数可单测）：只报分类，不把异常原文（可能含 URL）带进 UI。 */
+    internal fun networkCategory(e: IOException): String = when (e) {
+        is UnknownHostException -> "网络不通，检查一下再试"
+        is SocketTimeoutException -> "等太久了还没回话：检查一下网络再试"
+        is SSLException -> "网络连接不安全或连不上：检查一下网络和手机时间，再试"
+        else -> "网络不通，检查一下再试"
     }
 
     fun cancelAll() {

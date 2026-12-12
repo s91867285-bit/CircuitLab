@@ -328,9 +328,9 @@ data class EditorState(
 
         /** 解析 [encode] 产生的 JSON；字段缺失时用默认值，非法输入抛 [IllegalArgumentException]。 */
         fun decode(json: String): EditorState {
-            require(json.length <= 1_000_000) { "实验数据过大" }
+            require(json.length <= 1_000_000) { "这个实验太大了，打不开" }
             val root = JsonParser(json).parse() as? Map<*, *>
-                ?: throw IllegalArgumentException("实验数据格式不正确：根节点不是对象")
+                ?: throw IllegalArgumentException("这个实验打不开，存的数据坏了")
             val comps = (root["components"] as? List<*>) ?: emptyList<Any>()
             val components = comps.take(MAX_COMPONENTS * 2).mapNotNull { item ->
                 val m = item as? Map<*, *> ?: return@mapNotNull null
@@ -447,7 +447,7 @@ private class JsonParser(private val text: String) {
     fun parse(): Any? {
         val v = readValue()
         skipWs()
-        if (pos != text.length) throw IllegalArgumentException("实验数据格式不正确：尾部有多余内容")
+        if (pos != text.length) throw IllegalArgumentException("这个实验打不开，存的数据坏了")
         return v
     }
 
@@ -455,13 +455,13 @@ private class JsonParser(private val text: String) {
 
     private fun peek(): Char {
         skipWs()
-        if (pos >= text.length) throw IllegalArgumentException("实验数据格式不正确：意外结束")
+        if (pos >= text.length) throw IllegalArgumentException("这个实验打不开，存的数据不完整")
         return text[pos]
     }
 
     private fun readValue(): Any? {
         // 深度上限：深嵌套 JSON（如 [[[[...）递归解析会 StackOverflow 闪退
-        if (++depth > 64) throw IllegalArgumentException("实验数据格式不正确：嵌套过深")
+        if (++depth > 64) throw IllegalArgumentException("这个实验打不开，存的数据坏了")
         try {
             return when (peek()) {
                 '{' -> readObject()
@@ -478,7 +478,7 @@ private class JsonParser(private val text: String) {
     }
 
     private fun expect(lit: String) {
-        if (!text.startsWith(lit, pos)) throw IllegalArgumentException("实验数据格式不正确")
+        if (!text.startsWith(lit, pos)) throw IllegalArgumentException("这个实验打不开，存的数据坏了")
         pos += lit.length
     }
 
@@ -488,13 +488,13 @@ private class JsonParser(private val text: String) {
         if (peek() == '}') { pos++; return map }
         while (true) {
             val key = readString()
-            if (peek() != ':') throw IllegalArgumentException("实验数据格式不正确：缺少冒号")
+            if (peek() != ':') throw IllegalArgumentException("这个实验打不开，存的数据坏了")
             pos++
             map[key] = readValue()
             when (peek()) {
                 ',' -> pos++
                 '}' -> { pos++; return map }
-                else -> throw IllegalArgumentException("实验数据格式不正确：对象未闭合")
+                else -> throw IllegalArgumentException("这个实验打不开，存的数据不完整")
             }
         }
     }
@@ -508,13 +508,13 @@ private class JsonParser(private val text: String) {
             when (peek()) {
                 ',' -> pos++
                 ']' -> { pos++; return list }
-                else -> throw IllegalArgumentException("实验数据格式不正确：数组未闭合")
+                else -> throw IllegalArgumentException("这个实验打不开，存的数据不完整")
             }
         }
     }
 
     private fun readString(): String {
-        if (peek() != '"') throw IllegalArgumentException("实验数据格式不正确：应为字符串")
+        if (peek() != '"') throw IllegalArgumentException("这个实验打不开，存的数据坏了")
         pos++
         val sb = StringBuilder()
         while (pos < text.length) {
@@ -534,29 +534,29 @@ private class JsonParser(private val text: String) {
                         'f' -> sb.append('\u000C')
                         'u' -> {
                             if (pos + 4 > text.length) {
-                                throw IllegalArgumentException("实验数据格式不正确：转义不完整")
+                                throw IllegalArgumentException("这个实验打不开，存的数据坏了")
                             }
                             val code = text.substring(pos, pos + 4).toIntOrNull(16)
-                                ?: throw IllegalArgumentException("实验数据格式不正确：转义非法")
+                                ?: throw IllegalArgumentException("这个实验打不开，存的数据坏了")
                             sb.append(code.toChar())
                             pos += 4
                         }
-                        else -> throw IllegalArgumentException("实验数据格式不正确：未知转义 \\$esc")
+                        else -> throw IllegalArgumentException("这个实验打不开，存的数据坏了")
                     }
                 }
                 else -> sb.append(ch)
             }
         }
-        throw IllegalArgumentException("实验数据格式不正确：字符串未闭合")
+        throw IllegalArgumentException("这个实验打不开，存的数据不完整")
     }
 
     private fun readNumber(): Double {
         skipWs()
         val start = pos
         while (pos < text.length && text[pos] in "-+0123456789.eE") pos++
-        if (start == pos) throw IllegalArgumentException("实验数据格式不正确：应为数值")
+        if (start == pos) throw IllegalArgumentException("这个实验打不开，存的数据坏了")
         return text.substring(start, pos).toDoubleOrNull()
-            ?: throw IllegalArgumentException("实验数据格式不正确：数值非法")
+            ?: throw IllegalArgumentException("这个实验打不开，存的数据坏了")
     }
 }
 
@@ -598,22 +598,22 @@ fun EditorState.connectionWarning(
     val to = component(toId) ?: return null
     if (fromId == toId) {
         return if (from.type == ComponentType.POWER_SOURCE) {
-            "警告：导线直接短接电源正负极，会短路（已连接，可撤销）。"
+            "警告：这根导线直接把电源正极和负极连上了，会短路（电流一下子变得很大）。已经连上了，可以撤销。"
         } else {
-            "警告：导线短接了 ${from.label} 两端，该元件被旁路（已连接，可撤销）。"
+            "警告：这根导线把 ${from.label} 两头直接连上了，电流会绕过它、它就不工作了。已经连上了，可以撤销。"
         }
     }
     val types = setOf(from.type, to.type)
     return when {
         types == setOf(ComponentType.POWER_SOURCE, ComponentType.AMMETER) ->
-            "警告：电流表电阻近似为 0，不能直接并联在电源两端（已连接，可撤销）。"
+            "警告：电流表几乎不阻碍电流，不能直接并排接在电源两头，那样会短路。已经连上了，可以撤销。"
         types == setOf(ComponentType.POWER_SOURCE, ComponentType.WIRE) ->
-            "警告：导线元件直接接电源一端时注意另一端不要短接电源（已连接，可撤销）。"
+            "警告：导线一头接在电源上时，另一头别再接回电源另一头，那样会短路。已经连上了，可以撤销。"
         from.type == ComponentType.POWER_SOURCE &&
             to.type == ComponentType.POWER_SOURCE ->
-            "警告：两个电源直接相连，电压不一致时会互相充放电（已连接，可撤销）。"
+            "警告：两个电源直接连在一起了，电压不一样时会互相较劲、可能损坏。已经连上了，可以撤销。"
         from.type == ComponentType.VOLTMETER && to.type == ComponentType.AMMETER ->
-            "提醒：电压表应并联在被测元件两端，电流表应串联在支路中（已连接）。"
+            "提醒：电压表要并排接在被测元件两头，电流表要一个接一个串在那条路里。已经连上了。"
         else -> null
     }
 }

@@ -1,12 +1,7 @@
 package com.circuitlab.app.ui.common
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,6 +26,7 @@ import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Science
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -54,14 +50,17 @@ import com.circuitlab.app.ui.theme.LabColors
 import com.circuitlab.app.ui.theme.Tokens
 
 /**
- * V5 四项主导航目的地（首页 / 实验室 / 分析 / 我的）。
- * 顺序即底部导航顺序；AI 设置与外观/玻璃收进「我的」，
+ * 五项主导航目的地（首页 / 实验室 / 分析 / AI设置 / 我的）。
+ * 顺序即底部导航顺序，与 MainActivity 玻璃胶囊五段一致
+ * （下标 0/1/2/3/4）；AI设置第 4 段直达一级页（「我的」内
+ * 入口指向同一页），实验室同为一级页、底栏常驻不隐藏，
  * 历史/错题/学习记录由首页与「我的·学习」进入记录页。
  */
 enum class AppDestination(val label: String, val icon: ImageVector) {
     HOME("首页", Icons.Filled.Home),
     LAB("实验室", Icons.Filled.Science),
     ANALYSIS("分析", Icons.Filled.Assessment),
+    AI_SETTINGS("AI设置", Icons.Filled.SmartToy),
     ME("我的", Icons.Filled.Person)
 }
 
@@ -69,10 +68,10 @@ enum class AppDestination(val label: String, val icon: ImageVector) {
  * 统一页面骨架（edge-to-edge 安全区一处处理，页面不再各自拼 insets）：
  * - 顶部 statusBarsPadding，底部 navigationBarsPadding；
  * - 可选 56dp 标题栏（[AppTopBar]，带返回与右侧动作位）；
- * - 可选四项底部导航（[AppBottomNav]）；[hideBottomBar] 为实验室
- *   沉浸模式预留：隐藏时内容区自动吃满底部安全区；
+ * - 可选五项底部导航（[AppBottomNav]），所有一级页（含实验室）
+ *   常驻可见，不设沉浸隐藏；
  * - [bottomBar] 非空时用自定义底栏（如主代理继续用玻璃胶囊时传入），
- *   此时忽略 [selected]/[onSelect]/[hideBottomBar] 之外的导航参数。
+ *   此时忽略 [selected]/[onSelect] 导航参数。
  *
  * 内容通过 [PaddingValues] 拿到水平页边距；纵向滚动/留白由页面自理。
  * 注意：与旧宿主（MainActivity 自带底栏 + 92dp 留白）二选一接入，
@@ -88,7 +87,6 @@ fun AppScaffold(
     selected: AppDestination? = null,
     onSelect: ((AppDestination) -> Unit)? = null,
     showBottomBar: Boolean = selected != null && onSelect != null,
-    hideBottomBar: Boolean = false,
     bottomBar: (@Composable () -> Unit)? = null,
     content: @Composable (PaddingValues) -> Unit
 ) {
@@ -113,7 +111,6 @@ fun AppScaffold(
             showBottomBar && selected != null && onSelect != null -> AppBottomNav(
                 selected = selected,
                 onSelect = onSelect,
-                visible = !hideBottomBar,
                 accent = accent
             )
             else -> Spacer(Modifier.navigationBarsPadding())
@@ -180,11 +177,10 @@ fun AppTopBar(
 }
 
 /**
- * 四项底部导航（首页 / 实验室 / 分析 / 我的）：图标 + 标签，
+ * 五项底部导航（首页 / 实验室 / 分析 / AI设置 / 我的）：图标 + 标签，
  * 每项等宽、触控 ≥44dp；选中胶囊宽度按实测文字宽计算
  * （TextMeasurer 量标签宽，取图标/文字较大者 + 水平内边距），
- * 切换时宽度平滑过渡，不按固定值猜。
- * [visible]=false 时滑出隐藏（实验室沉浸），不占布局高度。
+ * 切换时宽度平滑过渡，不按固定值猜。所有一级页常驻，不隐藏。
  *
  * 这是内容层实色导航；玻璃胶囊（GlassBottomBar）体系保留不动，
  * 主代理二选一接入，勿与本组件同屏叠加。
@@ -194,33 +190,26 @@ fun AppBottomNav(
     selected: AppDestination,
     onSelect: (AppDestination) -> Unit,
     modifier: Modifier = Modifier,
-    visible: Boolean = true,
     accent: Color? = null
 ) {
     val accentColor = accent ?: rememberAccentColor()
-    AnimatedVisibility(
-        visible = visible,
-        enter = slideInVertically(tween(220)) { it } + fadeIn(tween(220)),
-        exit = slideOutVertically(tween(180)) { it } + fadeOut(tween(180))
+    Row(
+        modifier.fillMaxWidth()
+            .background(Tokens.Colors.Surface)
+            .border(Tokens.Stroke.hairline, Tokens.Colors.Outline)
+            .navigationBarsPadding()
+            .height(Tokens.Touch.bottomNav)
+            .padding(horizontal = Tokens.Spacing.sm),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier.fillMaxWidth()
-                .background(Tokens.Colors.Surface)
-                .border(Tokens.Stroke.hairline, Tokens.Colors.Outline)
-                .navigationBarsPadding()
-                .height(Tokens.Touch.bottomNav)
-                .padding(horizontal = Tokens.Spacing.sm),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AppDestination.entries.forEach { destination ->
-                BottomNavItem(
-                    destination = destination,
-                    isSelected = destination == selected,
-                    accent = accentColor,
-                    modifier = Modifier.weight(1f),
-                    onClick = { runCatching { onSelect(destination) } }
-                )
-            }
+        AppDestination.entries.forEach { destination ->
+            BottomNavItem(
+                destination = destination,
+                isSelected = destination == selected,
+                accent = accentColor,
+                modifier = Modifier.weight(1f),
+                onClick = { runCatching { onSelect(destination) } }
+            )
         }
     }
 }

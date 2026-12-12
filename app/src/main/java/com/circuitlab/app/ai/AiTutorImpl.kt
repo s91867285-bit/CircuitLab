@@ -82,21 +82,21 @@ class AiTutorImpl : AiTutor {
 
         val faultNote = when (solution.fault) {
             CircuitFault.NONE -> ""
-            CircuitFault.SHORT_CIRCUIT -> "注意：当前电路电源被短路，电流会过大、损坏电源，必须先排除短路。"
-            CircuitFault.OPEN_CIRCUIT -> "注意：当前电路未形成通路（开关断开或断路），各支路电流为 0。"
-            CircuitFault.NO_POWER_SOURCE -> "注意：电路中没有电源，无法形成电流。"
-            CircuitFault.UNSUPPORTED -> "注意：当前连接结构无法求解，请检查是否有悬空或冲突连接。"
+            CircuitFault.SHORT_CIRCUIT -> "注意：电源的两头被导线直接连上了，这叫短路，电流（电荷流动的多少）会一下子变得很大，会烧坏电源，要先把这根导线拆掉。"
+            CircuitFault.OPEN_CIRCUIT -> "注意：电路还没连成一圈（开关没合上，或者有地方断开了），电流过不去，各条支路（分开走的一条条路）里都没有电流。"
+            CircuitFault.NO_POWER_SOURCE -> "注意：电路里没有电源，没有推动电荷流动的劲儿，就没有电流。"
+            CircuitFault.UNSUPPORTED -> "注意：现在的接法有点乱，我算不出来，检查一下有没有没接上的线头，或者接错的地方。"
         }
 
         val resultLines = circuit.components.mapNotNull { c ->
             val r = solution.results[c.id] ?: return@mapNotNull null
             when (c.type) {
                 ComponentType.WIRE -> null
-                ComponentType.VOLTMETER -> "${name(c)} 示数 U=${fmt(abs(r.voltage))}V"
-                ComponentType.AMMETER -> "${name(c)} 示数 I=${fmt(abs(r.current))}A"
-                ComponentType.POWER_SOURCE -> "电源输出电流 I=${fmt(abs(r.current))}A"
+                ComponentType.VOLTMETER -> "${name(c)} 读数是 U=${fmt(abs(r.voltage))}V（伏特）"
+                ComponentType.AMMETER -> "${name(c)} 读数是 I=${fmt(abs(r.current))}A（安培）"
+                ComponentType.POWER_SOURCE -> "电源送出的电流 I=${fmt(abs(r.current))}A（安培）"
                 ComponentType.SWITCH -> null
-                else -> "${name(c)}：U=${fmt(abs(r.voltage))}V，I=${fmt(abs(r.current))}A，P=${fmt(abs(r.power))}W"
+                else -> "${name(c)}：电压 U=${fmt(abs(r.voltage))}V（伏特），电流 I=${fmt(abs(r.current))}A（安培），功率 P=${fmt(abs(r.power))}W（瓦特）"
             }
         }
         val sourceCurrent = sources.firstNotNullOfOrNull { solution.results[it.id]?.current }
@@ -108,50 +108,55 @@ class AiTutorImpl : AiTutor {
         val topology = buildString {
             append("共 ${circuit.components.size} 个元件：")
             append(circuit.components.joinToString("、") { "${name(it)}(${typeName(it.type)})" })
-            append("。连接关系以电路图为准：")
-            append(circuit.components.joinToString("；") { "${name(it)} 接在节点 ${it.nodeA} 与 ${it.nodeB} 之间" })
-            append("。")
+            append("。看图的方法：电流从电源正极出发，顺着导线走一圈再回到负极；" +
+                "哪几个元件一个接一个排队走同一条路，就是串联；" +
+                "哪几个并排分开走、最后又汇到一起，就是并联；分开走的每一条路叫支路，" +
+                "还没分开的那段总路叫干路。")
             if (switches.isNotEmpty()) {
-                append(switches.joinToString("；") { "${name(it)} 当前${if (it.closed) "闭合，支路导通" else "断开，所在支路无电流"}" })
+                append(switches.joinToString("；") { "${name(it)} 现在${if (it.closed) "合上了，这条路通了" else "断开了，这条路没有电流"}" })
                 append("。")
             }
             if (meters.isNotEmpty()) {
-                append("理想电流表电阻为 0、串联测电流；理想电压表电阻无穷大、并联测电压且不分流。")
+                append("电流表要一个接一个串在电路里量电流（它自己的电阻几乎是 0）；" +
+                    "电压表要并排接在被测元件两头量电压（它几乎不让电流通过，所以不会分走电流）。")
             }
         }
 
         val physics = buildString {
             if (faultNote.isNotEmpty()) append(faultNote)
             else {
-                append("先判连接方式再算：串联电流处处相等、总电压等于各部分电压之和；")
-                append("并联各支路电压相等、干路电流等于各支路电流之和。")
+                append("先看清是怎么连的再算：串联就是一个接一个排队，电流处处一样大，" +
+                    "总电压（推动电荷流动的“劲儿”）等于每个元件分到的电压加起来；")
+                append("并联就是并排分开走，每条支路两头的电压一样大，" +
+                    "干路（还没分开的那段总路）电流等于各支路电流加起来。")
                 if (loads.any { it.type == ComponentType.RHEOSTAT }) {
-                    append("滑动变阻器滑片移动时接入电阻变化，先看总电阻变化，再用欧姆定律判断电流与各部分电压变化。")
+                    append("滑动变阻器的滑片一动，连进电路的电阻（阻碍电流的程度）就变：" +
+                        "先看总电阻变大还是变小，再用欧姆定律 I=U/R（电流=电压÷电阻）判断电流和各处电压怎么变。")
                 }
                 if (loads.any { it.type == ComponentType.LAMP }) {
-                    append("灯泡亮度由实际功率决定，实际功率越大越亮。")
+                    append("灯泡亮不亮看它实际的电功率（每秒用掉多少电能）：实际功率越大越亮。")
                 }
-                if (equivalent != null) append("本题等效总电阻约 ${fmt(equivalent)}Ω。")
+                if (equivalent != null) append("这道题整个电路合起来看，相当于一个约 ${fmt(equivalent)}Ω（欧姆）的电阻，这叫等效电阻。")
             }
         }
 
         val substitution = if (resultLines.isEmpty()) {
-            "当前状态无可计算的支路数值。$faultNote"
+            "现在这样还算不出数值。$faultNote"
         } else {
             buildString {
                 if (equivalent != null && sourceCurrent != null) {
-                    append("等效总电阻 R=U/I=${fmt(sourceVoltage)}V/${fmt(abs(sourceCurrent))}A=${fmt(equivalent)}Ω。")
+                    append("整个电路相当于一个电阻：R=U/I=${fmt(sourceVoltage)}V/${fmt(abs(sourceCurrent))}A=${fmt(equivalent)}Ω（电阻=电压÷电流）。")
                 }
-                append("本地引擎按真实连接关系求解：")
+                append("按图上真实的接法算出来：")
                 append(resultLines.joinToString("；"))
                 append("。")
             }
         }
 
         val answer = if (resultLines.isEmpty()) {
-            "结论：${faultNote.ifEmpty { solution.message.ifEmpty { "当前电路无有效数值结果。" } }}"
+            "答案：${faultNote.ifEmpty { solution.message.ifEmpty { "现在还算不出答案，先检查接线。" } }}"
         } else {
-            "结论：${resultLines.joinToString("；")}。${faultNote}单位与数量级已核对，与电路图动画数值一致。"
+            "答案是：${resultLines.joinToString("；")}。${faultNote}每个数都带了单位，和图上显示的数对得上。"
         }
 
         return listOf(
@@ -159,7 +164,7 @@ class AiTutorImpl : AiTutor {
                 TITLES[0],
                 buildString {
                     if (problemText.isNotBlank()) append("题目：${problemText.trim()} ")
-                    append("已知：${known.ifEmpty { "见电路图参数" }}。先圈出已知量与所求量，注意单位统一为 V、A、Ω。")
+                    append("题目给了：${known.ifEmpty { "看电路图上标的数" }}。先圈出题目给了哪些数、要我们求什么，单位都换成 V（伏特）、A（安培）、Ω（欧姆）再算。")
                 },
                 (sources + loads).map { it.id }
             ),
@@ -170,9 +175,11 @@ class AiTutorImpl : AiTutor {
             ),
             TeachingStep(
                 TITLES[3],
-                "核心公式：欧姆定律 I=U/R（变形 U=IR、R=U/I）；电功率 P=UI；" +
-                    "串联 R=R1+R2+…，并联 1/R=1/R1+1/R2+…。" +
-                    if (loads.any { it.type == ComponentType.LAMP }) "灯泡用实际功率 P=UI 判断亮度。" else "",
+                "要用的公式，先说清每个公式是什么意思：欧姆定律 I=U/R，意思是电流=电压÷电阻" +
+                    "（也能写成 U=IR、R=U/I）；电功率 P=UI，意思是功率=电压×电流；" +
+                    "串联（一个接一个排队）时总电阻 R=R1+R2+…，电阻直接相加；" +
+                    "并联（并排分开走）时 1/R=1/R1+1/R2+…，总电阻比每条支路的都小。" +
+                    if (loads.any { it.type == ComponentType.LAMP }) "灯泡亮不亮，用实际功率 P=UI 来比，功率越大越亮。" else "",
                 loadIds.ifEmpty { allIds },
                 formula = "I = U / R，P = U · I"
             ),
@@ -185,21 +192,28 @@ class AiTutorImpl : AiTutor {
 
     private fun buildUserPrompt(problemText: String, circuit: Circuit, solution: CircuitSolution): String =
         buildString {
-            appendLine("题目：${problemText.ifBlank { "（见电路结构）" }}")
-            appendLine("电路元件（id/类型/连接/参数）：")
+            appendLine("题目：${problemText.ifBlank { "（看下面的电路图说明）" }}")
+            appendLine("电路里的元件（编号/是什么/两头接在哪里/数值）：两头位置名字相同，就是连在一起。")
             circuit.components.forEach { c ->
-                appendLine("- ${c.id} ${typeName(c.type)} ${name(c)} 节点 ${c.nodeA}-${c.nodeB} ${paramText(c)}")
+                appendLine("- ${c.id} ${typeName(c.type)} ${name(c)} 两头接在 ${c.nodeA} 和 ${c.nodeB} ${paramText(c)}")
             }
-            appendLine("本地引擎计算结果（权威数值，讲解只能引用这些数字，禁止自行计算或改动）：")
-            appendLine("故障状态：${solution.fault} ${solution.message}")
+            appendLine("软件已经算好的数（讲解只能用这些数，不许自己算、不许改）：")
+            appendLine("电路现在的情况：${solution.fault} ${solution.message}")
             circuit.components.forEach { c ->
                 val r = solution.results[c.id] ?: return@forEach
                 appendLine("- ${c.id} ${name(c)}：U=${fmt(r.voltage)}V，I=${fmt(r.current)}A，P=${fmt(r.power)}W")
             }
             appendLine(
                 "请输出 JSON：{\"steps\":[{\"content\":\"...\",\"formula\":\"可选\",\"highlightComponentIds\":[\"R1\"]}]}，" +
-                    "恰好 6 步，依次为题目分析、电路识别、物理分析、公式选择、代入计算、最终答案。" +
-                    "highlightComponentIds 只能用上面出现的元件 id。用初中生能懂的话，每步 2~4 句。"
+                    "恰好 6 步，每步 2~4 句，依次这样讲：" +
+                    "第1步题目分析：题目给了哪些数、要我们求什么，先圈出来；" +
+                    "第2步电路识别：电流从电源正极出发怎么走一圈，谁和谁串联（一个接一个排队）、" +
+                    "谁和谁并联（并排分开走），开关合上还是断开，电表量的是谁；" +
+                    "第3步物理分析：一步步说清为什么这样算，先判断什么、再判断什么；" +
+                    "第4步公式选择：先讲清公式是什么意思（比如 I=U/R 是电流=电压÷电阻），再说为什么用它；" +
+                    "第5步代入计算：把数一个个代进公式，单位写全（V 伏特、A 安培、Ω 欧姆、W 瓦特）；" +
+                    "第6步最终答案：一句话说清答案，带上单位。" +
+                    "highlightComponentIds 只能用上面出现的元件编号。"
             )
         }
 
@@ -241,8 +255,18 @@ class AiTutorImpl : AiTutor {
         )
 
         private const val SYSTEM_PROMPT =
-            "你是初中物理电学讲题老师。数值已由本地引擎算好并给出，你只组织讲解语言，" +
-                "严禁改动、推算或编造任何数字；只能引用用户给出的数值。严格只输出 JSON，不要代码块。"
+            "你是给九年级学生讲初中物理电学的老师。数已经由软件算好并给出，你只负责把道理讲明白，" +
+                "严禁改动、自己推算或编造任何数字，只能用给出的数。" +
+                "只用九年级学过的方法（欧姆定律、串并联规律、电功率），不用高中和工程里的方法与词，" +
+                "比如不要说拓扑、节点、KCL、等效电路变换这类话。" +
+                "一步步讲清为什么：每一步先说为什么这样想，再说怎么做。" +
+                "公式先讲意思再代入数（比如 I=U/R 先说电流=电压÷电阻），单位要写全" +
+                "（V 伏特、A 安培、Ω 欧姆、W 瓦特）。" +
+                "专业词第一次出现时带一句通俗解释：电压是推动电荷流动的“劲儿”，" +
+                "电流是电荷流动的多少，电阻是阻碍电流的程度，支路是分开走的一条路，" +
+                "干路是还没分开的那段总路，串联是一个接一个排队，并联是并排分开走。" +
+                "比喻要恰当，不能把物理意思讲错。讲解正文里不要出现 JSON、模型、参数这类词。" +
+                "严格只输出 JSON，不要代码块。"
 
         fun fmt(v: Double): String {
             if (abs(v) < 1e-12) return "0"
@@ -269,12 +293,12 @@ class AiTutorImpl : AiTutor {
             ComponentType.RESISTOR -> "${fmt(c.resistance)}Ω"
             ComponentType.LAMP -> buildString {
                 append("${fmt(c.resistance)}Ω")
-                if (c.ratedVoltage > 0) append("，额定 ${fmt(c.ratedVoltage)}V")
+                if (c.ratedVoltage > 0) append("，正常工作时电压 ${fmt(c.ratedVoltage)}V")
                 if (c.ratedPower > 0) append("/${fmt(c.ratedPower)}W")
             }
             ComponentType.RHEOSTAT ->
-                "最大 ${fmt(c.maxResistance)}Ω，当前接入 ${fmt(c.maxResistance * c.sliderPosition.coerceIn(0.0, 1.0))}Ω"
-            ComponentType.SWITCH -> if (c.closed) "闭合" else "断开"
+                "最大 ${fmt(c.maxResistance)}Ω，现在连进电路的是 ${fmt(c.maxResistance * c.sliderPosition.coerceIn(0.0, 1.0))}Ω"
+            ComponentType.SWITCH -> if (c.closed) "合上了" else "断开了"
             else -> ""
         }
     }

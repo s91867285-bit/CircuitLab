@@ -50,6 +50,7 @@ import com.circuitlab.app.data.db.ExperimentEntity
 import com.circuitlab.app.data.db.ProblemEntity
 import com.circuitlab.app.data.db.StudyRecordEntity
 import com.circuitlab.app.domain.model.Circuit
+import com.circuitlab.app.ui.aisettings.AiSettingsScreen
 import com.circuitlab.app.ui.analysis.AnalysisScreen
 import com.circuitlab.app.ui.editor.EditorState
 import com.circuitlab.app.ui.glass.AppSettings
@@ -71,7 +72,10 @@ import kotlin.math.floor
 
 /**
  * 单 Activity + Compose；底部导航为英语助手移植的玻璃连体胶囊
- * （滑动实时切页、松手立即触发）。五段：首页/实验室/分析/AI设置/设置。
+ * （滑动实时切页、松手立即触发）。五段：首页/实验室/分析/AI设置/我的（AI设置第 4 段直达一级页，
+ * 「我的」内 AI 入口亦指向同一页，不另设二级页副本）。实验室同为一级页：
+ * 主胶囊常驻可见可滑动切换（无沉浸隐藏），内容区外层统一留 92dp 底部
+ * 空间（胶囊 64dp + 上下各 14dp）避让，实验室内部底栏随之抬到胶囊之上。
  * Room 数据（历史/收藏/学习记录/实验）在此接线，核心计算离线可用。
  *
  * 加固：崩溃日志最先安装；设置/AI/DB 初始化任一失败都降级运行（记录到
@@ -98,6 +102,12 @@ import kotlin.math.floor
  *   analysisSeed 为 key，记录页打开新题时强制刷新初始电路。
  * - 记录页仍走 [AnimatedPage] 单页入场，叠在标签页之上。
  */
+/** 底部胶囊段数与下标（0首页 1实验室 2分析 3AI设置 4我的）。 */
+private const val TAB_COUNT = 5
+private const val LAST_TAB_INDEX = TAB_COUNT - 1
+private const val AI_SETTINGS_TAB = 3
+private const val ME_TAB = 4
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -160,7 +170,7 @@ private fun AppRoot() {
             if (it == null) {
                 CrashLog.record(
                     context, "AppDatabase.get",
-                    IllegalStateException("数据库初始化失败，已降级为空数据运行")
+                    IllegalStateException("存的数据打不开，先用空的开始")
                 )
             }
         }
@@ -200,7 +210,7 @@ private fun AppRoot() {
     val studyRecords by studyRecordsFlow.collectAsState(initial = emptyList())
     val experiments by experimentsFlow.collectAsState(initial = emptyList())
 
-    var tab by remember { mutableIntStateOf(0) } // V5四项：0首页 1实验室 2分析 3我的(AI在我的内折叠)
+    var tab by remember { mutableIntStateOf(0) } // 五项：0首页 1实验室 2分析 3AI设置 4我的
     var recordTab by remember { mutableIntStateOf(-1) }
     // 胶囊选中段（与 tab 分离：擦洗中 tab 跟最近段走，胶囊选中段
     // 只在点按/松手确认/落定时更新，避免 update 抢透镜取消 scrub）
@@ -227,7 +237,7 @@ private fun AppRoot() {
     var visitedMask by remember { mutableIntStateOf(1) }
     /** 分析页刷新代次：记录页打开新题时递增，强制以新初始电路重建。 */
     var analysisSeed by remember { mutableIntStateOf(0) }
-    val capsuleLabels = remember { listOf("首页", "实验室", "分析", "我的") }
+    val capsuleLabels = remember { listOf("首页", "实验室", "分析", "AI设置", "我的") }
     // 实验列表映射只在数据变化时算，不随切页重组反复 take/map
     val experimentPairs = remember(experiments) {
         experiments.take(1000).map { it.name to it.stateJson }
@@ -265,7 +275,7 @@ private fun AppRoot() {
             )
             database.studyRecordDao().insert(
                 StudyRecordEntity(
-                    knowledgePoint = "电路分析",
+                    knowledgePoint = "电路题",
                     action = if (favorite) "收藏题目" else "保存历史题目"
                 )
             )
@@ -273,7 +283,7 @@ private fun AppRoot() {
     }
 
     fun markVisited(index: Int) {
-        if (index in 0..4) visitedMask = visitedMask or (1 shl index)
+        if (index in 0..LAST_TAB_INDEX) visitedMask = visitedMask or (1 shl index)
     }
 
     /** 省电/移除动画降级判定（英语助手 degradedPageTransition 同）。 */
@@ -289,9 +299,9 @@ private fun AppRoot() {
     /** 当前画面中某页的 alpha（打断接管时作点按过渡起点，不跳变）。 */
     fun currentPageAlpha(index: Int): Float {
         if (scrubActive) {
-            val pos = scrubPos.floatValue.coerceIn(0f, 3f)
-            val low = floor(pos).toInt().coerceIn(0, 3)
-            val high = minOf(low + 1, 3)
+            val pos = scrubPos.floatValue.coerceIn(0f, LAST_TAB_INDEX.toFloat())
+            val low = floor(pos).toInt().coerceIn(0, LAST_TAB_INDEX)
+            val high = minOf(low + 1, LAST_TAB_INDEX)
             val f = if (high == low) 0f else pos - low
             return when (index) {
                 low -> 1f - f
@@ -317,7 +327,7 @@ private fun AppRoot() {
      * 过渡时以当前 alpha 为起点接管不跳变。
      */
     fun startTapTransition(to: Int, directionOverride: Int = 0) {
-        val target = to.coerceIn(0, 3)
+        val target = to.coerceIn(0, LAST_TAB_INDEX)
         val from = tab
         motion.tapFromAlpha = currentPageAlpha(from)
         motion.tapToAlpha = currentPageAlpha(target)
@@ -365,7 +375,7 @@ private fun AppRoot() {
 
     /** 切底部五页（点按/程序化）：同页只确认不重复过渡。 */
     fun goTab(newTab: Int, directionOverride: Int = 0) {
-        val target = newTab.coerceIn(0, 3)
+        val target = newTab.coerceIn(0, LAST_TAB_INDEX)
         if (target == tab && !scrubActive && tapFrom < 0) {
             // 点按当前段/记录页上点回当前段：只确认、关记录页
             capsuleSelected = target
@@ -391,7 +401,7 @@ private fun AppRoot() {
      * 不重启整页动画；其余走点按过渡。
      */
     fun onCapsuleSelect(index: Int) {
-        val target = index.coerceIn(0, 3)
+        val target = index.coerceIn(0, LAST_TAB_INDEX)
         if (motion.dragStart >= 0) {
             motion.settleTarget = target
             motion.settleFrom = motion.lastPos
@@ -415,7 +425,7 @@ private fun AppRoot() {
             tapFrom = -1
             tapTo = -1
         }
-        var pos = position.coerceIn(0f, 3f)
+        var pos = position.coerceIn(0f, LAST_TAB_INDEX.toFloat())
         if (motion.settleTarget >= 0) {
             // 收尾钳制在起始与目标之间，弹簧过冲不闪到下一页
             val lo = minOf(motion.settleFrom, motion.settleTarget.toFloat())
@@ -429,11 +439,11 @@ private fun AppRoot() {
         // 位置只写 float 状态：同值自动去重，绘制期读取逐帧不重组；
         // 最近段/页对变化才触发宿主重组（进出页对、导航确认）。
         scrubPos.floatValue = pos
-        val nearest = (pos + 0.5f).toInt().coerceIn(0, 3)
+        val nearest = (pos + 0.5f).toInt().coerceIn(0, LAST_TAB_INDEX)
         if (nearest != tab) tab = nearest
-        val low = floor(pos).toInt().coerceIn(0, 3)
+        val low = floor(pos).toInt().coerceIn(0, LAST_TAB_INDEX)
         markVisited(low)
-        markVisited(minOf(low + 1, 3))
+        markVisited(minOf(low + 1, LAST_TAB_INDEX))
     }
 
     /** 滑出松手/取消：收尾目标回拖动前页，弹簧 scrub 平滑回退。 */
@@ -445,7 +455,7 @@ private fun AppRoot() {
 
     /** scrub 收尾落定：精确单页，清擦洗状态。 */
     fun onSettleFinished(index: Int) {
-        val target = index.coerceIn(0, 3)
+        val target = index.coerceIn(0, LAST_TAB_INDEX)
         motion.dragStart = -1
         motion.settleTarget = -1
         scrubActive = false
@@ -469,7 +479,8 @@ private fun AppRoot() {
     }
 
     // 系统返回/侧边滑动返回拦截：记录页先关、非首页标签先回首页，
-    // 只有首页且无记录页时才放行退出（enabled=false）。
+    // 只有首页且无记录页时才放行退出（enabled=false）。实验室为一级页
+    // （tab=1≠0），返回/边缘滑动同样回首页、不退出 App，与其他一级页一致。
     // 设置页内部子页（应用外观/玻璃效果）由其自身 BackHandler 优先
     // 接管（后组合者优先），此处只管标签/记录层级，与擦洗切页不冲突：
     // 回首页走 goTab 点按过渡，擦洗收尾中也会被 startTapTransition 清理。
@@ -484,7 +495,10 @@ private fun AppRoot() {
     }
 
     Box(Modifier.fillMaxSize().background(LabColors.Background)) {
-        Box(Modifier.fillMaxSize().padding(bottom = if (tab == 1 && !scrubActive) 0.dp else 92.dp)) {
+        // 主胶囊常驻（含实验室一级页）：内容区统一留 92dp
+        // （胶囊高 64 + 上下 padding 各 14），实验室画布/内部底栏
+        // 均在此区域内排布，不被主胶囊遮挡；切页无高度跳变。
+        Box(Modifier.fillMaxSize().padding(bottom = 92.dp)) {
             // 五页宿主：擦洗页对交叉 / 点按 fade-through / 保活隐藏
             PageHost(
                 tab = tab,
@@ -549,9 +563,15 @@ private fun AppRoot() {
                             }
                         )
                     }
-                    else -> SettingsScreen(
+                    // AI设置一级页（下标 3）：onBack=null 走内嵌 Tab 标题，
+                    // 返回键由全局层级回首页（与其他一级页一致）
+                    AI_SETTINGS_TAB -> AiSettingsScreen()
+                    // 「我的」（下标 4）：内 AI 入口指向底部第 4 段同一页/
+                    // 同一状态，不再走设置页内二级页副本
+                    ME_TAB -> SettingsScreen(
                         visible = pageVisible,
-                        onOpenRecords = { openRecords(it) }
+                        onOpenRecords = { openRecords(it) },
+                        onOpenAiSettings = { goTab(AI_SETTINGS_TAB) }
                     )
                 }
             }
@@ -573,7 +593,7 @@ private fun AppRoot() {
                             launchDb("reviewRecord") { database ->
                                 database.studyRecordDao().insert(
                                     StudyRecordEntity(
-                                        knowledgePoint = "复习讲解",
+                                        knowledgePoint = "回看讲解",
                                         action = "回看题目：${problem.title.take(100)}"
                                     )
                                 )
@@ -595,10 +615,10 @@ private fun AppRoot() {
                 }
             }
         }
-        // V5实验室沉浸：落定实验室页隐藏底栏（系统返回回首页），擦洗中保留
-        if (!(tab == 1 && !scrubActive)) GlassBottomBar(
+        // 主胶囊常驻所有一级页（含实验室），始终可点按/滑动切换
+        GlassBottomBar(
             labels = capsuleLabels,
-            selectedIndex = capsuleSelected.coerceIn(0, 3),
+            selectedIndex = capsuleSelected.coerceIn(0, LAST_TAB_INDEX),
             onSelect = { onCapsuleSelect(it) },
             modifier = Modifier.align(Alignment.BottomCenter)
                 .fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp).height(64.dp),
@@ -732,16 +752,16 @@ private fun PageHost(
     val pairCode by remember(scrubActive) {
         derivedStateOf {
             if (!scrubActive) -1 else {
-                val pos = scrubPos.value.coerceIn(0f, 3f)
-                val low = floor(pos).toInt().coerceIn(0, 3)
-                low * 10 + minOf(low + 1, 3)
+                val pos = scrubPos.value.coerceIn(0f, LAST_TAB_INDEX.toFloat())
+                val low = floor(pos).toInt().coerceIn(0, LAST_TAB_INDEX)
+                low * 10 + minOf(low + 1, LAST_TAB_INDEX)
             }
         }
     }
     val pairLow = if (pairCode >= 0) pairCode / 10 else -1
     val pairHigh = if (pairCode >= 0) pairCode % 10 else -1
     Box(Modifier.fillMaxSize()) {
-        for (index in 0..3) {
+        for (index in 0..LAST_TAB_INDEX) {
             key(index) {
                 val inPair = index == pairLow || index == pairHigh
                 val inTap = index == tapFrom || index == tapTo
@@ -761,9 +781,9 @@ private fun PageHost(
                                 // 绘制期读位置/进度：逐帧只重绘不重组
                                 when {
                                     scrubActive -> {
-                                        val pos = scrubPos.value.coerceIn(0f, 3f)
-                                        val low = floor(pos).toInt().coerceIn(0, 3)
-                                        val high = minOf(low + 1, 3)
+                                        val pos = scrubPos.value.coerceIn(0f, LAST_TAB_INDEX.toFloat())
+                                        val low = floor(pos).toInt().coerceIn(0, LAST_TAB_INDEX)
+                                        val high = minOf(low + 1, LAST_TAB_INDEX)
                                         val f = if (high == low) 0f else pos - low
                                         when (index) {
                                             low -> {

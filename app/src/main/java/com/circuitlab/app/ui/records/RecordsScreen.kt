@@ -104,7 +104,7 @@ fun RecordsScreen(
         // 56dp 统一标题栏（AppTopBar，返回区 ≥44dp）
         AppTopBar(
             title = "记录",
-            subtitle = "历史题目、错题收藏与知识点记录",
+            subtitle = "做过的题、收藏的题和学习记录",
             onBack = onBack,
             accent = accent,
             modifier = Modifier.zIndex(2f)
@@ -152,8 +152,8 @@ fun RecordsScreen(
         when (tab) {
             0 -> ProblemList(
                 problems = history,
-                emptyTitle = "暂无历史题目",
-                emptyDesc = "分析过的题目会出现在这里，可回看分步讲解。",
+                emptyTitle = "还没有做过的题",
+                emptyDesc = "做过的题会出现在这里，可以回头再看一遍讲解。",
                 emptyActionLabel = if (onEmptyAction != null) "去拍照分析" else if (onBack != null) "返回" else null,
                 onEmptyAction = onEmptyAction ?: onBack,
                 onClick = { reviewing = it; onProblemClick(it) },
@@ -162,8 +162,8 @@ fun RecordsScreen(
             )
             1 -> ProblemList(
                 problems = favorites,
-                emptyTitle = "暂无错题收藏",
-                emptyDesc = "收藏的重点题会出现在这里，可反复回看。",
+                emptyTitle = "还没有收藏的题",
+                emptyDesc = "收藏的重点题会出现在这里，可以反复看。",
                 emptyActionLabel = if (history.isNotEmpty()) "查看历史题目"
                     else if (onEmptyAction != null) "去拍照分析" else if (onBack != null) "返回" else null,
                 onEmptyAction = if (history.isNotEmpty()) ({ tab = 0 }) else (onEmptyAction ?: onBack),
@@ -174,7 +174,7 @@ fun RecordsScreen(
             else -> {
                 if (studyRecords.isEmpty()) {
                     EmptyState(
-                        "暂无学习记录", "知识点练习与复习动作会记录在这里。",
+                        "还没有学习记录", "学过什么、练过什么，会记在这里。",
                         actionLabel = if (onEmptyAction != null) "去拍照分析" else if (onBack != null) "返回" else null,
                         onAction = onEmptyAction ?: onBack
                     )
@@ -338,7 +338,7 @@ private fun ProblemReview(
         if (problem.problemText.isNotBlank()) {
             GlassCard(Modifier.fillMaxWidth()) {
                 Column {
-                    Text("题干", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
+                    Text("题目", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
                     Spacer(Modifier.height(6.dp))
                     Text(problem.problemText.take(20_000), style = MaterialTheme.typography.bodyLarge,
                         color = LabColors.TextSecondary)
@@ -349,11 +349,11 @@ private fun ProblemReview(
         if (shownCircuit != null) {
             GlassCard(Modifier.fillMaxWidth()) {
                 Column {
-                    Text("电路元件", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
+                    Text("电路里有什么", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
                     Spacer(Modifier.height(6.dp))
                     shownCircuit.components.take(200).forEach { c ->
                         Text(
-                            "· ${c.label.ifBlank { c.id }.take(100)}（节点 ${c.nodeA.take(50)} - ${c.nodeB.take(50)}）",
+                            "· ${c.label.ifBlank { c.id }.take(100)}",
                             style = MaterialTheme.typography.bodyMedium,
                             color = LabColors.TextSecondary
                         )
@@ -363,9 +363,9 @@ private fun ProblemReview(
         }
         val shownSteps = steps
         if (shownSteps != null && shownSteps.isEmpty()) {
-            EmptyState("暂无讲解记录", "这道题保存时还没有生成分步讲解。")
+            EmptyState("还没有讲解", "这道题保存的时候，还没有生成一步步的讲解。")
         } else {
-            SectionTitle("分步讲解回看")
+            SectionTitle("一步步讲解（回看）")
             shownSteps.orEmpty().forEach { step ->
                 GlassCard(Modifier.fillMaxWidth()) {
                     Column {
@@ -395,4 +395,4 @@ private fun formatTime(millis: Long): String =
     // 极端时间戳（损坏数据）格式化可能抛错，降级为占位文案
     runCatching {
         timeFormat.get()!!.format(Date(millis.coerceIn(0L, 4_102_444_800_000L))) // 1970..2100
-    }.getOrDefault("时间未知")
+    }.getOrDefault("不知道是什么时候")

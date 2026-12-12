@@ -1,8 +1,10 @@
 package com.circuitlab.app.ui.analysis
 
+import android.content.ContentValues
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -132,6 +134,10 @@ fun AnalysisScreen(
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var snackText by remember { mutableStateOf<String?>(null) }
+    // AI 解析失败的常驻错误卡（Snackbar 3 秒消失，换模型引导必须留得住）
+    var parseError by remember { mutableStateOf<String?>(null) }
+    // 全分辨率拍照的目标 Uri（MediaStore），回调时取用
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var snackTick by remember { mutableIntStateOf(0) }
 
     fun showSnack(text: String) {
@@ -167,48 +173,126 @@ fun AnalysisScreen(
         } else emptyList()
         showSnack(
             if (steps.isNotEmpty()) {
-                "已载入内置例题（离线）：点下方六步卡片逐步看，电路图同步高亮。"
-            } else "已载入内置例题（离线），点「生成六步讲解」查看。"
+                "已打开一道现成的例题（不用联网）：点下面六步卡片一步步看，电路图会跟着亮起来。"
+            } else "已打开一道现成的例题（不用联网），点「生成六步讲解」看。"
         )
     }
 
     fun onImageReady(bmp: Bitmap) {
         if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) {
-            showSnack("图片无效，请重新拍照或换一张图片。")
+            showSnack("这张图打不开，重新拍一张或换一张图。")
             return
         }
         bitmap = bmp
+        parseError = null
         recognition = null
         steps = emptyList(); stepIndex = 0; playing = false
-        status = "正在本地 OCR 识别文字（不上传图片）…"
+        status = "正在手机上读题目文字（图片不会发出去）…"
         scope.launch {
             busy = true
             try {
                 val text = OcrEngine.recognize(bmp)
                 ocrText = text
                 if (problemText.isBlank()) problemText = text
-                status = if (text.isBlank()) {
-                    "OCR 未读到文字，可手动输入题干；点击「AI 解析电路」才会把图片发给 AI 服务商。"
+                val lowResHint = if (maxOf(bmp.width, bmp.height) < 800) {
+                    "注意：这张图有点糊（${bmp.width}×${bmp.height}），电路细节可能看不清，建议从相册选原图。"
+                } else ""
+                status = (if (text.isBlank()) {
+                    "没读到题目文字，你可以自己把题目打出来；点「让 AI 认电路」才会把图片发给 AI。"
                 } else {
-                    "OCR 完成。点击「AI 解析电路」才会把图片发给 AI 服务商解析结构。"
-                }
+                    "题目文字读好了。点「让 AI 认电路」才会把图片发给 AI，让它认清电路怎么接的。"
+                }) + lowResHint
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                status = "OCR 失败：${e.message ?: e.javaClass.simpleName}，可手动输入题干。"
+                status = "读题目文字没成功，你可以自己把题目打出来。"
             } finally {
                 busy = false
             }
         }
     }
 
+    // 旧版 TakePicturePreview 只回缩略图（常 <800px），电路细节全糊，是识别
+    // 失败主因之一。改全分辨率：MediaStore 预建 Uri + TakePicture（API 29+
+    // 无需存储权限），解码走 OcrEngine（采样+EXIF 摆正）；低版本/建 Uri 失败
+    // 回退缩略图并由 onImageReady 提示分辨率低。
     val cameraLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = pendingCameraUri
+        pendingCameraUri = null
+        if (!success || uri == null) {
+            if (uri != null) {
+                runCatching { context.contentResolver.delete(uri, null, null) }
+            }
+            status = "没拍，已取消。"
+        } else {
+            scope.launch {
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            val values = ContentValues().apply {
+                                put(MediaStore.Images.Media.IS_PENDING, 0)
+                            }
+                            runCatching {
+                                context.contentResolver.update(uri, values, null, null)
+                            }
+                        }
+                        OcrEngine.decodeImageUri(context, uri)
+                    }
+                }.onSuccess { result ->
+                    result.onSuccess { onImageReady(it) }
+                        .onFailure { showSnack("这张图打不开，重新拍一张或换一张图。") }
+                }.onFailure {
+                    if (it !is CancellationException) {
+                        showSnack("拍的图打不开，再拍一张，或者从相册选图。")
+                    }
+                }
+            }
+        }
+    }
+
+    val cameraPreviewLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.TakePicturePreview()
     ) { bmp ->
         runCatching {
-            if (bmp != null) onImageReady(bmp) else status = "已取消拍照。"
+            if (bmp != null) onImageReady(bmp) else status = "没拍，已取消。"
         }.onFailure {
-            showSnack("拍照结果处理失败：${it.message ?: it.javaClass.simpleName}，请重试。")
+            showSnack("拍的图没处理好，再拍一张试试。")
+        }
+    }
+
+    fun launchCamera() {
+        val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val values = ContentValues().apply {
+                    put(
+                        MediaStore.Images.Media.DISPLAY_NAME,
+                        "circuit_${System.currentTimeMillis()}.jpg"
+                    )
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                context.contentResolver.insert(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
+                )
+            }.getOrNull()
+        } else null
+        runCatching {
+            if (uri != null) {
+                pendingCameraUri = uri
+                cameraLauncher.launch(uri)
+            } else {
+                cameraPreviewLauncher.launch(null)
+            }
+        }.onFailure {
+            pendingCameraUri = null
+            if (uri != null) {
+                runCatching { context.contentResolver.delete(uri, null, null) }
+            }
+            showSnack(
+"打不开相机。请看看手机里有没有能用的相机，或者从相册选图。"
+            )
         }
     }
 
@@ -216,16 +300,19 @@ fun AnalysisScreen(
         ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri == null) {
-            status = "已取消选择图片。"
+            status = "没选图，已取消。"
         } else {
             scope.launch {
                 runCatching {
-                    val bmp = withContext(Dispatchers.IO) { decodeSampled(context, uri) }
-                    if (bmp != null) onImageReady(bmp)
-                    else showSnack("图片读取失败，请换一张重试。")
+                    // 采样+EXIF 摆正统一走 OcrEngine（旧页内解码无 EXIF，
+                    // 竖拍图横着发给 OCR/AI 必识别失败）；错误已分类可直接展示。
+                    withContext(Dispatchers.IO) { OcrEngine.decodeImageUri(context, uri) }
+                }.onSuccess { result ->
+                    result.onSuccess { onImageReady(it) }
+                        .onFailure { showSnack("这张图打不开，换一张图试试。") }
                 }.onFailure {
                     if (it !is CancellationException)
-                        showSnack("图片读取失败：${it.message ?: it.javaClass.simpleName}，请换一张重试。")
+                        showSnack("这张图打不开，换一张图试试。")
                 }
             }
         }
@@ -258,7 +345,7 @@ fun AnalysisScreen(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            SectionTitle("题目分析", "拍照/相册导入 -> OCR -> AI 解析 -> 确认修正 -> 分步讲解")
+            SectionTitle("题目分析", "拍照或从相册选图 -> 读题目文字 -> AI 认电路 -> 你核对 -> 一步步讲解")
             StepBar(stage = stage)
 
             // 空状态主次按钮：主=拍照，次=相册，例题为离线入口
@@ -272,21 +359,13 @@ fun AnalysisScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            "拍照或导入题目图片，本地 OCR 只读文字不上传；" +
-                                "没有题目也可以先用内置例题离线走完六步讲解。",
+                            "拍照或从相册选一张电路题图片，先在手机上读题目文字，不会发出去；" +
+                                "没有题目也可以先用现成的例题，不用联网走完六步讲解。",
                             style = MaterialTheme.typography.bodyMedium,
                             color = LabColors.TextSecondary
                         )
                         Button(
-                            onClick = {
-                                runCatching { cameraLauncher.launch(null) }
-                                    .onFailure {
-                                        showSnack(
-                                            "无法打开相机：${it.message ?: it.javaClass.simpleName}。" +
-                                                "请确认设备有可用相机应用，或改用相册导入。"
-                                        )
-                                    }
-                            },
+                            onClick = { launchCamera() },
                             enabled = !busy,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
                         ) { Text("拍照分析") }
@@ -299,33 +378,25 @@ fun AnalysisScreen(
                                     runCatching { albumLauncher.launch("image/*") }
                                         .onFailure {
                                             showSnack(
-                                                "无法打开相册：${it.message ?: it.javaClass.simpleName}，请重试。"
+                                                "打不开相册，再试一次。"
                                             )
                                         }
                                 },
                                 enabled = !busy,
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                            ) { Text("相册导入") }
+                            ) { Text("相册选图") }
                             OutlinedButton(
                                 onClick = { loadOfflineExample() },
                                 enabled = !busy,
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                            ) { Text("内置例题（离线）") }
+                            ) { Text("现成的例题（不用联网）") }
                         }
                     }
                 }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Button(
-                        onClick = {
-                            runCatching { cameraLauncher.launch(null) }
-                                .onFailure {
-                                    showSnack(
-                                        "无法打开相机：${it.message ?: it.javaClass.simpleName}。" +
-                                            "请确认设备有可用相机应用，或改用相册导入。"
-                                    )
-                                }
-                        },
+                        onClick = { launchCamera() },
                         enabled = !busy
                     ) { Text("拍照") }
                     OutlinedButton(
@@ -333,16 +404,16 @@ fun AnalysisScreen(
                             runCatching { albumLauncher.launch("image/*") }
                                 .onFailure {
                                     showSnack(
-                                        "无法打开相册：${it.message ?: it.javaClass.simpleName}，请重试。"
+                                        "打不开相册，再试一次。"
                                     )
                                 }
                         },
                         enabled = !busy
-                    ) { Text("相册导入") }
+                    ) { Text("相册选图") }
                     TextButton(
                         onClick = { loadOfflineExample() },
                         enabled = !busy
-                    ) { Text("内置例题") }
+                    ) { Text("现成的例题") }
                 }
             }
 
@@ -350,18 +421,18 @@ fun AnalysisScreen(
             if (bmp != null) {
                 GlassCard(Modifier.fillMaxWidth()) {
                     Column {
-                        Text("题目原图", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
+                        Text("题目图片", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
                         Spacer(Modifier.height(8.dp))
                         Image(
                             bitmap = bmp.asImageBitmap(),
-                            contentDescription = "题目原图",
+                            contentDescription = "题目图片",
                             modifier = Modifier.fillMaxWidth().height(240.dp),
                             contentScale = ContentScale.Fit
                         )
                     }
                 }
             } else if (circuit == null) {
-                EmptyState("题目原图区", "拍照或从相册导入电路题图片；本地 OCR 只读文字，不上传。")
+                EmptyState("还没有题目图片", "拍照或从相册选一张电路题图片；先在手机上读题目文字，不会发出去。")
             }
             if (status.isNotBlank()) {
                 Text(status, style = MaterialTheme.typography.bodyMedium, color = LabColors.Secondary)
@@ -369,7 +440,7 @@ fun AnalysisScreen(
             if (ocrText.isNotBlank()) {
                 GlassCard(Modifier.fillMaxWidth()) {
                     Column {
-                        Text("OCR 识别文字", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
+                        Text("读到的题目文字", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
                         Spacer(Modifier.height(6.dp))
                         Text(ocrText, style = MaterialTheme.typography.bodyMedium, color = LabColors.TextSecondary)
                     }
@@ -378,7 +449,7 @@ fun AnalysisScreen(
             OutlinedTextField(
                 value = problemText,
                 onValueChange = { problemText = it },
-                label = { Text("题干（可修正 OCR 错误）") },
+                label = { Text("题目（读错的地方可以改）") },
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 2
             )
@@ -388,8 +459,9 @@ fun AnalysisScreen(
                     val img = bitmap ?: return@Button
                     scope.launch {
                         busy = true
+                        parseError = null
                         try {
-                            status = "正在把图片发给 AI 服务商解析电路结构…"
+                            status = "正在把图片发给 AI，让它认清电路怎么接的…"
                             AiCircuitParser.parse(img, ocrText)
                                 .onSuccess { result ->
                                     recognition = result
@@ -400,30 +472,73 @@ fun AnalysisScreen(
                                     uncertainConfirmed =
                                         result.circuit?.uncertainComponents().isNullOrEmpty()
                                     steps = emptyList(); stepIndex = 0; playing = false
+                                    if (result.circuit == null) {
+                                        parseError = if (result.parseFailed) {
+                                            "AI 回话了，但没认出电路怎么接的（下面有说明）。" +
+                                                "换张清晰的图试试；也可能是现在选的 AI 看不了图片。或者自己动手搭电路。"
+                                        } else {
+                                            "没认出电路怎么接的（下面有说明），自己动手搭，或者换张清晰的图。"
+                                        }
+                                    }
                                     showSnack(
                                         when {
                                             result.circuit == null ->
-                                                "未能识别出电路结构（见下方不确定说明），请手动搭建或换清晰图片。"
+                                                "没认出电路怎么接的（下面有说明），自己动手搭，或者换张清晰的图。"
                                             !uncertainConfirmed ->
-                                                "已识别电路，但有不确定元件，请核对确认后再看讲解。"
-                                            else -> "电路识别完成，可查看电路图与分步讲解。"
+                                                "电路认出来了，但有几个元件看得不太清，请核对好再看讲解。"
+                                            else -> "电路认好了，可以看电路图和一步步讲解了。"
                                         }
                                     )
                                 }
                                 .onFailure {
-                                    showSnack("AI 解析失败：${it.message ?: "未知错误"}")
+                                    // 失败已在解析层分类（未启用/无 Key/模型不支持图片/
+                                    // 网络/HTTP+服务端摘要/解析失败），常驻展示不消失。
+                                    val msg = it.message ?: "识别没成功，换张清晰的图试试，或者自己动手搭电路。"
+                                    parseError = msg
+                                    showSnack("识别没成功，下面有说明。")
                                 }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Throwable) {
-                            showSnack("AI 解析失败：${e.message ?: e.javaClass.simpleName}")
+                            parseError = e.message ?: "识别没成功，换张清晰的图试试，或者自己动手搭电路。"
+                            showSnack("识别没成功，下面有说明。")
                         } finally {
                             busy = false
                         }
                     }
                 },
                 enabled = bitmap != null && !busy
-            ) { Text(if (busy) "处理中…" else "AI 解析电路（将发送图片）") }
+            ) { Text(if (busy) "正在认…" else "让 AI 认电路（会把图片发给 AI）") }
+
+            parseError?.let { err ->
+                GlassCard(Modifier.fillMaxWidth()) {
+                    Column {
+                        Text(
+                            "识别没成功",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = LabColors.Danger,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            err,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = LabColors.TextSecondary
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    onEditCircuit(
+                                        circuit ?: Circuit(emptyList(), emptyList(), "gnd")
+                                    )
+                                }
+                            ) { Text("自己动手搭电路") }
+                            TextButton(onClick = { parseError = null }) { Text("知道了") }
+                        }
+                    }
+                }
+            }
 
             recognition?.let { r ->
                 if (r.knownConditions.isNotEmpty() || r.askedQuantities.isNotEmpty()) {
@@ -437,7 +552,7 @@ fun AnalysisScreen(
                             }
                             if (r.askedQuantities.isNotEmpty()) {
                                 Spacer(Modifier.height(6.dp))
-                                Text("所求量", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
+                                Text("题目要我们求什么", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
                                 r.askedQuantities.forEach {
                                     Text("· $it", color = LabColors.TextSecondary, style = MaterialTheme.typography.bodyMedium)
                                 }
@@ -449,7 +564,7 @@ fun AnalysisScreen(
                     GlassCard(Modifier.fillMaxWidth()) {
                         Column {
                             Text(
-                                "不确定之处（请确认，不会替你编造）",
+                                "没看清的地方（请你核对，我不会替你瞎猜）",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = LabColors.Danger
                             )
@@ -468,15 +583,15 @@ fun AnalysisScreen(
                                         )
                                     }
                                     uncertainConfirmed = true
-                                    showSnack("已确认识别结果，可生成分步讲解。")
-                                }) { Text("我已核对，确认无误") }
+                                    showSnack("核对好了，可以生成一步步讲解了。")
+                                }) { Text("我核对好了，没问题") }
                             }
                         }
                     }
                 }
             }
 
-            SectionTitle("交互电路图", "本地引擎按真实连接求解；点选元件查看/修正，讲解步骤同步高亮")
+            SectionTitle("可以点的电路图", "图上的数是手机按真实接法算的；点一个元件可以看和改，讲解到哪一步，图上就亮哪儿")
             val cur = circuit
             if (cur != null && solution != null) {
                 GlassCard(Modifier.fillMaxWidth()) {
@@ -498,12 +613,12 @@ fun AnalysisScreen(
                         cur.components.forEach { c ->
                             val r = solution.results[c.id]
                             val mark = if (c.confidence < 0.8) {
-                                "（不确定 ${"%.2f".format(c.confidence)}）"
+                                "（看得不太清）"
                             } else ""
                             Text(
                                 "${textbookLabel(c.label.ifBlank { c.id })} ${AiTutorImpl.typeName(c.type)}$mark" +
                                     if (r != null && c.type != ComponentType.WIRE) {
-                                        "：U=${AiTutorImpl.fmt(abs(r.voltage))}V I=${AiTutorImpl.fmt(abs(r.current))}A"
+                                        "：电压 U=${AiTutorImpl.fmt(abs(r.voltage))}V，电流 I=${AiTutorImpl.fmt(abs(r.current))}A"
                                     } else "",
                                 color = if (c.id == selectedId) {
                                     MaterialTheme.colorScheme.primary
@@ -515,7 +630,7 @@ fun AnalysisScreen(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     OutlinedButton(onClick = { onEditCircuit(cur) }) {
-                        Text("手动修正电路（编辑器）")
+                        Text("自己改电路")
                     }
                 }
                 ComponentQuickEdit(
@@ -526,20 +641,27 @@ fun AnalysisScreen(
                         circuit = fixed
                         steps = emptyList(); stepIndex = 0; playing = false
                         onEditCircuit(fixed)
-                        showSnack("已修正电路并重新求解，请重新生成讲解。")
+                        showSnack("电路改好了，数也重新算好了，请重新生成讲解。")
                     }
                 )
             } else {
                 EmptyState(
-                    "暂无电路",
-                    "AI 解析成功、手动搭建或载入内置例题后，这里显示可交互电路图。"
+                    "还没有电路",
+                    "让 AI 认好电路、自己动手搭好，或者打开现成的例题后，这里会显示可以点的电路图。"
                 )
-                OutlinedButton(onClick = { loadOfflineExample() }) {
-                    Text("载入内置例题（离线）")
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            onEditCircuit(Circuit(emptyList(), emptyList(), "gnd"))
+                        }
+                    ) { Text("自己动手搭电路") }
+                    OutlinedButton(onClick = { loadOfflineExample() }) {
+                        Text("打开现成的例题（不用联网）")
+                    }
                 }
             }
 
-            SectionTitle("分步讲解", "数值以本地引擎为准；AI 未启用时自动用本地模板讲解")
+            SectionTitle("一步步讲解", "数以手机算的为准；AI 没打开时，就用手机自己的一步步讲解")
             Button(
                 onClick = {
                     val c = circuit ?: return@Button
@@ -554,14 +676,14 @@ fun AnalysisScreen(
                             steps = tutor.explain(problemText, c, s)
                             stepIndex = 0; playing = false
                             showSnack(
-                                if (aiOn) "AI 讲解已生成（数值来自本地引擎）。"
-                                else "本地模板讲解已生成（离线可用）。"
+                                if (aiOn) "AI 讲解好了（里面的数是手机算的）。"
+                                else "手机自己的一步步讲解好了（不用联网）。"
                             )
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Throwable) {
                             showSnack(
-                                "生成讲解失败：${e.message ?: e.javaClass.simpleName}，请重试。"
+                                "讲解没生成出来，再试一次。"
                             )
                         } finally {
                             busy = false
@@ -572,7 +694,7 @@ fun AnalysisScreen(
             ) { Text("生成六步讲解") }
             if (circuit != null && !uncertainConfirmed) {
                 Text(
-                    "请先确认不确定元件，再生成讲解，避免讲错电路。",
+                    "请先核对没看清的元件，再生成讲解，免得把电路讲错。",
                     color = LabColors.Danger, style = MaterialTheme.typography.bodyMedium
                 )
                 OutlinedButton(onClick = {
@@ -580,8 +702,8 @@ fun AnalysisScreen(
                         c.copy(components = c.components.map { it.copy(confidence = 1.0) })
                     }
                     uncertainConfirmed = true
-                    showSnack("已确认电路，可生成分步讲解。")
-                }) { Text("我已核对，确认无误") }
+                    showSnack("核对好了，可以生成一步步讲解了。")
+                }) { Text("我核对好了，没问题") }
             }
 
             if (steps.isNotEmpty()) {
@@ -681,7 +803,7 @@ fun AnalysisScreen(
 /** 四阶段步骤条：导入 → 确认 → 电路 → 讲解（已完成打勾，当前高亮）。 */
 @Composable
 private fun StepBar(stage: Int) {
-    val labels = listOf("导入", "确认", "电路", "讲解")
+    val labels = listOf("选图", "核对", "电路", "讲解")
     Row(
         Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
@@ -815,7 +937,7 @@ private fun StepCard(
                 Text(
                     "第 ${index + 1} / $total 步" +
                         if (step.highlightComponentIds.isNotEmpty()) {
-                            " · 高亮 ${step.highlightComponentIds.size} 个元件"
+                            " · 图上亮起 ${step.highlightComponentIds.size} 个元件"
                         } else "",
                     style = MaterialTheme.typography.labelMedium,
                     color = LabColors.TextTertiary,
@@ -934,7 +1056,7 @@ private fun ComponentQuickEdit(
     var paramError by remember(selectedId, circuit) { mutableStateOf<String?>(null) }
     GlassCard(Modifier.fillMaxWidth()) {
         Column {
-            Text("快速修正元件", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
+            Text("改一下元件的数", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
             Spacer(Modifier.height(6.dp))
             circuit.components.chunked(6).forEach { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -952,15 +1074,15 @@ private fun ComponentQuickEdit(
             }
             if (selected == null) {
                 Text(
-                    "点选上方元件或电路图中的元件进行修正。",
+                    "点上面的元件，或者点电路图里的元件，就能改它的数。",
                     color = LabColors.TextSecondary,
                     style = MaterialTheme.typography.bodyMedium
                 )
             } else {
                 val paramLabel = when (selected.type) {
-                    ComponentType.POWER_SOURCE -> "电源电压 V"
-                    ComponentType.RHEOSTAT -> "变阻器最大阻值 Ω"
-                    ComponentType.RESISTOR, ComponentType.LAMP -> "电阻 Ω"
+                    ComponentType.POWER_SOURCE -> "电源电压（伏特 V）"
+                    ComponentType.RHEOSTAT -> "滑动变阻器最大电阻（欧姆 Ω）"
+                    ComponentType.RESISTOR, ComponentType.LAMP -> "电阻（欧姆 Ω）"
                     else -> null
                 }
                 if (paramLabel != null) {
@@ -983,7 +1105,7 @@ private fun ComponentQuickEdit(
                 if (selected.type == ComponentType.SWITCH) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "开关${if (selected.closed) "闭合" else "断开"}",
+                            "开关${if (selected.closed) "合上了" else "断开了"}",
                             color = LabColors.TextPrimary
                         )
                         Spacer(Modifier.width(8.dp))
@@ -1009,9 +1131,9 @@ private fun ComponentQuickEdit(
                         val v = paramText.toDoubleOrNull()
                         when {
                             v == null || !v.isFinite() ->
-                                paramError = "请输入有效数字。"
-                            v < 0 -> paramError = "数值不能为负。"
-                            v > 100_000 -> paramError = "数值过大，请检查单位。"
+                                paramError = "请填一个数字。"
+                            v < 0 -> paramError = "不能填负数。"
+                            v > 100_000 -> paramError = "这个数太大了，看看单位对不对。"
                             else -> onApply(
                                 circuit.copy(
                                     components = circuit.components.map { c ->
@@ -1026,42 +1148,9 @@ private fun ComponentQuickEdit(
                                 )
                             )
                         }
-                    }) { Text("应用修正") }
+                    }) { Text("就这样改") }
                 }
             }
         }
     }
-}
-
-/** 相册图解码采样至最长边 2048，防大图 OOM；任何异常/OOM 都返回 null 由 UI 提示，不闪退。 */
-private fun decodeSampled(context: android.content.Context, uri: Uri): Bitmap? {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    try {
-        context.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, bounds)
-        } ?: return null
-    } catch (e: Exception) {
-        return null
-    } catch (e: OutOfMemoryError) {
-        return null
-    }
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-    var sample = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2048 && sample < 64) sample *= 2
-    while (true) {
-        try {
-            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            val bmp = context.contentResolver.openInputStream(uri)?.use {
-                BitmapFactory.decodeStream(it, null, opts)
-            }
-            return bmp?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
-        } catch (e: OutOfMemoryError) {
-            if (sample >= 64) return null
-            sample *= 2
-        } catch (e: Exception) {
-            return null
-        }
-    }
-    @Suppress("UNREACHABLE_CODE")
-    return null
 }

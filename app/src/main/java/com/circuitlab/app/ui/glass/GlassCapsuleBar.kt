@@ -71,6 +71,9 @@ import kotlin.math.abs
  * 设置 [backdropCapture] 时采样胶囊下方真实页面（底部导航真折射，
  * 快照四周含折射余量）；未设置时对程序化渐变模拟（悬浮窗，
  * 诚实标注非真折射），参数同样生效。
+ * 滑块大小静止 90%、触摸中弹簧扩大到 glassLensSize 调节值、
+ * 松手缩回（与英语助手 V8.9 一致）；段长按经 [onSegmentLongPress]
+ * 可消费（如实验室运行键长按重置，默认 null 不影响导航）。
  * 滑块 Lens 高=栏高-8dp、宽=单格+6dp，更清澈（模糊 0–2dp、
  * 折射×1.5、带宽约 20dp、中心放大 glassMagnify、填充白 10%）；
  * 常驻模式双层裁切：子 View 先以未选中白 72% 绘制，再裁切到
@@ -102,6 +105,15 @@ class GlassCapsuleBar @JvmOverloads constructor(
 
     /** 互斥置灰段被点按/长按/滑入松手时回调（不触发该段）。 */
     var onDisabledSegment: ((Int) -> Unit)? = null
+
+    /**
+     * 段长按回调（默认 null，底部导航不设置、行为完全不变）：
+     * 待判定按压满 500ms 时回调段下标，返回 true 表示已消费
+     * （实验室运行键长按重置）：松手不再触发该段点按、长按后
+     * 移动也不进入滑动触发；返回 false 则与原行为一致，
+     * 按住松手仍触发点按。置灰段不走本回调（走提示）。
+     */
+    var onSegmentLongPress: ((Int) -> Boolean)? = null
 
     /**
      * V5.7 滑动实时预览回调（默认 null，悬浮窗不设置、行为完全不变）：
@@ -243,6 +255,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
     private var scrubSpringActive = false
     private var longPressFired = false
 
+    /** 本次按压长按已被 [onSegmentLongPress] 消费：松手/滑动均不触发。 */
+    private var longPressConsumed = false
+
     /** 省电模式（DOWN/attach 时刷新）：兜底档 + 120ms 线性无形变。 */
     private var powerSave = false
 
@@ -262,6 +277,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
 
         /** 动画帧内背景重采最小间隔（ms），尾帧补采保证落定精确。 */
         private const val BACKDROP_CAPTURE_INTERVAL_MS = 32L
+
+        /** 滑块静止大小（拖动时扩大到设置调节值，与英语助手 V8.9 一致）。 */
+        private const val LENS_SIZE_REST = 0.90f
     }
 
     /** 上次绘制所用设置快照，变化时背景快照失效重采。 */
@@ -324,6 +342,47 @@ class GlassCapsuleBar @JvmOverloads constructor(
 
     /** 按下长出因子：0.72 -> 1.0，滑块在手指处弹性长出。 */
     private var growFactor = 1f
+
+    /**
+     * 滑块大小：静止默认 90%，按下/拖动时弹簧灵动扩大到
+     * 设置调节值（glassLensSize 70%–180%），松手/取消缩回 90%。
+     * 点按同样短暂扩大再缩回。当前动画值与速度（弹簧积分）。
+     */
+    private var lensSizeScale = LENS_SIZE_REST
+    private var lensSizeVelocity = 0f
+
+    /** 滑块大小目标：触摸中=调节值，静止=90%。 */
+    private fun lensSizeTarget(): Float =
+        if (touching) AppSettings.current.glassLensSize.coerceIn(0.70f, 1.80f)
+        else LENS_SIZE_REST
+
+    private fun lensSizeSettled(): Boolean =
+        abs(lensSizeScale - lensSizeTarget()) <= 0.002f &&
+            abs(lensSizeVelocity) < 0.02f
+
+    /**
+     * 滑块大小弹簧一步：扩大 k=500/ζ=0.6（灵动微过冲），
+     * 缩回 k=350/ζ=0.55；线性模式直接定位无动画。
+     */
+    private fun stepLensSizeSpring(dtSec: Float) {
+        val target = lensSizeTarget()
+        if (linearMotion) {
+            lensSizeScale = target
+            lensSizeVelocity = 0f
+            return
+        }
+        val expanding = target > LENS_SIZE_REST
+        LiquidGlassMath.springStep(
+            lensSizeScale, lensSizeVelocity, target,
+            if (expanding) LiquidGlassTuning.PRESS_LIFT_STIFFNESS
+            else LiquidGlassTuning.PRESS_RELEASE_STIFFNESS,
+            if (expanding) LiquidGlassTuning.PRESS_LIFT_DAMPING
+            else LiquidGlassTuning.PRESS_RELEASE_DAMPING,
+            dtSec, springOut
+        )
+        lensSizeScale = springOut[0].coerceIn(0.60f, 1.95f)
+        lensSizeVelocity = springOut[1]
+    }
 
     private var touching = false
 
@@ -428,6 +487,8 @@ class GlassCapsuleBar @JvmOverloads constructor(
                     springActive = false
                     fadeActive = false
                     lensAlpha = 0f
+                    lensSizeScale = LENS_SIZE_REST
+                    lensSizeVelocity = 0f
                     invalidateLens()
                 }
             }
@@ -797,8 +858,8 @@ class GlassCapsuleBar @JvmOverloads constructor(
      * 滑块消失后脏区回到上一帧位置，保证残影被擦除。
      */
     private fun invalidateLens() {
-        // V8.3 大透镜溢出栏外：整栏+父级失效防残影
-        if (AppSettings.current.glassLensSize > 1.02f) {
+        // V8.3 大透镜溢出栏外：整栏+父级失效防残影（按动画中实际大小判定）
+        if (maxOf(lensSizeScale, lensSizeTarget()) > 1.02f) {
             invalidate()
             (parent as? View)?.invalidate()
             lastLensDirtyLeft = -1f
@@ -811,7 +872,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
         }
         val pad = dpF(18f)
         val half = lensWidth * lensStretch *
-            AppSettings.current.glassLensSize.coerceIn(0.70f, 1.80f) / 2f
+            maxOf(lensSizeScale, lensSizeTarget()) / 2f
         var left = lensCenterX - half - pad
         var right = lensCenterX + half + pad
         if (lastLensDirtyLeft >= 0f) {
@@ -1258,8 +1319,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
     private fun computeLensRect(): Boolean {
         if (lensAlpha <= 0.01f || lensWidth <= 0f || width == 0 || height == 0) return false
         val stretch = if (linearMotion) 1f else lensStretch
-        // V8.3 滑块大小 70%–180%：宽高同步缩放，可超出功能格与栏高溢出。
-        val sizeScale = AppSettings.current.glassLensSize.coerceIn(0.70f, 1.80f)
+        // 滑块大小：静止 90%、触摸中弹簧扩大到调节值 70%–180%，
+        // 宽高同步缩放，可超出功能格与栏高溢出。
+        val sizeScale = lensSizeScale
         val w = lensWidth * stretch * pressScale * sizeScale
         val lensH = (height - dpF(8f)).coerceAtLeast(dpF(24f)) *
             pressScale * LiquidGlassMath.volumeScaleY(stretch) * sizeScale
@@ -1527,6 +1589,11 @@ class GlassCapsuleBar @JvmOverloads constructor(
         pressScale = 1f
         pressScaleVelocity = 0f
         growFactor = 1f
+        // 静止定位回 90%；触摸中定位（按下接管）保留当前大小连续扩大
+        if (!touching) {
+            lensSizeScale = LENS_SIZE_REST
+            lensSizeVelocity = 0f
+        }
         bounceProgress = 1f
         backdropDirty = true
         invalidateLens()
@@ -1758,6 +1825,12 @@ class GlassCapsuleBar @JvmOverloads constructor(
         }
         if (touchLightAlpha != prevTouchLight) invalidateTouchLight()
 
+        // 滑块大小弹簧：按下扩大到调节值、松手缩回 90%，
+        // 在各分支前统一推进，点按/滑动/吸附/淡出全程连续不跳变。
+        val prevLensSize = lensSizeScale
+        stepLensSizeSpring(dtSec)
+        if (abs(lensSizeScale - prevLensSize) > 0.0005f) invalidateLens()
+
         // 指数平滑系数（与帧率无关）：k 越大跟随越快
         fun smooth(current: Float, target: Float, k: Float): Float {
             val f = 1f - kotlin.math.exp(-k * dtSec)
@@ -1765,11 +1838,27 @@ class GlassCapsuleBar @JvmOverloads constructor(
         }
 
         if (touching && !sliding) {
-            // 互斥置灰段长按（>500ms）提示一次，不触发。
-            if (!longPressFired && isDisabled(pressIndex) &&
+            // 长按（>500ms）判定一次：互斥置灰段只提示不触发；
+            // 普通段走 onSegmentLongPress，消费后松手/滑动均不触发
+            // （实验室运行键长按重置）；未消费与原行为一致松手触发。
+            if (!longPressFired &&
                 SystemClock.elapsedRealtime() - downTimeMs > 500L) {
-                longPressFired = true
-                onDisabledSegment?.invoke(pressIndex)
+                when {
+                    isDisabled(pressIndex) -> {
+                        longPressFired = true
+                        onDisabledSegment?.invoke(pressIndex)
+                    }
+                    onSegmentLongPress != null -> {
+                        longPressFired = true
+                        if (onSegmentLongPress?.invoke(pressIndex) == true) {
+                            longPressConsumed = true
+                            if (hapticsEnabled) {
+                                performHapticFeedback(
+                                    HapticFeedbackConstants.LONG_PRESS)
+                            }
+                        }
+                    }
+                }
             }
             // 待判定：只做按压反馈（被触段微亮+收缩），
             // 滑块不长出、不移动；上一轮残留滑块快速淡出。
@@ -1783,10 +1872,12 @@ class GlassCapsuleBar @JvmOverloads constructor(
             }
             invalidateSegment(pressIndex)
             // 手指按住不动且状态已收敛：停帧循环不空转，MOVE/UP 再唤醒。
-            // 置灰段长按提示未触发前不收敛停帧（需等满 500ms 触发一次）。
-            val longPressPending = isDisabled(pressIndex) && !longPressFired
+            // 长按未判定前不收敛停帧（需等满 500ms 判定一次）；
+            // 滑块大小扩大未落定同样不停帧。
+            val longPressPending = !longPressFired &&
+                (isDisabled(pressIndex) || onSegmentLongPress != null)
             val segTarget = if (linearMotion) 1f else 0.94f
-            if (!longPressPending &&
+            if (!longPressPending && lensSizeSettled() &&
                 pressGlow > 0.998f && touchLightAlpha > 0.998f &&
                 abs(pressSegScale - segTarget) < 0.002f &&
                 abs(pressSegScaleY - segTarget) < 0.002f &&
@@ -1833,7 +1924,8 @@ class GlassCapsuleBar @JvmOverloads constructor(
             if (pressGlow > 0.01f) invalidateSegment(pressIndex)
             // 手指按住不动且透镜已追上目标、各状态收敛：停帧循环，
             // 下一个 MOVE 在 onTouchEvent 里唤醒并更新追赶目标。
-            if (abs(dragTargetX - lensCenterX) < dpF(0.5f) &&
+            if (lensSizeSettled() &&
+                abs(dragTargetX - lensCenterX) < dpF(0.5f) &&
                 abs(lensVelocityX) < dpF(30f) && abs(fingerVelocityX) < 1f &&
                 pressGlow <= 0.002f && abs(pressSegScale - 1f) < 0.002f &&
                 abs(pressSegScaleY - 1f) < 0.002f &&
@@ -1893,7 +1985,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
             if (persistentSelection && springActive) stepSpring(dtSec)
             if (!tapActive && !springActive && !fadeActive && pressGlow <= 0.01f &&
                 touchLightAlpha <= 0.01f && bounceProgress >= 1f &&
-                abs(pressScale - 1f) <= 0.002f) {
+                lensSizeSettled() && abs(pressScale - 1f) <= 0.002f) {
                 stopFrameLoop()
                 endAnimationHints()
                 return
@@ -1906,7 +1998,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
             stepSpring(dtSec)
             if (persistentSelection && !springActive && pressGlow <= 0.01f &&
                 touchLightAlpha <= 0.01f && bounceProgress >= 1f &&
-                abs(pressScale - 1f) <= 0.002f) {
+                lensSizeSettled() && abs(pressScale - 1f) <= 0.002f) {
                 // 常驻落定：透镜 lensAlpha=1 保持显示，帧循环停止（静止零重绘）
                 resetSegmentScales()
                 stopFrameLoop()
@@ -1942,6 +2034,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 lensAlpha = 0f
                 lensStretch = 1f
                 pressScale = 1f
+                // 透镜已不可见：大小直接回静止 90%，下次按下从静止扩大
+                lensSizeScale = LENS_SIZE_REST
+                lensSizeVelocity = 0f
                 fadeActive = false
                 invalidateLens()
                 if (pressGlow <= 0.01f && !tapActive &&
@@ -1958,9 +2053,10 @@ class GlassCapsuleBar @JvmOverloads constructor(
             return
         }
 
-        // 无触摸无弹簧无淡出无点按：反馈/触点光/弹跳收尾完才停循环
+        // 无触摸无弹簧无淡出无点按：反馈/触点光/弹跳/大小缩回
+        // 全部收尾完才停循环（常驻透镜缩回 90% 全程可见）
         if (pressGlow > 0.01f || touchLightAlpha > 0.01f || bounceProgress < 1f ||
-            abs(pressScale - 1f) > 0.002f
+            abs(pressScale - 1f) > 0.002f || !lensSizeSettled()
         ) {
             invalidateLens()
             postFrame()
@@ -2183,6 +2279,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 downTimeMs = SystemClock.elapsedRealtime()
                 maxMoveDist = 0f
                 longPressFired = false
+                longPressConsumed = false
                 downIndex = segmentIndexAt(event.x)
                 hoverIndex = downIndex
                 pressIndex = downIndex
@@ -2224,6 +2321,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
                     .coerceIn(-3500f, 3500f)
                 val dist = kotlin.math.hypot(event.x - downX, event.y - downY)
                 if (dist > maxMoveDist) maxMoveDist = dist
+                // 长按已消费（如运行键重置）：移动不进入滑动触发，
+                // 保持按压反馈等松手，避免长按后滑到邻段误触发。
+                if (longPressConsumed) return true
                 if (!sliding) {
                     // 待判定：未超 10dp 只保持按压反馈，不滑动、不长滑块
                     if (dist <= dpF(10f)) return true
@@ -2277,10 +2377,18 @@ class GlassCapsuleBar @JvmOverloads constructor(
                     dpF(56f), dpF(44f))
                 val releaseIndex = segmentIndexAt(event.x.coerceIn(0f, width.toFloat()))
                 if (!sliding) {
-                    // 点按判定：未超滑动阈值。长按静止（>500ms）不误触发，
-                    // 按压反馈衰减即可；正常点按松手即时触发被点按钮，
-                    // 并播放该段专属扩散/回弹动画（滑块不横穿胶囊）。
+                    // 点按判定：未超滑动阈值。长按已被消费（如运行键
+                    // 重置）时松手不触发点按，只衰减按压反馈/透镜回位；
+                    // 正常点按松手即时触发被点按钮，并播放该段专属
+                    // 扩散/回弹动画（滑块不横穿胶囊）。
                     val index = downIndex
+                    if (longPressConsumed) {
+                        longPressConsumed = false
+                        settleLensToSelected()
+                        startFrameLoop()
+                        performClick()
+                        return true
+                    }
                     if (inside && releaseIndex >= 0 && releaseIndex != index) {
                         // V5.5：短距离滑动（未超 10dp 意图阈值）已滑入相邻
                         // 区域松手 = 滑动触发，立即触发松手所在区域，
@@ -2414,6 +2522,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
         val wasSliding = sliding
         touching = false
         sliding = false
+        longPressConsumed = false
         velocityTracker?.recycle()
         velocityTracker = null
         fingerVelocityX = 0f
@@ -2499,6 +2608,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
         HighRefresh.clearSurfaceFrameRate(this)
         lensAlpha = 0f
         touching = false
+        longPressConsumed = false
+        lensSizeScale = LENS_SIZE_REST
+        lensSizeVelocity = 0f
         if (persistentSelection) pendingSelectionSnap = true
         super.onDetachedFromWindow()
     }

@@ -845,11 +845,11 @@ fun CircuitCanvas(
     val banner = remember(solution, safeComponents.isEmpty(), showStatusOverlays) {
         if (!showStatusOverlays) return@remember null
         when (solution?.fault) {
-            CircuitFault.SHORT_CIRCUIT -> "短路警告：电流过大，请断开开关检查" to LabColors.Danger
-            CircuitFault.OPEN_CIRCUIT -> "断路：未形成闭合回路" to Tokens.Colors.WireIdle
+            CircuitFault.SHORT_CIRCUIT -> "短路了：电流太大了，先断开开关检查" to LabColors.Danger
+            CircuitFault.OPEN_CIRCUIT -> "断路：还没连成一圈" to Tokens.Colors.WireIdle
             CircuitFault.NO_POWER_SOURCE ->
                 if (safeComponents.isEmpty()) null
-                else "无电源：先添加电源并连成回路" to LabColors.TextSecondary
+                else "还没有电源：先放上电源，再连成一圈" to LabColors.TextSecondary
             else -> null
         }
     }
@@ -1546,7 +1546,7 @@ private fun DrawScope.drawStaticScene(
             color = LabColors.TextSecondary
         )
         drawCenteredText(
-            textMeasurer, textCache, "展开下方元件工具箱，点选或拖动添加电源与用电器",
+            textMeasurer, textCache, "打开下面的工具箱，点选或拖动，放上电源和用电器（灯泡、电阻这些）",
             Offset(size.width / 2, size.height / 2 + 14.dp.toPx()),
             fontSizeSp = 12f, weight = FontWeight.Normal, italic = false,
             color = LabColors.TextTertiary
@@ -1563,7 +1563,7 @@ private fun DrawScope.drawStaticScene(
     }
     if (placementActive && showPlacementPill) {
         drawLabelPill(
-            textMeasurer, textCache, "点画布任意位置放置元件",
+            textMeasurer, textCache, "点画布上任意一个地方，把元件放下",
             Offset(size.width / 2, size.height - 20.dp.toPx()),
             fontSizeSp = 12f, weight = FontWeight.Bold, italic = false,
             color = LabColors.Primary, alpha = 1f

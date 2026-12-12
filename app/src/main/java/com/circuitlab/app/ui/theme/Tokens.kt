@@ -175,7 +175,7 @@ object LabTextFormat {
      */
     fun maskSecret(secret: String): String {
         val s = secret.trim()
-        if (s.isEmpty()) return "未配置"
+        if (s.isEmpty()) return "还没填"
         if (s.length <= 6) return "••••••"
         return s.take(3) + "••••••" + s.takeLast(3)
     }

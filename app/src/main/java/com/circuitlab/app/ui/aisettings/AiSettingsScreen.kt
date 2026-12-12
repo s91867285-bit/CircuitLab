@@ -111,7 +111,7 @@ fun AiSettingsScreen(
     val loaded = initial
     if (loaded == null) {
         Column(modifier.fillMaxSize().padding(20.dp)) {
-            SectionTitle("AI 设置", "正在读取本机加密配置…")
+            SectionTitle("AI 设置", "正在读这台手机上存的 AI 设置…")
         }
         return
     }
@@ -185,13 +185,13 @@ private fun AiSettingsForm(
         val maxTokens = maxTokensText.trim().toIntOrNull()
         val problem = when {
             validateBaseUrl(url) != null -> validateBaseUrl(url)
-            model.isBlank() -> "模型不能为空（豆包请填推理接入点 ID）"
-            timeout == null || timeout !in 5..300 -> "超时需为 5–300 秒之间的整数"
-            maxTokens == null || maxTokens !in 64..32768 -> "maxTokens 需为 64–32768 之间的整数"
+            model.isBlank() -> "还没填模型（选哪个 AI）；豆包要填开通后给的名字或 ep- 开头的编号"
+            timeout == null || timeout !in 5..300 -> "等多久（超时）要填 5–300 之间的整数秒"
+            maxTokens == null || maxTokens !in 64..32768 -> "一次最多说多长（Max Tokens）要填 64–32768 之间的整数"
             else -> null
         }
         if (problem != null) {
-            setResult("无法保存：$problem", error = true)
+            setResult("还没保存：$problem", error = true)
             return null
         }
         return AIConfig(
@@ -224,10 +224,10 @@ private fun AiSettingsForm(
                 return@launch
             }
             quotaUsage =
-            "本机用量（${config.provider.displayName}）：今日 ${stats.todayCalls} 次" +
-                "（成功 ${stats.todaySuccess} / 失败 ${stats.todayFailure}），估算 ${stats.todayEstTokens} token；" +
-                "本月 ${stats.monthCalls} 次（成功 ${stats.monthSuccess} / 失败 ${stats.monthFailure}），" +
-                "估算 ${stats.monthEstTokens} token"
+            "这台手机上用过多少（${config.provider.displayName}）：今天 ${stats.todayCalls} 次" +
+                "（成功 ${stats.todaySuccess} / 失败 ${stats.todayFailure}），大约 ${stats.todayEstTokens} token（AI 按这个算用量）；" +
+                "这个月 ${stats.monthCalls} 次（成功 ${stats.monthSuccess} / 失败 ${stats.monthFailure}），" +
+                "大约 ${stats.monthEstTokens} token"
         }
     }
 
@@ -240,7 +240,7 @@ private fun AiSettingsForm(
         updateQuotaUsage(config)
         if (!AIQuotaService.supportsBalance(config)) {
             val unsupported = AIQuotaService.unsupportedFor(config)
-            quotaBalance = "无余额接口"
+            quotaBalance = "这里查不到还剩多少"
             quotaDetail = unsupported.reason
             quotaUpdated = ""
             quotaLinkUrl = unsupported.linkUrl
@@ -250,8 +250,8 @@ private fun AiSettingsForm(
         quotaLinkUrl = null
         quotaLinkLabel = null
         if (config.apiKey.isBlank()) {
-            quotaBalance = "未配置 Key"
-            quotaDetail = "填写并保存 DeepSeek API Key 后可实时查询官方余额。"
+            quotaBalance = "还没填钥匙"
+            quotaDetail = "填好并保存 DeepSeek 的 API Key（AI 服务的钥匙）后，这里能查到还剩多少钱。"
             quotaUpdated = ""
             return
         }
@@ -261,14 +261,14 @@ private fun AiSettingsForm(
         quotaLoading = true
         lastQuotaFetchAt = now
         lastQuotaProvider = config.provider
-        quotaDetail = "正在查询 DeepSeek 官方余额…"
+        quotaDetail = "正在查 DeepSeek 还剩多少钱…"
         scope.launch {
             val result = try {
                 AIQuotaService.fetchQuota(config)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                QuotaResult.Failure("查询失败")
+                QuotaResult.Failure("没查到，再试一次")
             }
             quotaLoading = false
             // 查询期间用户已切服务商：不把旧结果写到新服务商卡上。
@@ -285,22 +285,22 @@ private fun AiSettingsForm(
                     quotaDetail = result.infos.joinToString("\n") { info ->
                         "${info.currency}：总余额 ${info.totalBalance}" +
                             "（赠送 ${info.grantedBalance} / 充值 ${info.toppedUpBalance}）"
-                    } + if (result.isAvailable) "\n余额充足，可正常调用" else "\n余额不足，调用可能失败"
+                    } + if (result.isAvailable) "\n钱还够，可以正常用" else "\n钱不太够了，用的时候可能会失败"
                     quotaUpdated = "更新于 " + SimpleDateFormat("HH:mm:ss", Locale.US)
-                        .format(Date(result.fetchedAtMs)) + "（DeepSeek 官方接口）"
+                        .format(Date(result.fetchedAtMs)) + "（DeepSeek 官方数据）"
                 }
                 is QuotaResult.Unsupported -> {
-                    quotaBalance = "无余额接口"
+                    quotaBalance = "这里查不到还剩多少"
                     quotaDetail = result.reason
                     quotaUpdated = ""
                     quotaLinkUrl = result.linkUrl
                     quotaLinkLabel = result.linkLabel
                 }
                 is QuotaResult.Failure -> {
-                    quotaBalance = "查询失败"
+                    quotaBalance = "没查到"
                     quotaDetail = result.message
                     quotaUpdated = "更新于 " + SimpleDateFormat("HH:mm:ss", Locale.US)
-                        .format(Date()) + "，点「刷新额度」重试"
+                        .format(Date()) + "，点「刷新额度」再试"
                 }
             }
         }
@@ -320,16 +320,16 @@ private fun AiSettingsForm(
 
     fun applyProviderDefaults(p: AIProviderType) {
         if (p == AIProviderType.CUSTOM) {
-            setResult("已切换为自定义：请填写 Base URL 与模型（OpenAI 兼容协议）。")
+            setResult("已换成自定义：请填 Base URL（AI 服务的网址）和模型（选哪个 AI），要用 OpenAI 那种填法。")
             return
         }
         baseUrl = p.defaultBaseUrl
         model = p.defaultModel
         setResult(
             if (p == AIProviderType.DOUBAO) {
-                "已填充豆包默认地址；模型处请填火山引擎推理接入点 ID（形如 ep-xxxx）。"
+                "已填好豆包的默认网址；模型那里请填火山引擎开通后给的名字，或 ep- 开头的编号。"
             } else {
-                "已填充 ${p.displayName} 的默认地址与模型，可按需修改。"
+                "已填好 ${p.displayName} 的默认网址和模型，需要的话可以改。"
             }
         )
     }
@@ -338,7 +338,7 @@ private fun AiSettingsForm(
         val config = readForm() ?: return
         scope.launch {
         if (!runCatching { store.saveAsync(config) }.getOrDefault(false)) {
-            setResult("保存失败：本机加密存储不可用，请重试。", error = true)
+            setResult("没保存好：手机上存设置的地方暂时用不了，再试一次。", error = true)
             return@launch
         }
         // 让 AIService 立即读到新配置，无需重启 App。
@@ -346,13 +346,13 @@ private fun AiSettingsForm(
         savedSnapshot = snapshotOf(config)
         setResult(
             when {
-                !config.enabled -> "已保存。AI 总开关未打开，AI 功能不可用（本地计算不受影响）。"
-                config.apiKey.isBlank() -> "已保存，但尚未填写 API Key，AI 调用会失败。"
+                !config.enabled -> "已保存。AI 的总开关还没打开，所以 AI 还不能用（手机自己算电路不受影响）。"
+                config.apiKey.isBlank() -> "已保存，但还没填 API Key（AI 服务的钥匙），AI 还用不了。"
                 else -> "已保存：${config.provider.displayName} / ${config.model}"
             },
             success = config.enabled && config.apiKey.isNotBlank()
         )
-        Toast.makeText(context, "AI设置已保存", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "AI 设置已保存", Toast.LENGTH_SHORT).show()
         refreshQuotaSafely(manual = true)
         }
     }
@@ -363,13 +363,13 @@ private fun AiSettingsForm(
         val cleared = (store.peekCached() ?: runCatching { store.loadAsync() }
             .getOrDefault(AIConfig())).copy(apiKey = "")
         if (!runCatching { store.saveAsync(cleared) }.getOrDefault(false)) {
-            setResult("清除失败：本机加密存储不可用，请重试。", error = true)
+            setResult("没清掉：手机上存设置的地方暂时用不了，再试一次。", error = true)
             return@launch
         }
         runCatching { AIService.init(context) }
         savedSnapshot = snapshotOf(cleared)
-        setResult("已清除本机保存的 API Key（其他设置保留）。如 Key 可能已泄露，请到服务商后台吊销。")
-        Toast.makeText(context, "密钥已清除", Toast.LENGTH_SHORT).show()
+        setResult("已清掉这台手机上存的 API Key（钥匙），其他设置还在。如果钥匙可能被别人知道了，请到服务商那里把它作废、换一把新的。")
+        Toast.makeText(context, "钥匙已清掉", Toast.LENGTH_SHORT).show()
         refreshQuotaSafely(manual = true)
         }
     }
@@ -377,14 +377,14 @@ private fun AiSettingsForm(
     fun testConnection() {
         val form = readForm() ?: return
         if (form.apiKey.isBlank()) {
-            setResult("请先填写 API Key 再测试连接。", error = true)
+            setResult("请先填 API Key（AI 服务的钥匙），再测试能不能连上。", error = true)
             return
         }
         // 测试时临时视为启用，允许在打开总开关前先验证配置。
         val config = form.copy(enabled = true)
         val dirtyAtTest = dirty
         testing = true
-        setResult("正在测试连接 ${config.provider.displayName} / ${config.model} …")
+        setResult("正在试着连上 ${config.provider.displayName} / ${config.model} …")
         scope.launch {
             val result = try {
                 AIService.testConnection(config)
@@ -398,15 +398,15 @@ private fun AiSettingsForm(
                 onSuccess = {
                     setResult(
                         if (dirtyAtTest) {
-                            "连接成功：$it。当前测的是未保存的配置，点「保存」后生效。"
+                            "连上了：$it。这次试的是还没保存的填写，点「保存」后才算数。"
                         } else {
-                            "连接成功：$it（已保存的配置）。"
+                            "连上了：$it（用的是已保存的填写）。"
                         },
                         success = true
                     )
                 },
                 onFailure = {
-                    setResult("连接失败：${it.message ?: it.javaClass.simpleName}", error = true)
+                    setResult("没连上：${it.message ?: "检查一下网络和上面的填写，再试一次"}", error = true)
                 }
             )
         }
@@ -415,11 +415,11 @@ private fun AiSettingsForm(
     if (showClearConfirm) {
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
-            title = { Text("清除密钥", color = LabColors.TextPrimary) },
-            text = { Text("将清除本机保存的 API Key，其他设置保留。确定清除？", color = LabColors.TextSecondary) },
+            title = { Text("清掉钥匙？", color = LabColors.TextPrimary) },
+            text = { Text("会清掉这台手机上存的 API Key（AI 服务的钥匙），其他设置还在。确定清掉吗？", color = LabColors.TextSecondary) },
             confirmButton = {
                 TextButton(onClick = { showClearConfirm = false; clearKey() }) {
-                    Text("清除", color = LabColors.Danger)
+                    Text("清掉", color = LabColors.Danger)
                 }
             },
             dismissButton = {
@@ -443,14 +443,14 @@ private fun AiSettingsForm(
                 Text("AI 设置", style = MaterialTheme.typography.titleLarge, color = LabColors.TextPrimary)
             }
         } else {
-            SectionTitle("AI 设置", "服务商 · 模型 · 额度（直连服务商，Key 只存本机）", accent = accent)
+            SectionTitle("AI 设置", "哪一家的 AI · 选哪个 AI · 还剩多少（钥匙只存在这台手机上）", accent = accent)
         }
 
         // 状态徽章：未配置 Key 优先，其次启用/未启用（与英语助手一致）
         val (statusLabel, statusColor) = when {
-            apiKey.isBlank() -> "未配置 Key" to MaterialTheme.colorScheme.tertiary
-            enabled -> "已启用" to accent
-            else -> "未启用" to LabColors.TextSecondary
+            apiKey.isBlank() -> "还没填钥匙" to MaterialTheme.colorScheme.tertiary
+            enabled -> "AI 已打开" to accent
+            else -> "AI 没打开" to LabColors.TextSecondary
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(8.dp).clip(CircleShape).background(statusColor))
@@ -458,7 +458,7 @@ private fun AiSettingsForm(
             Text(statusLabel, color = statusColor, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.size(12.dp))
             Text(
-                provider.displayName + " / " + model.ifBlank { "未填写" },
+                provider.displayName + " / " + model.ifBlank { "还没填" },
                 color = LabColors.TextSecondary,
                 style = MaterialTheme.typography.bodyMedium
             )
@@ -472,9 +472,9 @@ private fun AiSettingsForm(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("启用 AI", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
+                    Text("打开 AI", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
                     Text(
-                        "关闭后不发任何 AI 请求，本地电路计算不受影响",
+                        "关掉后不会把任何东西发给 AI，手机自己算电路不受影响",
                         style = MaterialTheme.typography.bodyMedium,
                         color = LabColors.TextSecondary
                     )
@@ -493,7 +493,7 @@ private fun AiSettingsForm(
         }
 
         // 服务商选择
-        SectionTitle("服务商", "切换自动填充默认地址与模型")
+        SectionTitle("服务商（哪一家的 AI）", "换一家时，会自动填好默认网址和模型")
         GlassCard(Modifier.fillMaxWidth()) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -528,11 +528,11 @@ private fun AiSettingsForm(
         }
 
         // 连接配置（常用项）：API Key（掩码显示）+ 模型
-        SectionTitle("连接配置")
+        SectionTitle("填钥匙和模型")
         GlassCard(Modifier.fillMaxWidth()) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 AiTextField(
-                    label = "API Key",
+                    label = "API Key（AI 服务的钥匙）",
                     value = apiKey,
                     onValueChange = { apiKey = it },
                     keyboardType = KeyboardType.Password,
@@ -552,7 +552,7 @@ private fun AiSettingsForm(
                 )
                 if (apiKey.isNotBlank() && !keyVisible) {
                     Text(
-                        "当前 Key：${LabTextFormat.maskSecret(apiKey)}（掩码显示，只存本机）",
+                        "现在的钥匙：${LabTextFormat.maskSecret(apiKey)}（只显示一部分，只存在这台手机上）",
                         style = MaterialTheme.typography.bodySmall,
                         color = LabColors.TextTertiary,
                         maxLines = 1
@@ -565,13 +565,13 @@ private fun AiSettingsForm(
                         modifier = Modifier.heightIn(min = Tokens.Touch.min)
                     ) {
                         Text(
-                            "清除密钥",
+                            "清掉钥匙",
                             color = if (apiKey.isNotBlank()) LabColors.Danger else LabColors.TextTertiary
                         )
                     }
                 }
                 AiTextField(
-                    label = if (provider == AIProviderType.DOUBAO) "模型（推理接入点 ID，形如 ep-xxxx）" else "模型",
+                    label = if (provider == AIProviderType.DOUBAO) "模型（开通后给的名字，或 ep- 开头的编号）" else "模型（选哪个 AI）",
                     value = model,
                     onValueChange = { model = it }
                 )
@@ -580,15 +580,15 @@ private fun AiSettingsForm(
 
         // 高级设置（默认折叠）：Base URL / 超时 / Max Tokens / 温度
         ExpandableSection(
-            title = "高级设置",
-            summary = "Base URL · 超时 · Max Tokens · 温度",
+            title = "更多设置（一般不用改）",
+            summary = "Base URL 网址 · 等多久 · 一次说多长 · 温度",
             expanded = advancedExpanded,
             onToggle = { advancedExpanded = !advancedExpanded },
             accent = accent
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 AiTextField(
-                    label = "Base URL（https）",
+                    label = "Base URL（AI 服务的网址，https 开头）",
                     value = baseUrl,
                     onValueChange = { baseUrl = it },
                     keyboardType = KeyboardType.Uri
@@ -596,7 +596,7 @@ private fun AiSettingsForm(
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(Modifier.weight(1f)) {
                         AiTextField(
-                            label = "超时（秒，5–300）",
+                            label = "等多久算超时（秒，5–300）",
                             value = timeoutText,
                             onValueChange = { timeoutText = it.filter { c -> c.isDigit() } },
                             keyboardType = KeyboardType.Number
@@ -604,7 +604,7 @@ private fun AiSettingsForm(
                     }
                     Box(Modifier.weight(1f)) {
                         AiTextField(
-                            label = "Max Tokens（64–32768）",
+                            label = "最多说多长（64–32768）",
                             value = maxTokensText,
                             onValueChange = { maxTokensText = it.filter { c -> c.isDigit() } },
                             keyboardType = KeyboardType.Number
@@ -616,7 +616,7 @@ private fun AiSettingsForm(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("温度", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
+                        Text("温度（回答有多稳）", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
                         Text(
                             String.format(Locale.US, "%.1f", temperature),
                             color = MaterialTheme.colorScheme.tertiary
@@ -631,7 +631,7 @@ private fun AiSettingsForm(
                         modifier = Modifier.fillMaxWidth().height(42.dp)
                     )
                     Text(
-                        "越低越稳定严谨（电路题建议 0.2–0.4），越高越发散",
+                        "越低回答越稳、越照规矩（电路题建议 0.2–0.4），越高越容易放飞、说错",
                         style = MaterialTheme.typography.labelMedium,
                         color = LabColors.TextTertiary
                     )
@@ -646,7 +646,7 @@ private fun AiSettingsForm(
                 enabled = !testing,
                 modifier = Modifier.weight(1f).heightIn(min = Tokens.Touch.comfortable)
             ) {
-                Text(if (testing) "测试中…" else "测试连接", color = LabColors.Secondary)
+                Text(if (testing) "正在试…" else "试试能不能连上", color = LabColors.Secondary)
             }
             Button(
                 onClick = { save() },
@@ -661,7 +661,7 @@ private fun AiSettingsForm(
         }
         if (dirty) {
             Text(
-                "有未保存的修改",
+                "有改动还没保存",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.tertiary
             )
@@ -689,7 +689,7 @@ private fun AiSettingsForm(
         }
 
         // 额度卡
-        SectionTitle("API 额度", provider.displayName)
+        SectionTitle("还剩多少额度", provider.displayName)
         GlassCard(Modifier.fillMaxWidth()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
@@ -722,11 +722,11 @@ private fun AiSettingsForm(
                             runCatching {
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
                             }.onFailure {
-                                Toast.makeText(context, "无法打开浏览器", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "打不开浏览器", Toast.LENGTH_SHORT).show()
                             }
                             }
                         ) {
-                            Text(quotaLinkLabel ?: "打开官方额度页", color = LabColors.Secondary)
+                            Text(quotaLinkLabel ?: "打开官网看额度", color = LabColors.Secondary)
                         }
                     }
                 }
@@ -736,13 +736,13 @@ private fun AiSettingsForm(
         // 直连风险警告
         GlassCard(Modifier.fillMaxWidth()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("直连风险说明", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.tertiary)
+                Text("钥匙安全说明", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.tertiary)
                 Text(
-                    "本应用直连你所选的 AI 服务商：API Key 只保存在本机加密存储中，" +
-                        "只随请求发往上方 Base URL，不经过任何第三方服务器。" +
-                        "发送内容为题目文本，以及你主动拍照识别时的题目图片。" +
-                        "直连模式下 Key 存在于手机端，正式分发时建议改走自有后端代理转发，" +
-                        "避免 Key 被提取滥用。如 Key 可能已泄露，请立即到服务商后台吊销并更换。",
+                    "这个软件直接连你选的 AI 服务商：API Key（钥匙）只存在这台手机上、锁好了，" +
+                        "只会发到上面填的 Base URL（网址），不经过别的服务器。" +
+                        "发过去的是题目文字，还有你自己点按钮拍照认电路时的题目图片。" +
+                        "钥匙存在手机里，如果这个软件要发给很多人用，最好改成经过自己的服务器转发，" +
+                        "免得钥匙被别人拿走乱用。如果钥匙可能被别人知道了，马上到服务商那里把它作废、换一把新的。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = LabColors.TextSecondary
                 )

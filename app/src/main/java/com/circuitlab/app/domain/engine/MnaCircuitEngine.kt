@@ -19,11 +19,11 @@ class MnaCircuitEngine : CircuitEngine {
     override fun solve(circuit: Circuit): CircuitSolution {
         val sources = circuit.components.filter { it.type == ComponentType.POWER_SOURCE }
         if (sources.isEmpty()) {
-            return CircuitSolution(emptyMap(), emptyMap(), CircuitFault.NO_POWER_SOURCE, "电路中没有电源")
+            return CircuitSolution(emptyMap(), emptyMap(), CircuitFault.NO_POWER_SOURCE, "电路里没有电源，没有推动电荷的劲儿，就没有电流")
         }
         // 短路预检：电源两端被零电阻通路直接连通
         if (sources.any { isShorted(circuit, it.nodeA, it.nodeB) }) {
-            return CircuitSolution(emptyMap(), emptyMap(), CircuitFault.SHORT_CIRCUIT, "电源被短路：电流过大，会损坏电源")
+            return CircuitSolution(emptyMap(), emptyMap(), CircuitFault.SHORT_CIRCUIT, "电源被短路了：电流太大了，会烧坏电源，先断开开关")
         }
 
         val nodeIds = circuit.nodes.map { it.id }.filter { it != circuit.groundNodeId }
@@ -58,7 +58,7 @@ class MnaCircuitEngine : CircuitEngine {
         }
 
         val x = gaussianSolve(a, b)
-            ?: return CircuitSolution(emptyMap(), emptyMap(), CircuitFault.UNSUPPORTED, "电路结构无法求解（可能存在悬空或冲突连接）")
+            ?: return CircuitSolution(emptyMap(), emptyMap(), CircuitFault.UNSUPPORTED, "接法有点乱，我算不出来，检查一下有没有没接上的线头")
 
         val nodeVoltages = HashMap<String, Double>()
         nodeVoltages[circuit.groundNodeId] = 0.0
@@ -93,7 +93,7 @@ class MnaCircuitEngine : CircuitEngine {
         return CircuitSolution(
             nodeVoltages, results,
             fault = if (anyCurrent) CircuitFault.NONE else CircuitFault.OPEN_CIRCUIT,
-            message = if (anyCurrent) "" else "电路未形成通路（开关断开或存在断路）"
+            message = if (anyCurrent) "" else "电路还没连成一圈（开关没合上，或者有地方断开了）"
         )
     }
 

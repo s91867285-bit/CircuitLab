@@ -80,14 +80,14 @@ object SeriesParallel {
     fun seriesResistance(resistances: List<Double>): Double = resistances.sum()
 
     fun parallelResistance(resistances: List<Double>): Double {
-        require(resistances.isNotEmpty()) { "并联电阻不能为空" }
-        require(resistances.all { it > 0 }) { "并联电阻必须为正" }
+        require(resistances.isNotEmpty()) { "至少要有一个电阻" }
+        require(resistances.all { it > 0 }) { "电阻要大于 0" }
         return 1.0 / resistances.sumOf { 1.0 / it }
     }
 
     /** 欧姆定律 I = U / R */
     fun current(voltage: Double, resistance: Double): Double {
-        require(resistance > 0) { "电阻必须为正" }
+        require(resistance > 0) { "电阻要大于 0" }
         return voltage / resistance
     }
 

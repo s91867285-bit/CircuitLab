@@ -17,7 +17,12 @@ data class RecognitionResult(
     val askedQuantities: List<String>,
     val circuit: Circuit?,
     /** 无法确定的部分说明，UI 必须展示并引导用户手动修正。 */
-    val uncertainties: List<String>
+    val uncertainties: List<String>,
+    /**
+     * AI 回复无法解析为电路 JSON（非 JSON/被截断/无有效元件）时为 true。
+     * UI 据此与「识别成功但有不确定项」区分提示，并保留手动搭建入口。
+     */
+    val parseFailed: Boolean = false
 )
 
 interface CircuitRecognizer {

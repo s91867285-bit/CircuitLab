@@ -57,24 +57,24 @@ object ThemeAccent {
     /** V7.7 一键配色方案：主色落应用主题、辅色落辅色强调。 */
     val COLOR_SCHEMES: List<ColorScheme> = listOf(
         ColorScheme(
-            "Nord 冷静风", "应用 Nord冰蓝 · 辅色 Nord苔绿",
+            "Nord 冷静风", "主色 Nord冰蓝 · 辅色 Nord苔绿",
             listOf(0xFF2E3440.toInt(), 0xFF88C0D0.toInt(), 0xFF81A1C1.toInt(),
                 0xFFA3BE8C.toInt(), 0xFFEBCB8B.toInt()),
             appAccent = 0xFF88C0D0.toInt(), overlayAccent = 0xFFA3BE8C.toInt()
         ),
         ColorScheme(
-            "莫兰迪低饱和", "应用 莫兰迪奶咖 · 辅色 莫兰迪灰绿",
+            "莫兰迪淡色", "主色 莫兰迪奶咖 · 辅色 莫兰迪灰绿",
             listOf(0xFFB8A99A.toInt(), 0xFFC9B6A9.toInt(), 0xFF9CAF9F.toInt(),
                 0xFF8F9BA8.toInt(), 0xFFE3D9CF.toInt()),
             appAccent = 0xFFC9B6A9.toInt(), overlayAccent = 0xFF9CAF9F.toInt()
         ),
         ColorScheme(
-            "蓝配橙", "应用 活珊瑚 · 辅色 经典蓝",
+            "蓝配橙", "主色 活珊瑚 · 辅色 经典蓝",
             listOf(0xFF0F4C81.toInt(), 0xFFFF6F61.toInt(), 0xFFF5F5F5.toInt()),
             appAccent = 0xFFFF6F61.toInt(), overlayAccent = 0xFF0F4C81.toInt()
         ),
         ColorScheme(
-            "黑白灰加亮色", "应用 活珊瑚 · 辅色 雾白",
+            "黑白灰加亮色", "主色 活珊瑚 · 辅色 雾白",
             listOf(0xFF1A1A1A.toInt(), 0xFFF7F7F7.toInt(), 0xFFE5E5E5.toInt(),
                 0xFFFF6F61.toInt()),
             appAccent = 0xFFFF6F61.toInt(), overlayAccent = 0xFFF7F7F7.toInt()

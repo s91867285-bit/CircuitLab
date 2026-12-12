@@ -9,6 +9,8 @@ import android.net.Uri
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import java.io.ByteArrayInputStream
+import java.io.FileNotFoundException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
@@ -29,6 +31,11 @@ import kotlinx.coroutines.withContext
  * Main 协程里调也不会阻塞主线程。超大图先降采样到最长边
  * [MAX_SIDE] 再识别：ML Kit 对超大图耗时/内存陡增，2048 对题干
  * 文字识别足够（与相册解码上限一致）。
+ *
+ * V7：图片解码统一收口到本文件（[decodeImageUri] / [decodeImageBytes]），
+ * 采样 + EXIF 全方向摆正（含翻转）一处实现，分析页/解析器共用。
+ * 旧版分析页自带一份无 EXIF 的解码，相册竖拍图 OCR 与发给 AI 的图都是横的，
+ * 是识别失败的直接原因之一。
  */
 object OcrEngine {
 
@@ -59,7 +66,7 @@ object OcrEngine {
      */
     suspend fun recognize(context: Context, uri: Uri): String {
         val decoded = withContext(Dispatchers.IO) {
-            runCatching { decodeSampled(context, uri) }.getOrNull()
+            decodeImageUri(context, uri).getOrNull()
         }
         if (decoded != null) {
             try {
@@ -82,7 +89,7 @@ object OcrEngine {
 
     private fun requireValid(bitmap: Bitmap) {
         if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
-            throw IllegalArgumentException("图片无效，无法 OCR 识别")
+            throw IllegalArgumentException("这张图打不开，换一张图试试")
         }
     }
 
@@ -112,46 +119,177 @@ object OcrEngine {
         }
     }
 
-    /** Uri 采样解码 + EXIF 旋转（IO 调用）。失败返回 null 走回退路径。 */
-    private fun decodeSampled(context: Context, uri: Uri): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, bounds)
-        } ?: return null
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > MAX_SIDE && sample < 64) {
-            sample *= 2
+    // ==================== 图片解码统一入口（采样 + EXIF 摆正） ====================
+
+    /** EXIF 方向变换（纯数据，可 JVM 单测）：先翻转再旋转的等价描述。 */
+    data class OrientationTransform(
+        val rotationDegrees: Float,
+        val flipHorizontal: Boolean,
+        val flipVertical: Boolean
+    ) {
+        val isIdentity: Boolean
+            get() = rotationDegrees == 0f && !flipHorizontal && !flipVertical
+    }
+
+    /** EXIF orientation 值 -> 变换。覆盖全部 8 个方向（含镜像），未知值按正常。 */
+    fun orientationTransform(orientation: Int): OrientationTransform = when (orientation) {
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> OrientationTransform(0f, true, false)
+        ExifInterface.ORIENTATION_ROTATE_180 -> OrientationTransform(180f, false, false)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> OrientationTransform(0f, false, true)
+        ExifInterface.ORIENTATION_TRANSPOSE -> OrientationTransform(90f, true, false)
+        ExifInterface.ORIENTATION_ROTATE_90 -> OrientationTransform(90f, false, false)
+        ExifInterface.ORIENTATION_TRANSVERSE -> OrientationTransform(270f, true, false)
+        ExifInterface.ORIENTATION_ROTATE_270 -> OrientationTransform(270f, false, false)
+        else -> OrientationTransform(0f, false, false)
+    }
+
+    /** 按 EXIF 方向摆正；无变换或失败返回原图，成功时回收原图返回新图。 */
+    fun applyOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+        val t = orientationTransform(orientation)
+        if (t.isIdentity) return bitmap
+        val matrix = Matrix().apply {
+            if (t.flipHorizontal) postScale(-1f, 1f)
+            if (t.flipVertical) postScale(1f, -1f)
+            if (t.rotationDegrees != 0f) postRotate(t.rotationDegrees)
         }
-        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-        var bmp = context.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, opts)
-        } ?: return null
-        // EXIF 方向：fromFilePath 原本会处理，采样路径必须自己摆正，
-        // 否则横拍照片 OCR 全错。读不到 EXIF 时按原方向。
-        val rotation = runCatching {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                when (ExifInterface(input).getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
-                )) {
-                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                    else -> 0f
+        val rotated = runCatching {
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        }.getOrNull()
+        return if (rotated != null && rotated !== bitmap) {
+            bitmap.recycle()
+            rotated
+        } else bitmap
+    }
+
+    /** 采样倍率（纯函数）：最长边压到 maxSide 内，倍率取 2 的幂、上限 64。 */
+    fun sampleSize(width: Int, height: Int, maxSide: Int): Int {
+        if (width <= 0 || height <= 0 || maxSide <= 0) return 1
+        var sample = 1
+        while (maxOf(width, height) / sample > maxSide && sample < 64) sample *= 2
+        return sample
+    }
+
+    /**
+     * Uri 图片采样解码 + EXIF 摆正（IO 调用）。
+     * 失败分类返回 Result.failure，message 可直接展示：
+     * 打不开（权限失效/文件删除）/ 格式不支持或损坏 / 内存不足。
+     */
+    fun decodeImageUri(context: Context, uri: Uri, maxSide: Int = MAX_SIDE): Result<Bitmap> {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        try {
+            val opened = context.contentResolver.openInputStream(uri)
+                ?: return Result.failure(
+                    IllegalArgumentException("这张图打不开，可能已经被删掉了，请重新选一张")
+                )
+            opened.use { BitmapFactory.decodeStream(it, null, bounds) }
+        } catch (e: SecurityException) {
+            return Result.failure(
+                IllegalArgumentException("没拿到看这张图的许可，请重新从相册选一次")
+            )
+        } catch (e: FileNotFoundException) {
+            return Result.failure(
+                IllegalArgumentException("找不到这张图了，可能已经被删掉或挪走了，请重新选一张")
+            )
+        } catch (e: OutOfMemoryError) {
+            return Result.failure(IllegalArgumentException("这张图太大了，换一张小一点的图试试"))
+        } catch (e: Exception) {
+            return Result.failure(
+                IllegalArgumentException("这张图打不开，换一张图试试")
+            )
+        }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "这张图打不开，可能坏了，或者是手机不认识的样子，换一张普通的图片试试"
+                )
+            )
+        }
+        var sample = sampleSize(bounds.outWidth, bounds.outHeight, maxSide)
+        var bmp: Bitmap? = null
+        while (bmp == null) {
+            try {
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                bmp = context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, opts)
                 }
-            } ?: 0f
-        }.getOrDefault(0f)
-        if (rotation != 0f) {
-            val matrix = Matrix().apply { postRotate(rotation) }
-            val rotated = runCatching {
-                Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
-            }.getOrNull()
-            if (rotated != null && rotated !== bmp) {
-                bmp.recycle()
-                bmp = rotated
+                if (bmp == null) {
+                    return Result.failure(
+                        IllegalArgumentException("这张图打不开，换一张图试试")
+                    )
+                }
+            } catch (e: OutOfMemoryError) {
+                if (sample >= 64) {
+                    return Result.failure(
+                        IllegalArgumentException("这张图太大了，换一张小一点的图试试")
+                    )
+                }
+                sample *= 2
+            } catch (e: SecurityException) {
+                return Result.failure(
+                    IllegalArgumentException("没拿到看这张图的许可，请重新从相册选一次")
+                )
+            } catch (e: Exception) {
+                return Result.failure(
+                    IllegalArgumentException("这张图打不开，换一张图试试")
+                )
             }
         }
-        return bmp.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+        val orientation = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                ExifInterface(input).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
+                )
+            } ?: ExifInterface.ORIENTATION_NORMAL
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        val fixed = applyOrientation(bmp, orientation)
+        return if (!fixed.isRecycled && fixed.width > 0 && fixed.height > 0) {
+            Result.success(fixed)
+        } else {
+            Result.failure(IllegalArgumentException("这张图打不开，换一张图试试"))
+        }
+    }
+
+    /** bytes 图片采样解码 + EXIF 摆正（后台线程调用），失败分类同 [decodeImageUri]。 */
+    fun decodeImageBytes(imageBytes: ByteArray, maxSide: Int = MAX_SIDE): Result<Bitmap> {
+        if (imageBytes.isEmpty()) {
+            return Result.failure(IllegalArgumentException("这张图是空的，换一张图试试"))
+        }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            return Result.failure(
+                IllegalArgumentException("这张图打不开，可能坏了，换一张普通的图片试试")
+            )
+        }
+        var sample = sampleSize(bounds.outWidth, bounds.outHeight, maxSide)
+        var bmp: Bitmap? = null
+        while (bmp == null) {
+            try {
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                bmp = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, opts)
+                    ?: return Result.failure(
+                        IllegalArgumentException("这张图打不开，换一张图试试")
+                    )
+            } catch (e: OutOfMemoryError) {
+                if (sample >= 64) {
+                    return Result.failure(
+                        IllegalArgumentException("这张图太大了，换一张小一点的图试试")
+                    )
+                }
+                sample *= 2
+            }
+        }
+        val orientation = runCatching {
+            ExifInterface(ByteArrayInputStream(imageBytes)).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
+            )
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        val fixed = applyOrientation(bmp, orientation)
+        return if (!fixed.isRecycled && fixed.width > 0 && fixed.height > 0) {
+            Result.success(fixed)
+        } else {
+            Result.failure(IllegalArgumentException("这张图打不开，换一张图试试"))
+        }
     }
 
     private suspend fun process(image: InputImage): com.google.mlkit.vision.text.Text =
@@ -167,7 +305,7 @@ object OcrEngine {
                     .addOnFailureListener { e -> if (cont.isActive) cont.resumeWithException(e) }
                     .addOnCanceledListener {
                         if (cont.isActive) {
-                            cont.resumeWithException(IllegalStateException("OCR 识别被取消"))
+                            cont.resumeWithException(IllegalStateException("已取消读题目文字"))
                         }
                     }
             } catch (e: CancellationException) {

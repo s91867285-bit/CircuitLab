@@ -12,8 +12,8 @@ android {
         applicationId = "com.circuitlab.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "6.0-v6"
+        versionCode = 7
+        versionName = "7.0-v7"
     }
     buildFeatures { compose = true }
     compileOptions {
@@ -48,4 +48,7 @@ dependencies {
     implementation("androidx.room:room-ktx:2.6.1")
     ksp("androidx.room:room-compiler:2.6.1")
     testImplementation("junit:junit:4.13.2")
+    // JVM 单测里 android.jar 的 org.json 是 stub（方法抛异常），
+    // AI 请求构造/解析容错测试需要真实 org.json 实现。
+    testImplementation("org.json:json:20240303")
 }

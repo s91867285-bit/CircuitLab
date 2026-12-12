@@ -107,12 +107,12 @@ fun rheostatBubbleText(maxResistance: Double, sliderPosition: Double): String {
 data class LegendEntry(val title: String, val description: String)
 
 val LEGEND_ENTRIES: List<LegendEntry> = listOf(
-    LegendEntry("选中元件", "青蓝 2dp 描边 + 8dp 圆角外框"),
-    LegendEntry("空闲端子", "灰蓝空心环，可拖动或点选连线"),
-    LegendEntry("已连接端子", "实心圆点；青绿 = 有电流，灰蓝 = 已连接但无电流"),
-    LegendEntry("待连端子", "橙色脉冲环，已选起始端，再点另一端完成"),
-    LegendEntry("可吸附目标", "青蓝放大环，松手即连上"),
-    LegendEntry("导线", "灰蓝未通电 · 青绿通电 · 青蓝加粗选中 · 红色短路"),
-    LegendEntry("灯泡亮度", "暖黄填充与柔光按功率开方变化，超额定转橙色警告"),
-    LegendEntry("橙色", "只表示警告、过载或待连端子，不表示选中")
+    LegendEntry("选中的元件", "青蓝色粗边框围着的，就是选中的"),
+    LegendEntry("端子（接线点）还没接线", "灰蓝色空心圆圈，拖动或点它来连线"),
+    LegendEntry("端子（接线点）已接线", "实心圆点；青绿色 = 有电流，灰蓝色 = 接上了但没电流"),
+    LegendEntry("正等着连的端子", "橙色一闪一闪的圆圈：已经选了这一头，再点另一头就连上"),
+    LegendEntry("松手就能连上的地方", "青蓝色大圆圈，松手就连上"),
+    LegendEntry("导线", "灰蓝色没通电 · 青绿色通电 · 青蓝色加粗是选中 · 红色是短路"),
+    LegendEntry("灯泡亮度", "功率越大越亮；超过正常功率时变橙色，提醒可能烧坏"),
+    LegendEntry("橙色", "只表示警告、电流太大或正等着连的端子，不表示选中")
 )
