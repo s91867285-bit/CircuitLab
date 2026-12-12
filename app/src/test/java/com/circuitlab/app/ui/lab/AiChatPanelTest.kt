@@ -62,6 +62,25 @@ class AiChatPanelTest {
     }
 
     @Test
+    fun summarySingleComponentDoesNotCallBuildingStateAFault() {
+        // 刚放一个元件：摘要只陈述状态，不称故障、不报未接入
+        val editor = EditorState(
+            listOf(
+                PlacedComponent(
+                    "c1", ComponentType.LAMP, 0.5f, 0.5f,
+                    label = "L1", resistance = 12.0
+                )
+            ),
+            emptyList()
+        )
+        val circuit = editor.toCircuit()
+        val solution = MnaCircuitEngine().solve(circuit)
+        val summary = buildCircuitSummary(editor, circuit, solution, "未通电")
+        assertFalse(summary.contains("未接入"))
+        assertFalse(summary.contains("真故障"))
+    }
+
+    @Test
     fun userPromptCarriesSummaryHistoryAndQuestion() {
         val prompt = buildLabAiUserPrompt(
             circuitSummary = "摘要X",

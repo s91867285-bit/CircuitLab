@@ -1101,11 +1101,8 @@ fun CircuitCanvas(
     val banner = remember(solution, safeComponents.isEmpty(), showStatusOverlays) {
         if (!showStatusOverlays) return@remember null
         when (solution?.fault) {
-            CircuitFault.SHORT_CIRCUIT -> "短路：电流过大，请先断开开关并检查接线" to LabColors.Danger
-            CircuitFault.OPEN_CIRCUIT -> "断路：未构成闭合回路" to Tokens.Colors.WireIdle
-            CircuitFault.NO_POWER_SOURCE ->
-                if (safeComponents.isEmpty()) null
-                else "尚无电源：请先添加电源，再连接成闭合回路" to LabColors.TextSecondary
+            // 只报真故障：搭建中必然的未闭合/无电源不提示（一步步放元件本就如此）
+            CircuitFault.SHORT_CIRCUIT -> "短路了：电流太大。断开开关，检查导线" to LabColors.Danger
             else -> null
         }
     }

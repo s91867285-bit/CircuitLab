@@ -94,12 +94,12 @@ object VisionSupport {
     fun suggestions(provider: AIProviderType): String = when (provider) {
         AIProviderType.DEEPSEEK ->
             "DeepSeek 官方模型不支持图像输入，无法识别电路图。请在「AI 设置」中更换支持视觉输入的模型，" +
-                "如 Gemini（gemini-2.5-flash）、豆包、gpt-4o-mini 或 Claude"
+                "如 Gemini（gemini-3.5-flash-lite）、豆包、gpt-4o-mini 或 Claude"
         AIProviderType.DOUBAO ->
             "请先在火山方舟开通支持视觉输入的模型（如 doubao-seed-1-6-vision），" +
                 "将模型名称或接入点 ID（ep- 开头）填入「AI 设置」"
         AIProviderType.GEMINI ->
-            "请在「AI 设置」中更换支持视觉输入的 Gemini 模型，如 gemini-2.5-flash / gemini-2.5-flash-lite"
+            "请在「AI 设置」中更换支持视觉输入的 Gemini 模型，如 gemini-3.5-flash-lite"
         AIProviderType.CLAUDE ->
             "请在「AI 设置」中更换支持视觉输入的 Claude 模型，如 claude-3-5-sonnet / claude-3-5-haiku 或更新版本"
         AIProviderType.OPENAI_COMPATIBLE ->

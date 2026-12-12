@@ -29,7 +29,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material3.CircularProgressIndicator
@@ -66,6 +65,7 @@ import com.circuitlab.app.ai.AIError
 import com.circuitlab.app.ai.AIRequest
 import com.circuitlab.app.ai.AIService
 import com.circuitlab.app.ai.validateBaseUrl
+import com.circuitlab.app.common.CrashLog
 import com.circuitlab.app.domain.analysis.CircuitDiagnostics
 import com.circuitlab.app.domain.analysis.DynamicAnalyzer
 import com.circuitlab.app.domain.model.Circuit
@@ -77,7 +77,6 @@ import com.circuitlab.app.ui.editor.EditorState
 import com.circuitlab.app.ui.editor.PlacedComponent
 import com.circuitlab.app.ui.editor.terminalLetter
 import com.circuitlab.app.ui.glass.AppSettings
-import com.circuitlab.app.ui.glass.GlassCapsuleSegment
 import com.circuitlab.app.ui.perf.FrameRateManager
 import com.circuitlab.app.ui.theme.LabColors
 import com.circuitlab.app.ui.theme.Tokens
@@ -90,9 +89,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
-* 实验室 AI 对话（子任务 H）：顶栏撤销键同排的 AI 标志常驻，点开在画布
-* 左下展开玻璃小对话窗（避开右上角电路问题警示、右下适应/网格按钮与
-* 底部操作栏），可就当前电路连续追问。
+* 实验室 AI 对话（子任务 H）：顶栏五键胶囊内的 AI 星标是全实验室
+* 唯一 AI 入口（LabScreen 的 GlassIconCapsule 段），点一次立即在
+* 画布左下展开玻璃小对话窗，可就当前电路连续追问。
+*
+* V10 任务B 根因修复：此前 LabScreen 把 LabAiChatOverlay 误挂在
+* 56dp 顶栏 Row 内（本应挂画布 Box），fillMaxSize 覆盖层被 Row
+* 挤成顶栏右侧一条 56dp 高的窄缝——窗头星标与顶栏 AI 星标并排
+* 出现（袁总看到的「两个星星」），窗体几乎不可见（点一次像没
+* 反应），点到右边那个「星标」其实点的是窄缝里的窗体/遮罩；
+* 窄缝里 Column+LazyColumn+输入框的极端约束还可能抛布局异常
+* 闪退。现覆盖层改挂画布 Box、删窗头星标（只留一个入口），
+* 开合/配置/摘要/滚动/发送全链路 runCatching 降级并记 CrashLog。
 *
 * - 每次发送都带发送时刻的电路摘要快照（元件/参数/连接/串并联结构/
 * 引擎读数 U·I·P/故障与诊断），数值以本地引擎为准并在提示词中明示；
@@ -143,31 +151,6 @@ internal fun labAiConfigState(config: AIConfig): LabAiConfigState = when {
 }
 
 /**
-* 顶栏 AI 标志按钮：顶栏玻璃连体胶囊内常驻段（撤销/重做/警示之后、
-* 三点之前），AutoAwesome 图标；对话窗打开时主题色段底+描边高亮，
-* 弹性按压由 [GlassCapsuleSegment] 承担。44dp 触控。
-*/
-@Composable
-fun LabAiChatButton(open: Boolean, showDivider: Boolean = false, onClick: () -> Unit) {
-    val accentInt by AppSettings.accentColors.collectAsState()
-    val accent = Color(accentInt)
-    GlassCapsuleSegment(
-        onClick = onClick,
-        active = open,
-        activeColor = accent,
-        showDivider = showDivider,
-        contentDescription = if (open) "关闭 AI 对话" else "AI 问电路"
-    ) {
-        Icon(
-            Icons.Filled.AutoAwesome,
-            contentDescription = null,
-            tint = accent,
-            modifier = Modifier.size(20.dp)
-        )
-    }
-}
-
-/**
 * 对话窗覆盖层：挂在画布 Box 内（fillMaxSize），遮罩点击收起，
 * 窗体锚定画布左下、位于底部操作栏之上。
 *
@@ -199,15 +182,22 @@ fun LabAiChatOverlay(
     var mounted by remember { mutableStateOf(false)}
     LaunchedEffect(open) {
         if (open) mounted = true
-        FrameRateManager.gated {
-            progress.animateTo(
-                if (open) 1f else 0f,
-                spring(dampingRatio = 0.72f, stiffness = 340f)
-            )
+        runCatching {
+            FrameRateManager.gated {
+                progress.animateTo(
+                    if (open) 1f else 0f,
+                    spring(dampingRatio = 0.72f, stiffness = 340f)
+                )
+            }
+        }.onFailure { e ->
+            if (e is CancellationException) throw e
+            // 动画异常直接落定目标状态，窗照样打开/关闭，不闪退
+            CrashLog.record(context, "LabAiChatOverlay.animate", e)
+            runCatching { progress.snapTo(if (open) 1f else 0f) }
         }
         if (!open) mounted = false
     }
-    BackHandler(enabled = open) { onClose()}
+    BackHandler(enabled = open) { runCatching { onClose() } }
     LaunchedEffect(open) {
         if (!open) focusManager.clearFocus()
     }
@@ -216,9 +206,12 @@ fun LabAiChatOverlay(
     LaunchedEffect(open) {
         if (!open) return@LaunchedEffect
         configState = LabAiConfigState.Checking
-        val config = runCatching { AIConfigStore(context).loadAsync()}
-        .getOrDefault(AIConfig())
-        configState = labAiConfigState(config)
+        val config = runCatching { AIConfigStore(context).loadAsync() }
+            .onFailure { CrashLog.record(context, "LabAiChatOverlay.loadConfig", it) }
+            .getOrDefault(AIConfig())
+        // 无配置/未启用只进 NotReady 窗内提示，绝不崩
+        configState = runCatching { labAiConfigState(config) }
+            .getOrDefault(LabAiConfigState.NotReady("AI 配置读取失败"))
     }
 
     fun markFailed(id: Long, error: String) {
@@ -247,17 +240,21 @@ fun LabAiChatOverlay(
         .map { it.fromUser to it.text}
         sendJob = scope.launch {
             try {
-                val config = runCatching { AIConfigStore(context).loadAsync()}
-                .getOrDefault(AIConfig())
+                val config = runCatching { AIConfigStore(context).loadAsync() }
+                    .onFailure { CrashLog.record(context, "LabAiChat.dispatch.loadConfig", it) }
+                    .getOrDefault(AIConfig())
                 val state = labAiConfigState(config)
                 configState = state
                 if (state is LabAiConfigState.NotReady) {
                     markFailed(userMsgId, "${state.reason}，请先完成 AI 配置后重试。")
                     return@launch
                 }
-                val summary = withContext(Dispatchers.Default) {
-                    buildCircuitSummary(editorSnap, circuitSnap, solutionSnap, statusSnap)
-                }
+                val summary = runCatching {
+                    withContext(Dispatchers.Default) {
+                        buildCircuitSummary(editorSnap, circuitSnap, solutionSnap, statusSnap)
+                    }
+                }.onFailure { CrashLog.record(context, "LabAiChat.dispatch.summary", it) }
+                    .getOrDefault("电路摘要暂不可用，请结合学生问题回答。")
                 val result = AIService.chat(
                     AIRequest(
                         systemPrompt = LAB_AI_SYSTEM_PROMPT,
@@ -305,6 +302,11 @@ fun LabAiChatOverlay(
     }
 
     fun sendDraft() {
+        runCatching { sendDraftInternal() }
+            .onFailure { CrashLog.record(context, "LabAiChat.sendDraft", it) }
+    }
+
+    fun sendDraftInternal() {
         val question = LabAiChatSession.draft.trim().take(1000)
         if (question.isEmpty() || sending) return
         if (configState!is LabAiConfigState.Ready) return
@@ -332,9 +334,12 @@ fun LabAiChatOverlay(
         val solutionSnap = solution
         val statusSnap = statusText
         scope.launch {
-            val summary = withContext(Dispatchers.Default) {
-                buildCircuitSummary(editorSnap, circuitSnap, solutionSnap, statusSnap)
-            }
+            val summary = runCatching {
+                withContext(Dispatchers.Default) {
+                    buildCircuitSummary(editorSnap, circuitSnap, solutionSnap, statusSnap)
+                }
+            }.onFailure { CrashLog.record(context, "LabAiChat.localSummary", it) }
+                .getOrDefault("本地读数摘要暂不可用，请先检查接线后重试。")
             messages += LabAiChatMessage(
                 id = LabAiChatSession.nextId++,
                 fromUser = false,
@@ -363,8 +368,8 @@ fun LabAiChatOverlay(
         BoxWithConstraints(
             Modifier.fillMaxSize().imePadding().padding(10.dp)
         ) {
-            val panelWidth = min(maxWidth, 380.dp)
-            val panelHeight = min(maxHeight * 0.86f, 520.dp)
+            val panelWidth = min(maxWidth, 380.dp).coerceAtLeast(0.dp)
+            val panelHeight = min(maxHeight * 0.86f, 520.dp).coerceAtLeast(0.dp)
             val shape = RoundedCornerShape(22.dp)
             Column(
                 Modifier.align(Alignment.BottomStart)
@@ -396,12 +401,8 @@ fun LabAiChatOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        Icons.Filled.AutoAwesome,
-                        contentDescription = null,
-                        tint = accent,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    // 窗头不再放星标：AI 入口只保留顶栏那一个，
+                    // 避免两个星星并排被误认成两个入口（V10）。
                     Column(Modifier.weight(1f)) {
                         Text(
                             "AI 问电路",
@@ -424,7 +425,7 @@ fun LabAiChatOverlay(
                     }
                     if (messages.isNotEmpty()) {
                         Box(
-                            Modifier.size(40.dp).clip(CircleShape)
+                            Modifier.size(44.dp).clip(CircleShape)
                             .clickable(enabled =!sending) { messages.clear()},
                             contentAlignment = Alignment.Center
                         ) {
@@ -437,7 +438,7 @@ fun LabAiChatOverlay(
                         }
                     }
                     Box(
-                        Modifier.size(40.dp).clip(CircleShape)
+                        Modifier.size(44.dp).clip(CircleShape)
                         .clickable { onClose()},
                         contentAlignment = Alignment.Center
                     ) {
@@ -482,8 +483,13 @@ fun LabAiChatOverlay(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (onOpenAiSettings!= null) {
                                 LabAiChip("去 AI 设置", accent = accent, filled = true) {
-                                    onClose()
-                                    runCatching { onOpenAiSettings()}
+                                    runCatching { onClose() }
+                                    runCatching { onOpenAiSettings() }
+                                        .onFailure {
+                                            CrashLog.record(
+                                                context, "LabAiChat.openAiSettings", it
+                                            )
+                                        }
                                 }
                             }
                             LabAiChip("查看本地读数摘要", accent = accent) {
@@ -499,7 +505,11 @@ fun LabAiChatOverlay(
                     if (!open) return@LaunchedEffect
                     val count = messages.size + if (sending) 1 else 0
                     if (count > 0) {
-                        listState.animateScrollToItem(count - 1)
+                        runCatching { listState.animateScrollToItem(count - 1) }
+                            .onFailure {
+                                if (it is CancellationException) throw it
+                                CrashLog.record(context, "LabAiChat.scroll", it)
+                            }
                     }
                 }
                 LazyColumn(
@@ -512,9 +522,14 @@ fun LabAiChatOverlay(
                         item(key = "empty") {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
-                                    "可以问当前电路的串并联、各元件读数、" +
-                                    "灯为什么不亮、滑片移动后各量怎样变化等。" +
-                                    "回答中的数值以本地计算为准。",
+                                    if (editor.components.isEmpty()) {
+                                        "画布上还没有元件。先放几个元件连成电路，" +
+                                        "再来问我这个电路；也可以直接问初中电学问题。"
+                                    } else {
+                                        "可以问当前电路的串并联、各元件读数、" +
+                                        "灯为什么不亮、滑片移动后各量怎样变化等。" +
+                                        "回答中的数值以本地计算为准。"
+                                    },
                                     style = Tokens.Type.bodySmall,
                                     color = LabColors.TextSecondary
                                 )
@@ -566,7 +581,7 @@ fun LabAiChatOverlay(
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.clip(RoundedCornerShape(8.dp))
                                     .clickable { sendJob?.cancel()}
-                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                                    .padding(horizontal = 10.dp, vertical = 12.dp)
                                 )
                             }
                         }
@@ -658,7 +673,7 @@ private fun LabAiChip(
             shape
         )
         .clickable { runCatching { onClick()}}
-        .padding(horizontal = 12.dp, vertical = 8.dp)
+        .padding(horizontal = 12.dp, vertical = 12.dp)
     ) {
         Text(
             text,
@@ -739,7 +754,7 @@ private fun LabAiMessageBubble(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.clip(RoundedCornerShape(8.dp))
                     .clickable(enabled = retryEnabled) { onRetry()}
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .padding(horizontal = 10.dp, vertical = 12.dp)
                 )
             }
         }
@@ -843,9 +858,9 @@ internal fun buildCircuitSummary(
         CircuitFault.SHORT_CIRCUIT ->
         sb.append("故障：短路，电流急剧增大，应先断开开关并拆除造成短路的导线。\n")
         CircuitFault.OPEN_CIRCUIT ->
-        sb.append("故障：电路未构成闭合回路（断路），各支路无电流。\n")
+        sb.append("状态：电路还没连成闭合回路，各支路无电流。\n")
         CircuitFault.NO_POWER_SOURCE ->
-        sb.append("故障：电路中没有电源。\n")
+        sb.append("状态：电路中还没有电源。\n")
         CircuitFault.UNSUPPORTED ->
         sb.append("故障：当前连接关系无法求解，请检查接线。\n")
     }
@@ -855,7 +870,7 @@ internal fun buildCircuitSummary(
     val issues = runCatching { CircuitDiagnostics.diagnose(circuit, solution)}
     .getOrDefault(emptyList())
     if (issues.isNotEmpty()) {
-        sb.append("诊断问题（本地诊断）：\n")
+        sb.append("真故障（本地诊断）：\n")
         issues.take(6).forEach { issue ->
             sb.append("- ").append(issue.title).append("：")
             .append(issue.detail).append('\n')

@@ -15,9 +15,17 @@ import kotlin.math.round
  *
  * 与 recognition/CircuitValidator 的分工：校验器在识别后兜底、会做把握大的
  * 自动修正；本诊断器只读当前 [Circuit] 与引擎 [CircuitSolution]（可空），
- * 逐条指出问题并给出九年级能照着做的解决办法，绝不自动改接线、改数值。
- * 判据尽量与校验器一致（零电阻通路、电压表串联强/弱判据、电流表并联、
- * 悬空/孤立、主回路闭合性），并补上运行时才有的过载与 LED 反接判断
+ * 逐条指出真故障并给出九年级能照着做的解决办法，绝不自动改接线、改数值。
+ *
+ * 只报真故障（袁总 V10 澄清）：刚放一个元件必然「未接入电路」，一步步
+ * 放元件、连导线本来就是搭建过程，未接入/孤立/悬空/回路未闭合/无电源/
+ * 开关断开这类搭建中必然状态一律不进问题列表、不触发警示。警示只报
+ * 形成电路后的真故障：短路、电压表串联、电流表并联、用电器被短接、
+ * 过载超量程、LED 接反。文案一眼懂：一句话说清问题 + 一句话怎么办，
+ * 不堆术语（如「短路了：电流太大。断开开关，检查导线有没有直接连在
+ * 电源两端」）。
+ * 判据尽量与校验器一致（零电阻通路、电压表串联强/弱判据、电流表并联），
+ * 并补上运行时才有的过载与 LED 反接判断
  * （依赖 solution 的实际电压/电流/功率；solution 为空时只做结构诊断）。
  *
  * 新元件（电动机/LED/电铃/单刀双掷/电池组/电阻箱）已适配；所有 when
@@ -28,27 +36,42 @@ enum class DiagnosticSeverity {
     /** 严重：短路、电表接法错误、明显超额定，可能损坏元件。UI 红色。 */
     ERROR,
 
-    /** 警告：回路不闭合、悬空、孤立、被短接等，电路不能正常工作。UI 黄色。 */
+    /** 警告：电压表串联、用电器被短接、LED 接反等真故障。UI 黄色。 */
     WARNING,
 
-    /** 提示：不是错误，如开关断开。UI 黄色，与警告同色但文案明确区分。 */
+    /** 提示级（V10 起诊断器不再产生，仅保留兼容）。 */
     HINT
 }
 
 enum class DiagnosticKind {
-    SHORT_CIRCUIT,      // 电源正负极间零电阻通路
-    SOURCE_SHORTED,     // 电源正负极被直接连到同一点
-    LOAD_SHORTED,       // 用电器被导线/零电阻支路短接
-    OPEN_CIRCUIT,       // 主回路不闭合
-    DANGLING_TERMINAL,  // 元件一端悬空
-    ISOLATED,           // 元件未接入电源所在回路
-    VOLTMETER_SERIES,   // 电压表串联
-    AMMETER_PARALLEL,   // 电流表并联
-    OVERLOAD,           // 超额定/超量程
-    SWITCH_OPEN,        // 开关断开（提示级）
-    LED_REVERSED,       // LED 反接不亮
-    NO_POWER_SOURCE     // 无电源
+    SHORT_CIRCUIT,      // 真故障：电源正负极间零电阻通路
+    SOURCE_SHORTED,     // 真故障：电源正负极被直接连到同一点
+    LOAD_SHORTED,       // 真故障：用电器被导线/零电阻支路短接
+    VOLTMETER_SERIES,   // 真故障：电压表串联
+    AMMETER_PARALLEL,   // 真故障：电流表并联
+    OVERLOAD,           // 真故障：超额定/超量程
+    LED_REVERSED,       // 真故障：LED 反接不亮
+
+    // 以下为搭建中必然状态，V10 起不再产生（保留枚举值只为兼容
+    // 旧引用）：未接入、悬空、回路未闭合、无电源、开关断开都
+    // 不是问题，绝不进诊断列表、不触发警示。
+    OPEN_CIRCUIT,
+    DANGLING_TERMINAL,
+    ISOLATED,
+    SWITCH_OPEN,
+    NO_POWER_SOURCE
 }
+
+/** 会触发警示的真故障种类集合（与搭建中状态严格区分）。 */
+val DIAGNOSTIC_FAULT_KINDS: Set<DiagnosticKind> = setOf(
+    DiagnosticKind.SHORT_CIRCUIT,
+    DiagnosticKind.SOURCE_SHORTED,
+    DiagnosticKind.LOAD_SHORTED,
+    DiagnosticKind.VOLTMETER_SERIES,
+    DiagnosticKind.AMMETER_PARALLEL,
+    DiagnosticKind.OVERLOAD,
+    DiagnosticKind.LED_REVERSED
+)
 
 /**
  * 一条诊断问题。
@@ -93,16 +116,9 @@ object CircuitDiagnostics {
         val connectionEdges = connectionEdges(comps)
         val zeroEdges = zeroEdges(comps)
 
-        // ---- 孤立/悬空先算好，后面多处要用它抑制重复报错 ----
-        val groups = connectedGroups(comps)
-        val groupOf = HashMap<String, Int>()
-        groups.forEachIndexed { index, group -> group.forEach { groupOf[it.id] = index } }
-        val groupsWithSource = groups.indices
-            .filter { index -> groups[index].any { it.type.isSource } }
-            .toSet()
-        val isolatedIds = isolatedComponentIds(comps, peers, groups, groupOf, groupsWithSource, sources)
+        // 悬空只作电压表串联判据的内部抑制（一端没接上的电压表
+        // 还在搭建中，不报串联），本身永不进问题列表。
         val danglingByComp = danglingTerminals(comps, peers)
-            .filterKeys { it !in isolatedIds }
 
         // ---- 电源被直接短接（正负极连到同一点，实验室里导线直接跨电源即如此） ----
         var hasSourceShort = false
@@ -112,11 +128,9 @@ object CircuitDiagnostics {
                 issues += CircuitIssue(
                     kind = DiagnosticKind.SOURCE_SHORTED,
                     severity = DiagnosticSeverity.ERROR,
-                    title = "${name(source)}被直接短接",
-                    detail = "${name(source)}的正、负极被导线直接连通，中间没有任何用电器，" +
-                        "电流会急剧增大，可能损坏电源和导线。",
-                    solution = "先断开开关，拆除直接连接正、负极的那根导线，" +
-                        "让电流必须经过用电器再回到电源负极。",
+                    title = "短路了",
+                    detail = "导线直接连在${name(source)}的正、负极上，中间没有用电器，电流会太大。",
+                    solution = "断开开关，把直接连在电源两端的那根导线拆掉。",
                     componentIds = listOf(source.id)
                 )
             }
@@ -136,15 +150,13 @@ object CircuitDiagnostics {
             issues += CircuitIssue(
                 kind = DiagnosticKind.SHORT_CIRCUIT,
                 severity = DiagnosticSeverity.ERROR,
-                title = "电路短路",
-                detail = "${name(source)}正、负极之间有一条只经过" +
+                title = "短路了",
+                detail = "电流从${name(source)}正极经" +
                     path.joinToString("→") { name(it) } +
-                    "的通路，中间没有用电器限制电流，电流会急剧增大，可能损坏电源、导线和电表。",
-                solution = "先断开开关，沿这条通路逐段检查，拆除或改接造成短接的导线，" +
-                    "确保电流必须经过用电器再回到电源负极。" +
+                    "直接回到负极，中间没有用电器，电流会太大。",
+                solution = "断开开关，检查导线有没有直接连在电源两端，把它拆掉或改接到用电器上。" +
                     if (zeroLoad != null) {
-                        "另外注意：${name(zeroLoad)}当前接入电阻为 0，相当于一根导线，" +
-                            "闭合开关前先把它的阻值调大。"
+                        "另外，${name(zeroLoad)}现在电阻是 0，相当于一根导线，先把阻值调大。"
                     } else {
                         ""
                     },
@@ -164,111 +176,8 @@ object CircuitDiagnostics {
             issues += checkLoadShorted(comps, zeroEdges)
         }
 
-        // ---- 孤立元件 ----
-        for (c in comps) {
-            if (c.id !in isolatedIds) continue
-            val alone = terminalsOf(c).all { (peers[it] ?: emptySet()).size <= 1 }
-            issues += CircuitIssue(
-                kind = DiagnosticKind.ISOLATED,
-                severity = DiagnosticSeverity.WARNING,
-                title = "${name(c)}未接入电路",
-                detail = if (alone) {
-                    "${name(c)}的两端都没有连到其他元件，它不在任何回路里，不会有电流通过。"
-                } else {
-                    "${name(c)}与电源所在的回路没有连接，不会有电流通过它。"
-                },
-                solution = "把${name(c)}的两端分别接入回路（串联进支路，或并联到相应元件两端）；" +
-                    "如果不需要它，可以直接删除。",
-                componentIds = listOf(c.id)
-            )
-        }
-
-        // ---- 悬空端 ----
-        for (c in comps) {
-            val dangling = danglingByComp[c.id] ?: continue
-            val spdtDeadThrow = c.type == ComponentType.SPDT_SWITCH &&
-                dangling.any { it == selectedTerminalIndex(c) }
-            issues += CircuitIssue(
-                kind = DiagnosticKind.DANGLING_TERMINAL,
-                severity = DiagnosticSeverity.WARNING,
-                title = "${name(c)}有一端悬空",
-                detail = if (spdtDeadThrow) {
-                    "${name(c)}当前接通的触点没有接线，这条支路在这里断开，电路中没有电流。"
-                } else {
-                    "${name(c)}有一端没有连到其他元件，这条支路在这里断开，电流无法通过。"
-                },
-                solution = if (spdtDeadThrow) {
-                    "给当前接通的触点补接导线，或者把开关拨到已经接好的另一路。"
-                } else {
-                    "沿导线检查到${name(c)}的悬空端，把它连到回路中相邻元件的端子上，" +
-                        "注意不要把导线直接跨到电源两端。"
-                },
-                componentIds = listOf(c.id)
-            )
-        }
-
-        // ---- 主回路不闭合 ----
-        if (sources.isNotEmpty() && voltmeterSeries.isEmpty()) {
-            for (source in sources) {
-                if (source.nodeA == source.nodeB) continue
-                // 电源本身孤立时孤立条目已说明，不再叠加一条回路不闭合。
-                if (source.id in isolatedIds) continue
-                // 只有电源+电压表（测电源电压）没有用电器，不算回路故障。
-                val sourceGroup = groups.getOrNull(groupOf[source.id] ?: -1) ?: emptyList()
-                if (sourceGroup.none { it.type.isLoad }) continue
-                if (reachable(connectionEdges, source.nodeA).contains(source.nodeB)) continue
-                val danglingNames = comps
-                    .filter { it.id in danglingByComp && groupOf[it.id] == groupOf[source.id] }
-                    .map { name(it) }
-                issues += CircuitIssue(
-                    kind = DiagnosticKind.OPEN_CIRCUIT,
-                    severity = DiagnosticSeverity.WARNING,
-                    title = "主回路没有闭合",
-                    detail = "从${name(source)}正极出发，沿导线走不到负极，电路处于断路状态，" +
-                        "用电器不会工作。" +
-                        if (danglingNames.isNotEmpty()) {
-                            "悬空的位置在：" + danglingNames.joinToString("、") + "。"
-                        } else {
-                            ""
-                        },
-                    solution = "从电源正极开始沿导线逐段检查，确认每个元件两端都已连接、" +
-                        "导线没有接错端子，直到能回到电源负极为止。",
-                    componentIds = listOf(source.id) +
-                        comps.filter {
-                            it.id in danglingByComp && groupOf[it.id] == groupOf[source.id]
-                        }.map { it.id }
-                )
-            }
-        }
-
-        // ---- 无电源（回路本身完整时才报；还在搭建中由孤立/悬空条目说明） ----
-        if (sources.isEmpty() && isolatedIds.isEmpty() && danglingByComp.isEmpty()) {
-            issues += CircuitIssue(
-                kind = DiagnosticKind.NO_POWER_SOURCE,
-                severity = DiagnosticSeverity.WARNING,
-                title = "电路中没有电源",
-                detail = "当前连接里没有电源或电池组，即使回路闭合也不会形成电流。",
-                solution = "添加一个电源或电池组接入回路，注意正、负极方向，" +
-                    "并确认开关和用电器都在同一条回路里。",
-                componentIds = comps.map { it.id }
-            )
-        }
-
-        // ---- 开关断开（提示级；孤立/悬空的开关已由上面条目说明） ----
-        for (c in comps) {
-            if (c.type != ComponentType.SWITCH || c.closed) continue
-            if (c.id in isolatedIds || c.id in danglingByComp) continue
-            issues += CircuitIssue(
-                kind = DiagnosticKind.SWITCH_OPEN,
-                severity = DiagnosticSeverity.HINT,
-                title = "开关${name(c)}断开",
-                detail = "开关${name(c)}处于断开状态，它所在的支路电流为 0。" +
-                    "这不是故障，只是电路还没有接通。",
-                solution = "需要用电器工作时闭合开关${name(c)}；闭合前先确认回路中" +
-                    "没有短路、滑动变阻器阻值在较大位置。",
-                componentIds = listOf(c.id)
-            )
-        }
+        // 未接入/孤立/悬空/回路未闭合/无电源/开关断开：搭建中
+        // 必然状态，一律不报（见文件头）。此处故意不生成任何条目。
 
         // ---- 依赖求解结果的判断：过载 / LED 反接 ----
         if (solution != null && solution.fault != CircuitFault.SHORT_CIRCUIT) {
@@ -307,32 +216,27 @@ object CircuitDiagnostics {
                 directSource != null -> out += CircuitIssue(
                     kind = DiagnosticKind.AMMETER_PARALLEL,
                     severity = DiagnosticSeverity.ERROR,
-                    title = "电流表${name(a)}直接接在电源两端",
-                    detail = "电流表内阻近似为 0，直接并联在${name(directSource)}两端" +
-                        "相当于把电源短路，电流会急剧增大，可能烧坏电流表和电源。",
-                    solution = "把电流表${name(a)}从电源两端拆下，串联接入要测电流的支路，" +
-                        "电流从正接线柱流入、负接线柱流出。",
+                    title = "电流表${name(a)}接错了",
+                    detail = "电流表直接接在${name(directSource)}两端，等于把电源短路，电流会太大。",
+                    solution = "把电流表拆下来，串联进要测电流的那条支路里。",
                     componentIds = listOf(a.id, directSource.id)
                 )
                 directLoad != null -> out += CircuitIssue(
                     kind = DiagnosticKind.AMMETER_PARALLEL,
                     severity = DiagnosticSeverity.ERROR,
-                    title = "电流表${name(a)}并联在${name(directLoad)}两端",
-                    detail = "电流表内阻近似为 0，并联后电流几乎全部从电流表通过，" +
-                        "${name(directLoad)}被短接不能工作，电流表也可能因电流过大损坏。",
-                    solution = "把电流表${name(a)}改成与${name(directLoad)}串联，" +
-                        "让被测电流全部流过电流表，电流从正接线柱流入、负接线柱流出。",
+                    title = "电流表${name(a)}接错了",
+                    detail = "电流表并联在${name(directLoad)}两端，电流都从电流表走，${name(directLoad)}不会工作。",
+                    solution = "把电流表改成和${name(directLoad)}串联，让电流先流过电流表再进${name(directLoad)}。",
                     componentIds = listOf(a.id, directLoad.id)
                 )
                 zeroPath != null -> out += CircuitIssue(
                     kind = DiagnosticKind.AMMETER_PARALLEL,
                     severity = DiagnosticSeverity.ERROR,
-                    title = "电流表${name(a)}并联在零电阻支路两端",
-                    detail = "电流表${name(a)}两端还连着一条只经过" +
+                    title = "电流表${name(a)}接错了",
+                    detail = "电流表两端还连着" +
                         zeroPath.joinToString("→") { name(it) } +
-                        "的零电阻通路，这段电路被短接，电流分配也不再代表被测支路的电流。",
-                    solution = "检查电流表${name(a)}两端的接线，拆除多余的并联导线，" +
-                        "让电流表只串联在要测电流的支路中。",
+                        "，这段被短路了，测出的电流不对。",
+                    solution = "拆掉电流表两端多余的并联导线，只让它串联在要测的那条支路里。",
                     componentIds = listOf(a.id) + zeroPath.map { it.id }
                 )
             }
@@ -345,7 +249,7 @@ object CircuitDiagnostics {
     /**
      * 判据与 CircuitValidator.fixSeriesVoltmeters 一致（强/弱判据），
      * 区别是运行时只点名提示，不自动改接。电压表直接并联在电源两端
-     * 是合法接法；一端悬空的电压表由悬空条目说明，不在这里重复报。
+     * 是合法接法；一端还没接上的电压表还在搭建中，不报串联。
      */
     private fun checkVoltmeterSeries(
         comps: List<CircuitComponent>,
@@ -378,11 +282,9 @@ object CircuitDiagnostics {
             out += CircuitIssue(
                 kind = DiagnosticKind.VOLTMETER_SERIES,
                 severity = DiagnosticSeverity.WARNING,
-                title = "电压表${name(v)}串联在电路中",
-                detail = "电压表内阻很大，近似断路。串联进回路后电路电流近似为 0，" +
-                    "用电器不会工作，电压表示数接近电源电压。",
-                solution = "把电压表${name(v)}从回路中拆下，改成并联在被测元件两端，" +
-                    "正接线柱接在靠近电源正极的一侧，负接线柱接在靠近电源负极的一侧。",
+                title = "电压表${name(v)}接错了",
+                detail = "电压表串联在电路里，电流几乎过不去，用电器不会工作。",
+                solution = "把电压表拆下来，并联到要测的那个元件两端。",
                 componentIds = listOf(v.id)
             )
         }
@@ -412,17 +314,14 @@ object CircuitDiagnostics {
             out += CircuitIssue(
                 kind = DiagnosticKind.LOAD_SHORTED,
                 severity = DiagnosticSeverity.WARNING,
-                title = "${name(c)}被短接",
+                title = "${name(c)}被导线绕过去了",
                 detail = if (path.isEmpty()) {
-                    "${name(c)}两端被导线直接连通，电流全部从导线绕过它，" +
-                        "${name(c)}不会工作。"
+                    "导线直接连在${name(c)}两端，电流都从导线走，${name(c)}不会工作。"
                 } else {
-                    "${name(c)}两端连着一条只经过" +
-                        path.joinToString("→") { name(it) } +
-                        "的零电阻通路，电流全部从这条通路绕过，${name(c)}不会工作。"
+                    "电流从" + path.joinToString("→") { name(it) } +
+                        "绕过了${name(c)}，${name(c)}不会工作。"
                 },
-                solution = "拆除直接并联在${name(c)}两端的导线（或把并联支路的阻值调大），" +
-                    "让电流真正流过${name(c)}。",
+                solution = "拆掉并联在${name(c)}两端的那根导线，让电流流过${name(c)}。",
                 componentIds = listOf(c.id) + path.map { it.id }
             )
         }
@@ -450,12 +349,9 @@ object CircuitDiagnostics {
                         out += CircuitIssue(
                             kind = DiagnosticKind.OVERLOAD,
                             severity = DiagnosticSeverity.ERROR,
-                            title = "灯泡${name(c)}超过额定值",
-                            detail = "灯泡${name(c)}额定电压 ${fmt(c.ratedVoltage)}V、" +
-                                "额定功率 ${fmt(c.ratedPower)}W，现在两端电压 ${fmt(u)}V、" +
-                                "实际功率 ${fmt(p)}W，明显超过额定值，灯丝可能烧断。",
-                            solution = "降低电源电压，或串联一个电阻（或把滑动变阻器阻值调大）" +
-                                "分走一部分电压，使灯泡两端电压不超过额定电压。",
+                            title = "灯泡${name(c)}电压太高了",
+                            detail = "灯泡两端现在 ${fmt(u)}V，超过额定 ${fmt(c.ratedVoltage)}V，可能烧坏。",
+                            solution = "把电源电压调低，或串联一个电阻分掉一部分电压。",
                             componentIds = listOf(c.id)
                         )
                     }
@@ -464,12 +360,9 @@ object CircuitDiagnostics {
                     out += CircuitIssue(
                         kind = DiagnosticKind.OVERLOAD,
                         severity = DiagnosticSeverity.ERROR,
-                        title = "电流表${name(c)}超过量程",
-                        detail = "通过电流表${name(c)}的电流为 ${fmt(i)}A。按初中实验常用" +
-                            "0–${fmt(AMMETER_RANGE_A)}A 量程估算已经超量程，指针会打满甚至损坏电表" +
-                            "（实际量程以电表铭牌和所选接线柱为准）。",
-                        solution = "先断开开关，检查是否有短路或总电阻太小；" +
-                            "确认接线无误后增大回路电阻（如调大滑动变阻器）再闭合开关。",
+                        title = "电流表${name(c)}电流太大了",
+                        detail = "现在电流 ${fmt(i)}A，超过常用量程 0–${fmt(AMMETER_RANGE_A)}A，指针会打满。",
+                        solution = "断开开关，检查有没有短路，再把电路里的电阻调大。",
                         componentIds = listOf(c.id)
                     )
                 }
@@ -477,12 +370,9 @@ object CircuitDiagnostics {
                     out += CircuitIssue(
                         kind = DiagnosticKind.OVERLOAD,
                         severity = DiagnosticSeverity.ERROR,
-                        title = "电压表${name(c)}超过量程",
-                        detail = "电压表${name(c)}两端电压为 ${fmt(u)}V。按初中实验常用" +
-                            "0–${fmt(VOLTMETER_RANGE_V)}V 量程估算已经超量程，可能损坏电表" +
-                            "（实际量程以电表铭牌和所选接线柱为准）。",
-                        solution = "先断开开关，降低被测电压（减小电源电压或改测电压较小的元件）；" +
-                            "若电表有更大量程接线柱，改用更大量程再测。",
+                        title = "电压表${name(c)}电压太高了",
+                        detail = "现在电压 ${fmt(u)}V，超过常用量程 0–${fmt(VOLTMETER_RANGE_V)}V，可能损坏电表。",
+                        solution = "断开开关，把电源电压调低，或改用更大量程再测。",
                         componentIds = listOf(c.id)
                     )
                 }
@@ -490,13 +380,9 @@ object CircuitDiagnostics {
                     out += CircuitIssue(
                         kind = DiagnosticKind.OVERLOAD,
                         severity = DiagnosticSeverity.WARNING,
-                        title = "滑动变阻器${name(c)}电流过大",
-                        detail = "通过滑动变阻器${name(c)}的电流为 ${fmt(i)}A。" +
-                            "初中实验常用滑动变阻器允许电流一般约不超过 " +
-                            "${fmt(RHEOSTAT_MAX_CURRENT_A)}A（以铭牌标注为准），" +
-                            "电流过大时电阻丝会明显发热甚至烧断。",
-                        solution = "把滑片移到阻值较大的位置，或降低电源电压，" +
-                            "使通过变阻器的电流降到允许值以内再实验。",
+                        title = "滑动变阻器${name(c)}电流太大了",
+                        detail = "现在电流 ${fmt(i)}A，超过常用允许值约 ${fmt(RHEOSTAT_MAX_CURRENT_A)}A（看铭牌），电阻丝会发热。",
+                        solution = "把滑片移到阻值较大的位置，或把电源电压调低。",
                         componentIds = listOf(c.id)
                     )
                 }
@@ -504,11 +390,9 @@ object CircuitDiagnostics {
                     out += CircuitIssue(
                         kind = DiagnosticKind.OVERLOAD,
                         severity = DiagnosticSeverity.WARNING,
-                        title = "电阻${name(c)}功率过大",
-                        detail = "电阻${name(c)}消耗的功率为 ${fmt(p)}W，实际实验中会明显发热，" +
-                            "阻值可能漂移甚至损坏。",
-                        solution = "降低电源电压，或换用阻值更大、额定功率更大的电阻，" +
-                            "使它消耗的功率降下来。",
+                        title = "电阻${name(c)}太热了",
+                        detail = "电阻现在消耗 ${fmt(p)}W，会明显发热，可能损坏。",
+                        solution = "把电源电压调低，或换一个阻值更大的电阻。",
                         componentIds = listOf(c.id)
                     )
                 }
@@ -516,11 +400,9 @@ object CircuitDiagnostics {
                     out += CircuitIssue(
                         kind = DiagnosticKind.OVERLOAD,
                         severity = DiagnosticSeverity.WARNING,
-                        title = "LED ${name(c)}电流过大",
-                        detail = "通过 LED ${name(c)}的电流为 ${fmt(r.current)}A，" +
-                            "一般 LED 允许电流只有约 0.02–0.05A，电流过大可能烧坏 LED。",
-                        solution = "给 LED 串联一个限流电阻（阻值按电源电压估算），" +
-                            "不要把 LED 直接接在电源两端。",
+                        title = "LED ${name(c)}电流太大了",
+                        detail = "现在电流 ${fmt(r.current)}A，LED 一般只能过约 0.02–0.05A，可能烧坏。",
+                        solution = "给 LED 串联一个电阻，不要直接接在电源两端。",
                         componentIds = listOf(c.id)
                     )
                 }
@@ -529,11 +411,9 @@ object CircuitDiagnostics {
                         out += CircuitIssue(
                             kind = DiagnosticKind.OVERLOAD,
                             severity = DiagnosticSeverity.WARNING,
-                            title = "${name(c)}输出电流过大",
-                            detail = "${name(c)}输出电流为 ${fmt(i)}A，已经偏大，" +
-                                "说明回路总电阻太小或存在接近短路的接法，电源会明显发热。",
-                            solution = "断开开关检查接线，确认没有短接；" +
-                                "增大回路电阻（如调大滑动变阻器）后再闭合开关。",
+                            title = "${name(c)}电流太大了",
+                            detail = "现在电流 ${fmt(i)}A，电路里的电阻太小，或者接近短路了。",
+                            solution = "断开开关检查接线，再把电路里的电阻调大。",
                             componentIds = listOf(c.id)
                         )
                     }
@@ -559,15 +439,13 @@ object CircuitDiagnostics {
                     kind = DiagnosticKind.LED_REVERSED,
                     severity = DiagnosticSeverity.WARNING,
                     title = "LED ${name(c)}接反了",
-                    detail = "LED 只能单向导电。现在 LED ${name(c)}正极一端电势更低，" +
-                        "处于反向截止状态，电流近似为 0，所以不会发光。" +
+                    detail = "LED 只能一个方向通电，现在接反了，所以不会亮。" +
                         if (r.voltage < -5.0) {
-                            "反向电压已达 ${fmt(abs(r.voltage))}V，实际 LED 还可能被击穿损坏。"
+                            "反向电压 ${fmt(abs(r.voltage))}V 太高，还可能损坏 LED。"
                         } else {
                             ""
                         },
-                    solution = "交换 LED ${name(c)}两端的接线，让正极（长脚一端）朝向" +
-                        "电源正极方向，并串联一个限流电阻再通电。",
+                    solution = "把 LED 两端的线交换过来，长脚一端朝向电源正极。",
                     componentIds = listOf(c.id)
                 )
             }
@@ -600,7 +478,7 @@ object CircuitDiagnostics {
 
     /**
      * 连接边：判断回路是否连通时用的拓扑。电压表近似断路不算连接；
-     * 开关断开也算已连接（断开本身是提示级，不叠加断路报错）；
+     * 开关断开也算已连接（断开是正常状态，不报问题）；
      * 单刀双掷只算当前接通的一路；电源本身不算边（正负极靠外部回路连通）。
      */
     private fun connectionEdges(comps: List<CircuitComponent>): List<Edge> =
@@ -625,56 +503,6 @@ object CircuitDiagnostics {
                 else -> Edge(c, c.nodeA, c.nodeB)
             }
         }.filter { it.a != it.b }
-
-    /** 按共享节点划分的连通组（元件为顶点、共享节点即相邻，含电压表/未选触点）。 */
-    private fun connectedGroups(comps: List<CircuitComponent>): List<List<CircuitComponent>> {
-        val peers = nodePeers(comps)
-        val byId = comps.associateBy { it.id }
-        val visited = mutableSetOf<String>()
-        val groups = mutableListOf<List<CircuitComponent>>()
-        for (start in comps) {
-            if (!visited.add(start.id)) continue
-            val group = mutableListOf<CircuitComponent>()
-            val queue = mutableListOf(start)
-            var head = 0
-            while (head < queue.size) {
-                val cur = queue[head++]
-                group += cur
-                for (node in terminalsOf(cur)) {
-                    for (peerId in peers[node] ?: emptySet()) {
-                        if (visited.add(peerId)) byId[peerId]?.let { queue += it }
-                    }
-                }
-            }
-            groups += group
-        }
-        return groups
-    }
-
-    /**
-     * 孤立元件：两端都无人相连；或整组与电源不在同一连通组（浮空子电路）。
-     * 无电源时只认前者（整组无电源由无电源条目说明，避免逐个报孤立）。
-     * 两端连到同一点的元件是被短接，不是孤立。
-     */
-    private fun isolatedComponentIds(
-        comps: List<CircuitComponent>,
-        peers: Map<String, Set<String>>,
-        groups: List<List<CircuitComponent>>,
-        groupOf: Map<String, Int>,
-        groupsWithSource: Set<Int>,
-        sources: List<CircuitComponent>
-    ): Set<String> {
-        val out = mutableSetOf<String>()
-        for (c in comps) {
-            if (c.nodeA == c.nodeB && c.type != ComponentType.SPDT_SWITCH) continue
-            val alone = terminalsOf(c).all { (peers[it] ?: emptySet()).size <= 1 }
-            val floatingGroup = sources.isNotEmpty() &&
-                groupOf[c.id] !in groupsWithSource &&
-                (groups.getOrNull(groupOf[c.id] ?: -1)?.size ?: 0) > 1
-            if (alone || floatingGroup) out += c.id
-        }
-        return out
-    }
 
     /**
      * 悬空端子：元件 id -> 悬空端子序号列表。单刀双掷只看公共端与当前

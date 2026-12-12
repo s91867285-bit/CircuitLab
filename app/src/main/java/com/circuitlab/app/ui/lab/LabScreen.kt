@@ -38,9 +38,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Redo
-import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Dashboard
@@ -55,7 +52,6 @@ import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -64,6 +60,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -104,13 +101,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import com.circuitlab.app.data.LAB_AUTOSAVE_DEBOUNCE_MS
 import com.circuitlab.app.data.LAB_AUTOSAVE_MAX_WAIT_MS
 import com.circuitlab.app.data.LabAutosave
 import com.circuitlab.app.data.LabAutosaveStore
+import com.circuitlab.app.common.CrashLog
+import com.circuitlab.app.domain.analysis.CircuitDiagnostics
 import com.circuitlab.app.domain.analysis.DynamicAnalyzer
 import com.circuitlab.app.domain.engine.CachingCircuitEngine
 import com.circuitlab.app.domain.engine.MnaCircuitEngine
@@ -123,7 +125,9 @@ import com.circuitlab.app.ui.circuit.CanvasCoordinates
 import com.circuitlab.app.ui.circuit.CanvasVec
 import com.circuitlab.app.ui.circuit.CanvasWire
 import com.circuitlab.app.ui.circuit.CircuitCanvas
-import com.circuitlab.app.ui.circuit.CircuitDiagnosticsOverlay
+import com.circuitlab.app.ui.circuit.CircuitDiagnosticsPanel
+import com.circuitlab.app.ui.circuit.diagnosticsBadgeState
+import com.circuitlab.app.ui.circuit.diagnosticsSeverityColor
 import com.circuitlab.app.ui.circuit.scene.ComponentOrientation
 import com.circuitlab.app.ui.circuit.scene.SceneLayoutMode
 import com.circuitlab.app.ui.circuit.textbookLabel
@@ -137,10 +141,10 @@ import com.circuitlab.app.ui.editor.hasWireBetween
 import com.circuitlab.app.ui.editor.terminalLetter
 import com.circuitlab.app.ui.glass.GlassActionBar
 import com.circuitlab.app.ui.glass.GlassActionIcon
+import com.circuitlab.app.ui.glass.AppSettings
 import com.circuitlab.app.ui.glass.GlassActionSegment
-import com.circuitlab.app.ui.glass.GlassCapsule
-import com.circuitlab.app.ui.glass.GlassCapsulePillButton
-import com.circuitlab.app.ui.glass.GlassCapsuleSegment
+import com.circuitlab.app.ui.glass.GlassIconCapsule
+import com.circuitlab.app.ui.glass.GlassIconSegment
 import com.circuitlab.app.ui.circuit.LEGEND_ENTRIES
 import com.circuitlab.app.ui.circuit.powerVisual
 import com.circuitlab.app.ui.theme.LabColors
@@ -156,10 +160,13 @@ import kotlinx.coroutines.launch
 /**
  * 电路实验室 V5 布局契约：
  * - 56dp 顶栏（左退出玻璃胶囊键 + 标题/实验名 + 右五键玻璃连体胶囊
- *   撤销/重做/警示/AI/三点，警示无问题不占位、出现弹性扩容）+
+ *   撤销/重做/警示/AI/三点，警示常驻：没问题绿色对勾、有真故障
+ *   变警示+数量角标；搭建中状态不报问题）+
  *   画布铺满剩余空间（≥65%）+ 64dp 底部玻璃连体胶囊操作栏
- *   （主胶囊预留由 MainActivity 外层处理）；顶栏/右下键均弹性按压
- *   （按下压缩 0.92、松手回弹微过冲、松手立即触发）；
+ *   （主胶囊预留由 MainActivity 外层处理）；顶栏五键/退出/右下
+ *   两键/底部栏全部共用 GlassCapsuleBar 真透镜（跟手滑动、静止
+ *   90% 拖动弹簧扩大到调节值、松手缩回、点按弹性弹跳微过冲、
+ *   松手立即触发，每段触控 ≥44dp）；
  * - 工具箱/参数/导线/实验详情均为覆盖画布的 BottomSheet，打开不改变画布尺寸，
  *   参数 Sheet 三档 peek/half/full，打开时相机平移使选中元件在未遮挡区可见；
  * - 状态胶囊在画布顶部左上，右侧单行提示（≤24 字、3 秒淡出、带作用域
@@ -242,8 +249,11 @@ fun LabScreen(
     var hintState by remember { mutableStateOf<LabHint?>(null) }
     var hintToken by remember { mutableLongStateOf(0L) }
     var showLegend by remember { mutableStateOf(false) }
-    // AI 对话窗开关（顶栏 AI 标志触发，会话在 AiChatPanel 进程内保留）
+    // AI 对话窗开关（顶栏五键内唯一 AI 入口触发，会话在
+    // AiChatPanel 进程内保留）；点一次立即打开/关闭
     var aiChatOpen by remember { mutableStateOf(false) }
+    // 电路检查面板开关（顶栏警示段常驻触发，没问题也可点开看）
+    var diagnosticsOpen by remember { mutableStateOf(false) }
     var experimentName by remember(initialEditorJson) {
         mutableStateOf(
             restoredAutosave?.name
@@ -850,27 +860,26 @@ fun LabScreen(
             ) {
                 if (onExit != null) {
                     // 明确退出键：二级页回主页面（实验已自动保存，不丢失）。
-                    // 独立玻璃胶囊键，弹性按压（按下压缩、松手回弹微过冲，
-                    // 松手立即触发不等动画），与右侧五键连体胶囊同高同材质。
-                    GlassCapsulePillButton(
-                        onClick = { onExit() },
-                        contentDescription = "退出实验室"
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = null,
-                            tint = LabColors.TextPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(2.dp))
-                        Text(
-                            "退出",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = LabColors.TextPrimary,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
-                    }
+                    // 单段玻璃胶囊（与五键/底部栏同 GlassCapsuleBar
+                    // 真透镜：按下透镜扩大、点按弹性弹跳、松手立即
+                    // 触发），78×50dp 触控。
+                    GlassIconCapsule(
+                        segments = listOf(
+                            GlassIconSegment(
+                                icon = GlassActionIcon.EXIT,
+                                contentDescription = "退出实验室",
+                                label = "退出",
+                                widthDp = 78
+                            )
+                        ),
+                        onSelect = {
+                            runCatching { onExit() }
+                                .onFailure {
+                                    CrashLog.record(context, "LabScreen.exit", it)
+                                }
+                        },
+                        modifier = Modifier.width(78.dp).height(50.dp)
+                    )
                 }
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -890,60 +899,140 @@ fun LabScreen(
                             .padding(vertical = 2.dp)
                     )
                 }
-                // 右上五键玻璃连体胶囊（袁总指定排布：撤销/重做/警示/AI/
-                // 三点）：每段 44dp 弹性按压（按下压缩、松手回弹微过冲、
-                // 松手立即触发）。警示无问题时不占位，出现时段宽弹簧
-                // 扩容、胶囊向左弹性变宽（右端 AI/三点不动，标题区
-                // weight+省略吸收；五键全占时胶囊 226dp，比旧独立圆钮
-                // 加间距更窄，标题不被过分挤压）。AI 常驻，点开画布
-                // 左下小对话窗；三点溢出菜单打开时段高亮。
-                GlassCapsule {
-                    // historyTick 只作失效信号读入（不用 key() 重挂载，
-                    // 否则撤销/重做松手回弹动画会被重挂载截断）
-                    val canUndo = remember(historyTick) { history.canUndo }
-                    val canRedo = remember(historyTick) { history.canRedo }
-                    TopBarIconSegment(
-                        Icons.AutoMirrored.Filled.Undo, "撤销", enabled = canUndo
-                    ) { undo() }
-                    TopBarIconSegment(
-                        Icons.AutoMirrored.Filled.Redo, "重做", enabled = canRedo,
-                        showDivider = true
-                    ) { redo() }
-                    // 电路问题警示号：有问题才出现并带数量角标，点开问题
-                    // 面板（Popup 锚定段下方，不参与顶栏布局）。点条目
-                    // 整组高亮、选中第一个并相机定位。
-                    CircuitDiagnosticsOverlay(
-                        circuit = circuit,
-                        solution = solution,
-                        inCapsule = true
-                    ) { issue ->
-                        diagnosticHighlightIds = issue.componentIds.toSet()
-                        issue.componentIds.firstOrNull()?.let { id ->
-                            selectedId = id
-                            selectedWireId = null
-                            focusSignal++
+                // 右上五键玻璃连体胶囊（袁总指定排布：撤销/重做/警示/
+                // AI/三点，常驻五段、段数恒定）：与底部操作栏共用
+                // GlassCapsuleBar 真透镜——滑动跟手、静止 90% 拖动
+                // 弹簧扩大到设置调节值、松手缩回，点按弹性弹跳
+                // 微过冲、松手按手指所在段立即触发；每段 44×50dp。
+                // 警示常驻：没问题绿色对勾，有真故障变警示三角+
+                // 数量角标（搭建中未接入/未闭合/无电源/开关断开
+                // 不报，见 CircuitDiagnostics）。AI 是全实验室唯一
+                // 入口，点一次立即开关对话窗。撤销/重做无历史时
+                // 置灰段松手不触发（透镜照常滑动）。
+                val canUndo = remember(historyTick) { history.canUndo }
+                val canRedo = remember(historyTick) { history.canRedo }
+                val diagnosticIssues = remember(circuit, solution) {
+                    runCatching { CircuitDiagnostics.diagnose(circuit, solution) }
+                        .onFailure {
+                            CrashLog.record(context, "LabScreen.diagnose", it)
                         }
-                    }
-                    LabAiChatButton(open = aiChatOpen, showDivider = true) {
-                        aiChatOpen = !aiChatOpen
-                    }
-                    TopBarIconSegment(
-                        Icons.Filled.MoreVert, "更多",
-                        active = showMoreMenu, showDivider = true
-                    ) { showMoreMenu = !showMoreMenu }
+                        .getOrDefault(emptyList())
                 }
-                // AI 对话窗覆盖层（子任务 H）：窗体锚定画布左下，避开
-                // 右上警示/右下按钮/底部操作栏；遮罩点画布空白收起
-                LabAiChatOverlay(
-                    open = aiChatOpen,
-                    onClose = { aiChatOpen = false },
-                    editor = editor,
-                    circuit = circuit,
-                    solution = solution,
-                    statusText = status.text,
-                    onOpenAiSettings = onOpenAiSettings,
-                    modifier = Modifier.fillMaxSize()
+                val diagBadge = diagnosticsBadgeState(diagnosticIssues)
+                val diagColor = diagnosticsSeverityColor(diagBadge.worstSeverity)
+                val accentInt by AppSettings.accentColors.collectAsState()
+                GlassIconCapsule(
+                    segments = listOf(
+                        GlassIconSegment(
+                            icon = GlassActionIcon.UNDO,
+                            contentDescription = "撤销",
+                            enabled = canUndo
+                        ),
+                        GlassIconSegment(
+                            icon = GlassActionIcon.REDO,
+                            contentDescription = "重做",
+                            enabled = canRedo
+                        ),
+                        GlassIconSegment(
+                            icon = if (diagBadge.hasFault) {
+                                GlassActionIcon.WARNING
+                            } else {
+                                GlassActionIcon.CHECK
+                            },
+                            contentDescription = diagBadge.description,
+                            active = diagnosticsOpen,
+                            activeColor = diagColor.toArgb(),
+                            iconTint = diagColor.toArgb(),
+                            badgeCount = diagBadge.count,
+                            badgeColor = diagColor.toArgb()
+                        ),
+                        GlassIconSegment(
+                            icon = GlassActionIcon.AI_SPARK,
+                            contentDescription = if (aiChatOpen) {
+                                "关闭 AI 对话"
+                            } else {
+                                "AI 问电路"
+                            },
+                            active = aiChatOpen,
+                            activeColor = accentInt,
+                            iconTint = accentInt
+                        ),
+                        GlassIconSegment(
+                            icon = GlassActionIcon.MORE_VERT,
+                            contentDescription = "更多",
+                            active = showMoreMenu
+                        )
+                    ),
+                    onSelect = { index ->
+                        // 松手立即触发（胶囊 performClick），异常只记
+                        // CrashLog 不闪退；三个覆盖层互斥打开防叠窗。
+                        runCatching {
+                            when (index) {
+                                0 -> undo()
+                                1 -> redo()
+                                2 -> {
+                                    diagnosticsOpen = !diagnosticsOpen
+                                    if (diagnosticsOpen) {
+                                        aiChatOpen = false
+                                        showMoreMenu = false
+                                    }
+                                }
+                                3 -> {
+                                    aiChatOpen = !aiChatOpen
+                                    if (aiChatOpen) {
+                                        diagnosticsOpen = false
+                                        showMoreMenu = false
+                                    }
+                                }
+                                4 -> {
+                                    showMoreMenu = !showMoreMenu
+                                    if (showMoreMenu) {
+                                        diagnosticsOpen = false
+                                        aiChatOpen = false
+                                    }
+                                }
+                            }
+                        }.onFailure {
+                            CrashLog.record(context, "LabScreen.topBar.$index", it)
+                        }
+                    },
+                    modifier = Modifier.width(220.dp).height(50.dp)
                 )
+                // 电路检查面板：Popup 锚在顶栏下方右端，不参与顶栏
+                // 布局、不挤画布；点条目整组高亮+选中第一个+定位。
+                if (diagnosticsOpen) {
+                    val densityPx = LocalDensity.current
+                    Popup(
+                        alignment = Alignment.TopEnd,
+                        offset = IntOffset(
+                            with(densityPx) { (-12).dp.roundToPx() },
+                            with(densityPx) { 60.dp.roundToPx() }
+                        ),
+                        onDismissRequest = { diagnosticsOpen = false },
+                        properties = PopupProperties(focusable = true)
+                    ) {
+                        CircuitDiagnosticsPanel(
+                            issues = diagnosticIssues,
+                            onDismiss = { diagnosticsOpen = false },
+                            onIssueClick = { issue ->
+                                diagnosticsOpen = false
+                                runCatching {
+                                    diagnosticHighlightIds =
+                                        issue.componentIds.toSet()
+                                    issue.componentIds.firstOrNull()?.let { id ->
+                                        selectedId = id
+                                        selectedWireId = null
+                                        focusSignal++
+                                    }
+                                }.onFailure {
+                                    CrashLog.record(
+                                        context, "LabScreen.diagnosticLocate", it
+                                    )
+                                }
+                            }
+                        )
+                    }
+                }
             }
 
             // ================= 画布：铺满剩余空间（≥65%） =================
@@ -1146,14 +1235,49 @@ fun LabScreen(
                         }
                     }
                 }
-                // 右下适应/网格两键玻璃连体胶囊（每段 44dp 弹性按压，
-                // 网格开启时段高亮；操作回显不再提示 L09，结果本身可见）
-                GlassCapsule(Modifier.align(Alignment.BottomEnd).padding(10.dp)) {
-                    CanvasIconButton("显示完整电路", active = false) { fitSignal++ }
-                    CanvasIconButton("网格", active = showGrid, showDivider = true) {
-                        showGrid = !showGrid
-                    }
-                }
+                // 右下适应/网格两键玻璃连体胶囊：与顶栏/底部栏同
+                // GlassCapsuleBar 真透镜（跟手滑动、静止 90% 拖动
+                // 扩大、松手缩回、点按弹性弹跳、松手立即触发），
+                // 每段 44×50dp；网格开启时段高亮。
+                GlassIconCapsule(
+                    segments = listOf(
+                        GlassIconSegment(
+                            icon = GlassActionIcon.FIT,
+                            contentDescription = "显示完整电路"
+                        ),
+                        GlassIconSegment(
+                            icon = GlassActionIcon.GRID,
+                            contentDescription = "网格",
+                            active = showGrid
+                        )
+                    ),
+                    onSelect = { index ->
+                        runCatching {
+                            if (index == 0) fitSignal++ else showGrid = !showGrid
+                        }.onFailure {
+                            CrashLog.record(context, "LabScreen.canvasBar.$index", it)
+                        }
+                    },
+                    modifier = Modifier.align(Alignment.BottomEnd)
+                        .padding(10.dp).width(88.dp).height(50.dp)
+                )
+
+                // AI 对话窗覆盖层：必须挂在画布 Box 内（fillMaxSize
+                // = 画布区，窗锚左下、底部操作栏之上，遮罩点画布
+                // 空白收起）。V10 前误挂在 56dp 顶栏 Row 内被挤成
+                // 窄缝，是「两个星星/点一次没反应/闪退」的根因，
+                // 见 AiChatPanel 文件头。关闭时不挂载遮罩，不挡
+                // 画布放置/拖动。
+                LabAiChatOverlay(
+                    open = aiChatOpen,
+                    onClose = { aiChatOpen = false },
+                    editor = editor,
+                    circuit = circuit,
+                    solution = solution,
+                    statusText = status.text,
+                    onOpenAiSettings = onOpenAiSettings,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
 
             // ================= 底部玻璃操作栏（4.6，关闭 L10） =================
@@ -2584,15 +2708,15 @@ private fun ReadingsTable(
                     }
                 }
             }
-            if (solution.fault != CircuitFault.NONE) {
+            // 只报真故障：断路/无电源是搭建中状态，不在这里 nag
+            if (solution.fault == CircuitFault.SHORT_CIRCUIT ||
+                solution.fault == CircuitFault.UNSUPPORTED
+            ) {
                 Spacer(Modifier.height(8.dp))
                 Text(
                     when (solution.fault) {
                         CircuitFault.SHORT_CIRCUIT -> "⚠ 短路：${solution.message}"
-                        CircuitFault.OPEN_CIRCUIT -> "断路：${solution.message}"
-                        CircuitFault.NO_POWER_SOURCE -> "尚无电源：请先添加电源，再连接成闭合回路。"
-                        CircuitFault.UNSUPPORTED -> "无法求解：${solution.message}"
-                        else -> ""
+                        else -> "无法求解：${solution.message}"
                     },
                     color = if (solution.fault == CircuitFault.SHORT_CIRCUIT) {
                         LabColors.Danger
@@ -3080,59 +3204,6 @@ private fun CoachMarkOverlay(
                 LabChip(if (step >= COACH_STEPS.lastIndex) "开始实验" else "下一步") {
                     onNext()
                 }
-            }
-        }
-    }
-}
-
-// ==================== 画布图标按钮 ====================
-
-/**
- * 画布右下胶囊段按钮：44dp 触控、弹性按压，图标手绘
- * （适应=四角框，网格=井字线）；[active] 时青蓝段底+描边高亮。
- */
-@Composable
-private fun CanvasIconButton(
-    description: String,
-    active: Boolean,
-    showDivider: Boolean = false,
-    onClick: () -> Unit
-) {
-    GlassCapsuleSegment(
-        onClick = onClick,
-        active = active,
-        activeColor = Tokens.Colors.Selected,
-        showDivider = showDivider,
-        contentDescription = description
-    ) {
-        val tint = if (active) Tokens.Colors.Selected else LabColors.TextPrimary
-        Canvas(Modifier.size(22.dp)) {
-            val w = 2.dp.toPx()
-            if (description == "网格") {
-                val step = size.width / 3f
-                for (i in 1..2) {
-                    drawLine(tint, Offset(step * i, 2.dp.toPx()), Offset(step * i, size.height - 2.dp.toPx()), w, StrokeCap.Round)
-                    drawLine(tint, Offset(2.dp.toPx(), step * i), Offset(size.width - 2.dp.toPx(), step * i), w, StrokeCap.Round)
-                }
-                drawRect(
-                    tint,
-                    Offset(2.dp.toPx(), 2.dp.toPx()),
-                    Size(size.width - 4.dp.toPx(), size.height - 4.dp.toPx()),
-                    style = Stroke(w)
-                )
-            } else {
-                // 适应：四角取景框
-                val len = 7.dp.toPx()
-                val l = 2.dp.toPx(); val t = 2.dp.toPx()
-                val r = size.width - 2.dp.toPx(); val b = size.height - 2.dp.toPx()
-                drawLine(tint, Offset(l, t + len), Offset(l, t), w, StrokeCap.Round)
-                drawLine(tint, Offset(l, t), Offset(l + len, t), w, StrokeCap.Round)
-                drawLine(tint, Offset(r - len, t), Offset(r, t), w, StrokeCap.Round)
-                drawLine(tint, Offset(r, t), Offset(r, t + len), w, StrokeCap.Round)
-                drawLine(tint, Offset(r, b - len), Offset(r, b), w, StrokeCap.Round)
-                drawLine(tint, Offset(r, b), Offset(r - len, b), w, StrokeCap.Round)
-                drawLine(tint, Offset(l + len, b), Offset(l, b), w, StrokeCap.Round)
-                drawLine(tint, Offset(l, b), Offset(l, b - len), w, StrokeCap.Round)
             }
         }
     }
@@ -4292,9 +4363,15 @@ private fun ToolIcon(type: ComponentType, accent: Color, modifier: Modifier = Mo
 
 private data class LabStatus(val text: String, val color: Color)
 
-/** 真实电路状态：由连接关系 + 引擎求解共同决定，不做预设。 */
+/**
+ * 真实电路状态：由连接关系 + 引擎求解共同决定，不做预设。
+ * V10 澄清：还没连完整/无电源/刚放一个元件是搭建过程必然状态，
+ * 状态胶囊不报「未连接完整/尚无电源」这类废话——空画布不显示
+ * 胶囊（空文案），搭建中只安静显示「未通电」；只有真状态才
+ * 出声：短路、通电功率、开关断开、已连接未通电。
+ */
 private fun circuitStatus(editor: EditorState, solution: CircuitSolution): LabStatus {
-    if (editor.components.isEmpty()) return LabStatus("未连接完整", LabColors.TextTertiary)
+    if (editor.components.isEmpty()) return LabStatus("", LabColors.TextTertiary)
     if (solution.fault == CircuitFault.SHORT_CIRCUIT) {
         return LabStatus("⚠ 短路", LabColors.Danger)
     }
@@ -4310,16 +4387,14 @@ private fun circuitStatus(editor: EditorState, solution: CircuitSolution): LabSt
             LabColors.Primary
         )
     }
-    if (editor.components.none { it.type.isSource }) {
-        return LabStatus("尚无电源", LabColors.TextSecondary)
-    }
     val openSwitch = editor.components.any {
         it.type == ComponentType.SWITCH && !it.closed
     }
-    val unconnected = editor.unconnectedTerminals().size
+    val unconnected = runCatching { editor.unconnectedTerminals().size }
+        .getOrDefault(0)
     return when {
-        openSwitch && unconnected == 0 -> LabStatus("断开 · 开关未闭合", Tokens.Colors.WireIdle)
-        unconnected > 0 -> LabStatus("未连接完整 · $unconnected 个端子未连接", Tokens.Colors.WireIdle)
+        unconnected > 0 || editor.components.none { it.type.isSource } ->
+            LabStatus("未通电", LabColors.TextSecondary)
         openSwitch -> LabStatus("断开 · 开关未闭合", Tokens.Colors.WireIdle)
         else -> LabStatus("已连接 · 未通电", LabColors.Secondary)
     }
@@ -4396,6 +4471,7 @@ private fun LegendSwatch(index: Int) {
 
 @Composable
 private fun StatusPill(status: LabStatus) {
+    if (status.text.isBlank()) return // 空画布不刷存在感
     val shape = RoundedCornerShape(999.dp)
     Box(
         Modifier.widthIn(max = 170.dp).clip(shape)
@@ -4410,35 +4486,6 @@ private fun StatusPill(status: LabStatus) {
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-/**
- * 顶栏玻璃连体胶囊内图标段（撤销/重做/三点）：44dp 弹性按压；
- * 禁用态（无历史）图标弱化但仍在玻璃胶囊内、不响应按压；
- * [active] 为溢出菜单打开态段高亮。
- */
-@Composable
-private fun TopBarIconSegment(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    description: String,
-    enabled: Boolean = true,
-    active: Boolean = false,
-    showDivider: Boolean = false,
-    onClick: () -> Unit
-) {
-    GlassCapsuleSegment(
-        onClick = onClick,
-        enabled = enabled,
-        active = active,
-        showDivider = showDivider,
-        contentDescription = description
-    ) {
-        Icon(
-            icon, contentDescription = null,
-            tint = if (enabled) LabColors.TextPrimary else LabColors.TextTertiary,
-            modifier = Modifier.size(20.dp)
         )
     }
 }

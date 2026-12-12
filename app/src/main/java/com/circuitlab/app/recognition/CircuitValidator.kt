@@ -52,11 +52,21 @@ object CircuitValidator {
         problemText: String = ""
     ): Result {
         val uncertainties = mutableListOf<String>()
-        var comps = dedupe(components, uncertainties)
+        // 标号先归一（R₁/r1/电阻R1 -> R1），去重/数值提取才对得上号；
+        // 再修重复/缺失标号与 id-label 互换，多开关多电阻不混号。
+        var comps = components.map {
+            it.copy(
+                id = normalizeLabelText(it.id),
+                label = normalizeLabelText(it.label)
+            )
+        }
+        comps = dedupe(comps, uncertainties)
         comps = removeSelfLoops(comps, uncertainties)
+        comps = fixLabels(comps, uncertainties)
         // 数值先补齐：0Ω 电阻会让后面的短路检测误报零电阻通路。
         val text = normalizeText((knownConditions + problemText).joinToString("；"))
         comps = fillMissingValues(comps, text, uncertainties)
+        checkValueSanity(comps, uncertainties)
         val fixed = fixSeriesVoltmeters(comps, groundNodeId, uncertainties)
         comps = fixed.first
         var ground = fixed.second
@@ -64,6 +74,7 @@ object CircuitValidator {
         comps = dedupe(comps, uncertainties)
         comps = removeSelfLoops(comps, uncertainties)
         comps = removeShortingWires(comps, uncertainties)
+        checkSwitchStates(comps, uncertainties)
         val flaggedAmmeters = checkAmmeterParallel(comps, uncertainties)
         checkShortPaths(comps, flaggedAmmeters, uncertainties)
         checkIsolatedDanglingOpen(comps, uncertainties)
@@ -117,13 +128,258 @@ object CircuitValidator {
         return out
     }
 
+    // ==================== 标号归一 / 重复 / 缺失修正 ====================
+
+    private val canonicalLabel = Regex("""[A-Za-z]+\d*""")
+    private val genericPrefixedLabel = Regex(
+        """(?:电阻|开关|电流表|电压表|灯泡|小灯泡|滑动变阻器|变阻器|电源)\s*([A-Za-z]\d*)"""
+    )
+
+    /**
+     * 标号文本归一：下标/全角/空格统一（R₁、Ｒ １ -> R1），
+     * 「电阻R1/开关S1」抽成 R1/S1，纯字母数字标号大写（s1 -> S1）。
+     * 中文通用名（电源/电阻）原样保留。
+     */
+    internal fun normalizeLabelText(raw: String): String {
+        val s = normalizeText(raw).trim()
+        if (s.isEmpty()) return s
+        genericPrefixedLabel.matchEntire(s)?.let {
+            return it.groupValues[1].uppercase()
+        }
+        val compact = s.replace(Regex("""\s+"""), "")
+        return if (canonicalLabel.matches(compact)) {
+            compact.uppercase()
+        } else {
+            s
+        }
+    }
+
+    private fun labelFamily(type: ComponentType): String? = when (type) {
+        ComponentType.RESISTOR, ComponentType.RHEOSTAT,
+        ComponentType.RESISTANCE_BOX -> "R"
+        ComponentType.SWITCH, ComponentType.SPDT_SWITCH -> "S"
+        ComponentType.AMMETER -> "A"
+        ComponentType.VOLTMETER -> "V"
+        ComponentType.LAMP -> "L"
+        else -> null
+    }
+
+    /**
+     * 标号修正（只改名字不改连接，凡暂记必点名 + 压低 confidence）：
+     * 1. id 与 label 都是规范标号却不一致（如 id=R2、label=R1）：
+     *    label 未被占用时 id 改随 label；label 正是另一元件的 id 时
+     *    疑似两标号互换，只点名请核对、不擅自对调连接。
+     * 2. 重复 id 改名（引擎结果按 id 索引，重复会互相覆盖）。
+     * 3. 重复标号（两个 R1 / 两个 S1）：后一个暂记 R1-2 请核对，
+     *    避免核对界面上两个同名元件分不清。
+     * 4. 标号缺失/只有通用名且同类多个：按家族暂记未占用编号
+     *    （电阻 R?、开关 S?），并使后续数值提取能按号对应。
+     */
+    private fun fixLabels(
+        components: List<CircuitComponent>,
+        uncertainties: MutableList<String>
+    ): List<CircuitComponent> {
+        var comps = components
+        // 1. id-label 不一致
+        val swapNoted = mutableSetOf<String>()
+        comps = comps.map { c ->
+            val label = c.label
+            if (!canonicalLabel.matches(label) ||
+                !canonicalLabel.matches(c.id) || c.id == label
+            ) {
+                c
+            } else if (comps.none { it !== c && it.id == label }) {
+                uncertainties += "元件标号「$label」与编号「${c.id}」不一致，" +
+                    "已按标号「$label」记录，请核对"
+                c.copy(id = label)
+            } else {
+                val pair = listOf(c.id, label).sorted().joinToString("/")
+                if (swapNoted.add(pair)) {
+                    uncertainties += "「${c.id}」与「$label」两个标号可能互换了位置，" +
+                        "请对照原图核对每个标号对应的元件"
+                }
+                c.copy(confidence = min(c.confidence, FILLED_CONFIDENCE_CAP))
+            }
+        }
+        // 2. 重复 id
+        val usedIds = mutableSetOf<String>()
+        comps = comps.map { c ->
+            if (usedIds.add(c.id)) {
+                c
+            } else {
+                var suffix = 2
+                while ("${c.id}-$suffix" in usedIds) suffix++
+                val newId = "${c.id}-$suffix"
+                usedIds += newId
+                uncertainties += "两个元件编号都是「${c.id}」，后一个已暂记为" +
+                    "「$newId」，请核对"
+                c.copy(id = newId, confidence = min(c.confidence, FILLED_CONFIDENCE_CAP))
+            }
+        }
+        // 3. 重复标号（通用名不算标号，多个「电阻」走第 4 步暂记编号）
+        val usedLabels = mutableSetOf<String>()
+        comps = comps.map { c ->
+            val label = c.label
+            if (label.isBlank() || label in genericLabels || usedLabels.add(label)) {
+                c
+            } else {
+                var suffix = 2
+                while ("$label-$suffix" in usedLabels) suffix++
+                val newLabel = "$label-$suffix"
+                usedLabels += newLabel
+                uncertainties += "两个元件都标为「$label」，后一个已暂记为" +
+                    "「$newLabel」，请对照原图核对标号"
+                c.copy(
+                    label = newLabel,
+                    confidence = min(c.confidence, FILLED_CONFIDENCE_CAP)
+                )
+            }
+        }
+        // 4. 缺失/通用标号暂记编号
+        val typeCounts = comps.groupingBy { it.type }.eachCount()
+        val taken = comps.map { it.label }.toMutableSet()
+        comps = comps.map { c ->
+            val family = labelFamily(c.type)
+            // C7 式标号是解析器给无标号元件的暂记名，同样按缺失处理
+            val needsLabel = c.label.isBlank() ||
+                Regex("""C\d+""").matches(c.label) ||
+                (c.label in genericLabels && (typeCounts[c.type] ?: 0) > 1)
+            if (family == null || !needsLabel) {
+                c
+            } else {
+                // 同类只有一个且家族无编号标号时用裸标号（S/A/V），
+                // 电阻/灯泡始终带编号便于按号提取数值（R1/L1）。
+                val bareFree = family !in taken &&
+                    (typeCounts[c.type] ?: 0) == 1 && family in setOf("S", "A", "V")
+                val assigned = if (bareFree) {
+                    family
+                } else {
+                    var n = 1
+                    while ("$family$n" in taken) n++
+                    "$family$n"
+                }
+                taken += assigned
+                uncertainties += "一个${typeDisplayName(c.type)}的标号未识别，" +
+                    "已暂记为「$assigned」，请对照原图核对"
+                c.copy(
+                    label = assigned,
+                    // id 若是无意义的 C1 式暂记名，同步改随标号便于核对
+                    id = if (Regex("""C\d+""").matches(c.id) &&
+                        comps.none { it !== c && it.id == assigned }
+                    ) {
+                        assigned
+                    } else {
+                        c.id
+                    },
+                    confidence = min(c.confidence, FILLED_CONFIDENCE_CAP)
+                )
+            }
+        }
+        return comps
+    }
+
+    private fun typeDisplayName(type: ComponentType): String = when (type) {
+        ComponentType.POWER_SOURCE -> "电源"
+        ComponentType.SWITCH -> "开关"
+        ComponentType.SPDT_SWITCH -> "单刀双掷开关"
+        ComponentType.RESISTOR -> "电阻"
+        ComponentType.LAMP -> "灯泡"
+        ComponentType.RHEOSTAT -> "滑动变阻器"
+        ComponentType.AMMETER -> "电流表"
+        ComponentType.VOLTMETER -> "电压表"
+        ComponentType.WIRE -> "导线"
+        ComponentType.MOTOR -> "电动机"
+        ComponentType.LED -> "发光二极管"
+        ComponentType.BELL -> "电铃"
+        ComponentType.BATTERY_PACK -> "电池组"
+        ComponentType.RESISTANCE_BOX -> "电阻箱"
+    }
+
+    /**
+     * 开关状态核对提示（不自动改接）：
+     * - 开关并联在负载两端：合上会把负载短接。图中确有此接法时合法，
+     *   但多开关识别最常见的错误正是把支路开关误写成并联，故点名确认。
+     * - 开关直接跨电源：合上即短路，点名确认。
+     * - 全部开关断开：电路不通，提醒逐只核对状态（含缺省暂按断开者）。
+     */
+    private fun checkSwitchStates(
+        components: List<CircuitComponent>,
+        uncertainties: MutableList<String>
+    ) {
+        val loads = components.filter {
+            it.type == ComponentType.RESISTOR || it.type == ComponentType.LAMP ||
+                it.type == ComponentType.RHEOSTAT || it.type == ComponentType.MOTOR ||
+                it.type == ComponentType.BELL || it.type == ComponentType.LED ||
+                it.type == ComponentType.RESISTANCE_BOX
+        }
+        val powers = components.filter {
+            it.type == ComponentType.POWER_SOURCE ||
+                it.type == ComponentType.BATTERY_PACK
+        }
+        val switches = components.filter { it.type == ComponentType.SWITCH }
+        for (s in switches) {
+            val nodes = setOf(s.nodeA, s.nodeB)
+            val load = loads.firstOrNull { setOf(it.nodeA, it.nodeB) == nodes }
+            when {
+                load != null -> uncertainties +=
+                    "开关「${displayName(s)}」并联在「${displayName(load)}」两端，" +
+                        "合上会把${displayName(load)}短接；支路开关通常与电阻串联，" +
+                        "请对照原图确认接法"
+                powers.any { setOf(it.nodeA, it.nodeB) == nodes } ->
+                    uncertainties +=
+                        "开关「${displayName(s)}」直接连接在电源两端，合上会造成短路，" +
+                            "请对照原图确认接法"
+            }
+        }
+        if (switches.isNotEmpty() && switches.none { it.closed }) {
+            uncertainties += "所有开关都处于断开状态，电路不通，" +
+                "请逐只核对开关的开合状态（刀闸抬起为断开、落下接触为闭合）"
+        }
+    }
+
+    /**
+     * 数值合理性核对（只提示不改值）：初中电路阻值/电压出现数量级
+     * 异常多为识别误读（如 10Ω 读成 10000Ω），点名请核对。
+     */
+    private fun checkValueSanity(
+        components: List<CircuitComponent>,
+        uncertainties: MutableList<String>
+    ) {
+        for (c in components) {
+            when (c.type) {
+                ComponentType.RESISTOR, ComponentType.RESISTANCE_BOX ->
+                    if (c.resistance > 10_000.0 ||
+                        (c.resistance > 0.0 && c.resistance < 0.1)
+                    ) {
+                        uncertainties += "「${displayName(c)}」的阻值" +
+                            "${fmt(c.resistance)}Ω 不太常见，请核对是否读错数量级"
+                    }
+                ComponentType.RHEOSTAT ->
+                    if (c.maxResistance > 10_000.0) {
+                        uncertainties += "「${displayName(c)}」的最大阻值" +
+                            "${fmt(c.maxResistance)}Ω 不太常见，请核对铭牌数值"
+                    }
+                ComponentType.POWER_SOURCE ->
+                    if (c.voltage > 36.0) {
+                        uncertainties += "电源电压${fmt(c.voltage)}V 高于初中实验常用范围，" +
+                            "请核对"
+                    }
+                else -> Unit
+            }
+        }
+    }
+
     // ==================== 数值提取 / 默认 ====================
 
     private fun fillMissingValues(
         components: List<CircuitComponent>,
         text: String,
         uncertainties: MutableList<String>
-    ): List<CircuitComponent> = components.map { c ->
+    ): List<CircuitComponent> {
+        // 「R1、R2阻值分别为10Ω、20Ω」式数值表先按标号顺序对应好，
+        // 逐个提取时取用，避免 R1/R2 数值互抢。
+        val respectively = respectivelyResistorValues(text, components)
+        return components.map { c ->
         val notes = mutableListOf<String>()
         var filled = c
         when (c.type) {
@@ -138,7 +394,11 @@ object CircuitValidator {
                 filled = c.copy(voltage = v)
             }
             ComponentType.RESISTOR -> if (c.resistance <= 0.0 || c.resistance.isNaN()) {
-                val extracted = extractLabelValue(text, labelCandidates(c), OHM)
+                // 「分别为」数值表优先：逐个提取会把表头第一个数值
+                // 误配给最后一个标号（如 R3 抢到 10Ω）
+                val extracted = respectively[c.id]
+                    ?: extractLabelValue(text, labelCandidates(c), OHM)
+                    ?: extractSharedResistorValue(text)
                     ?: genericResistorValue(text, components)
                 val r = extracted ?: DEFAULT_RESISTANCE
                 notes += if (extracted != null) {
@@ -238,6 +498,7 @@ object CircuitValidator {
             uncertainties += "${displayName(c)}图中未标出，已暂按" +
                 notes.joinToString("、") + "，可在核对区直接修改"
             filled.copy(confidence = min(filled.confidence, FILLED_CONFIDENCE_CAP))
+        }
         }
     }
 
@@ -345,6 +606,55 @@ object CircuitValidator {
             text,
             listOf(Regex("""(?:定值)?电阻$GAP{0,6}?$NUM$OHM"""))
         )
+    }
+
+    /** 「阻值均为10Ω/都是20Ω」式共同阻值：多个电阻共用同一数值时提取。 */
+    private fun extractSharedResistorValue(text: String): Double? {
+        if (text.isBlank()) return null
+        return firstMatch(
+            text,
+            listOf(Regex("""(?:均为|都是|都为|同为|皆为)\s*$NUM$OHM"""))
+        )
+    }
+
+    /**
+     * 「R1、R2、R3的阻值分别为10Ω、20Ω、30Ω」式数值表：按电阻标号
+     * 数字顺序与数值表顺序对应。数值个数与电阻总数相等时按全体顺序
+     * 对应（只补缺失者）；与缺失电阻数相等时按缺失者顺序对应；
+     * 两者都不等则不猜，返回空表走各自提取/默认。
+     */
+    private fun respectivelyResistorValues(
+        text: String,
+        components: List<CircuitComponent>
+    ): Map<String, Double> {
+        if (text.isBlank()) return emptyMap()
+        val marker = Regex("""分别(?:为|是)""").find(text) ?: return emptyMap()
+        val segment = text.substring(marker.range.last + 1)
+            .takeWhile { it != '。' && it != '；' && it != ';' && it != '\n' }
+            .take(60)
+        if (!segment.contains('Ω') && !segment.contains('欧')) return emptyMap()
+        val values = Regex(NUM).findAll(segment)
+            .mapNotNull { it.groupValues[1].toDoubleOrNull() }
+            .filter { it > 0.0 }
+            .toList()
+        if (values.size < 2) return emptyMap()
+        fun labelNumber(c: CircuitComponent): Int =
+            Regex("""\d+""").find(c.label)?.value?.toIntOrNull() ?: Int.MAX_VALUE
+        val resistors = components
+            .filter { it.type == ComponentType.RESISTOR }
+            .sortedWith(compareBy({ labelNumber(it) }, { it.label }))
+        val missing = resistors.filter {
+            it.resistance <= 0.0 || it.resistance.isNaN()
+        }
+        if (missing.isEmpty()) return emptyMap()
+        return when {
+            values.size == resistors.size -> resistors.zip(values)
+                .filter { (c, _) -> c in missing }
+                .associate { (c, v) -> c.id to v }
+            values.size == missing.size -> missing.zip(values)
+                .associate { (c, v) -> c.id to v }
+            else -> emptyMap()
+        }
     }
 
     private fun extractRheostatMax(text: String, labels: List<String>): Double? {

@@ -42,8 +42,15 @@ import androidx.compose.ui.unit.dp
 import com.circuitlab.app.ui.perf.FrameRateManager
 
 /**
- * Compose 玻璃连体胶囊 + 弹性按键段（实验室顶栏五键 / 画布右下两键 /
- * 退出键共用）。
+ * Compose 玻璃连体胶囊 + 弹性按键段（轻量兜底组件）。
+ *
+ * V10 任务B：实验室顶栏五键 / 右下两键 / 退出键已全部改走
+ * GlassWidgets.GlassIconCapsule（与底部栏共用 GlassCapsuleBar
+ * 真透镜：跟手滑动、静止 90% 拖动扩大、松手缩回），不再用本
+ * 组件——袁总实机反馈本组件「只有背景、滑块没有、点击动效
+ * 没有」属实：它只有渐变背景+高光边与 0.92 压缩，没有透镜。
+ * 本文件保留作无需透镜场景的轻量玻璃段，勿再拿它冒充实验室
+ * 玻璃键。
  *
  * 材质与 [GlassCapsuleBar] 的兜底档（drawFallbackGlass/drawCanvasRim）
  * 同配方：88% 墨蓝纵向渐变底（#2E3D57→#141E30）、对角高光边
@@ -237,7 +244,7 @@ fun GlassCapsuleSegment(
                     val fraction = pressFraction(scale.value)
                     val inset = 2.dp.toPx()
                     val corner = CornerRadius(size.minDimension / 2f - inset)
-                    val fillAlpha = (if (active) 0.20f else 0f) + 0.16f * fraction
+                    val fillAlpha = (if (active) 0.20f else 0f) + 0.24f * fraction
                     if (fillAlpha > 0f) {
                         drawRoundRect(
                             color = (if (active) activeColor else Color.White)
@@ -251,6 +258,25 @@ fun GlassCapsuleSegment(
                         active -> activeColor.copy(alpha = 0.85f)
                         fraction > 0f -> Color.White.copy(alpha = 0.28f * fraction)
                         else -> null
+                    }
+                    if (fraction > 0f) {
+                        // 按压透镜式反光：上半部柔光随压缩程度提亮
+                        drawRoundRect(
+                            brush = Brush.verticalGradient(
+                                listOf(
+                                    Color.White.copy(alpha = 0.22f * fraction),
+                                    Color.Transparent
+                                ),
+                                startY = inset,
+                                endY = size.height / 2f
+                            ),
+                            topLeft = Offset(inset, inset),
+                            size = Size(
+                                size.width - inset * 2,
+                                size.height / 2f - inset
+                            ),
+                            cornerRadius = corner
+                        )
                     }
                     if (borderColor != null) {
                         drawRoundRect(

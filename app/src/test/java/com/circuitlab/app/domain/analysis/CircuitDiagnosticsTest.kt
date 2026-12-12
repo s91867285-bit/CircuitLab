@@ -11,9 +11,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 电路运行时诊断离线测试：结构判断（短路/断路/电表接法/孤立/悬空）不依赖
- * 求解结果，过载/LED 反接用真实引擎求解结果。正常电路必须无问题，
- * 开关断开只能是提示级。
+ * 电路运行时诊断离线测试（V10 任务B）：只报真故障——短路/电表接错/
+ * 用电器被绕过/过载/LED 接反；搭建中必然状态（空画布、单元件、
+ * 未接入、悬空、回路未闭合、无电源、开关断开）一律无警示。
+ * 文案大白话：一句话问题 + 一句话怎么办。
  */
 class CircuitDiagnosticsTest {
 
@@ -59,18 +60,52 @@ class CircuitDiagnosticsTest {
         )
     }
 
-    /** 开关断开是唯一问题时也显示，但只能是提示级，不叠加断路报错。 */
-    @Test fun switchOpenIsHintOnly() {
+    /** 开关断开是正常状态，不算问题、无警示。 */
+    @Test fun switchOpenIsNotAProblem() {
         val c = circuit(
             power(),
             comp("S1", ComponentType.SWITCH, "pos", "n1", closed = false),
             comp("R1", ComponentType.RESISTOR, "n1", "gnd", resistance = 10.0)
         )
         val issues = CircuitDiagnostics.diagnose(c, engine.solve(c))
-        assertEquals(listOf(DiagnosticKind.SWITCH_OPEN), kinds(issues))
-        assertEquals(DiagnosticSeverity.HINT, issues[0].severity)
-        assertEquals(listOf("S1"), issues[0].componentIds)
-        assertTrue(issues[0].detail.contains("不是故障"))
+        assertTrue("开关断开不应报问题: $issues", issues.isEmpty())
+    }
+
+    /** 刚放一个元件（还没接线）不报「未接入电路」——搭建必然状态。 */
+    @Test fun singleComponentIsNotAProblem() {
+        val singles = listOf(
+            circuit(comp("L1", ComponentType.LAMP, "x1", "x2", resistance = 12.0)),
+            circuit(power()),
+            circuit(comp("R1", ComponentType.RESISTOR, "x1", "x2", resistance = 10.0)),
+            circuit(comp("S1", ComponentType.SWITCH, "x1", "x2", closed = false)),
+            circuit(comp("V1", ComponentType.VOLTMETER, "x1", "x2")),
+            circuit(comp("A1", ComponentType.AMMETER, "x1", "x2"))
+        )
+        for (c in singles) {
+            val issues = CircuitDiagnostics.diagnose(c, engine.solve(c))
+            assertTrue("单元件不应报问题: $issues", issues.isEmpty())
+        }
+    }
+
+    /** 搭建中：连了一半的链、无电源的闭合环，都不报问题。 */
+    @Test fun buildingInProgressIsNotAProblem() {
+        val halfBuilt = circuit(
+            power(),
+            comp("S1", ComponentType.SWITCH, "pos", "n1"),
+            comp("R1", ComponentType.RESISTOR, "n1", "n2", resistance = 10.0)
+            // R1 另一端还没连回负极：正在搭建
+        )
+        assertTrue(
+            CircuitDiagnostics.diagnose(halfBuilt, engine.solve(halfBuilt)).isEmpty()
+        )
+        val noSource = circuit(
+            comp("R1", ComponentType.RESISTOR, "n1", "n2", resistance = 10.0),
+            comp("R2", ComponentType.RESISTOR, "n2", "n1", resistance = 20.0)
+        )
+        assertTrue(
+            "无电源不应报问题",
+            CircuitDiagnostics.diagnose(noSource, engine.solve(noSource)).isEmpty()
+        )
     }
 
     /** 短路：开关+电流表+导线构成零电阻通路，点名整条通路。 */
@@ -88,7 +123,10 @@ class CircuitDiagnosticsTest {
         assertEquals(DiagnosticSeverity.ERROR, short!!.severity)
         assertTrue(short.componentIds.containsAll(listOf("S1", "A1", "W1")))
         assertTrue(short.detail.contains("S1") && short.detail.contains("A1"))
-        assertTrue(short.solution.isNotBlank())
+        // 一眼懂：标题点明短路，怎么办第一步断开开关
+        assertEquals("短路了", short.title)
+        assertTrue(short.detail.contains("电流会太大"))
+        assertTrue(short.solution.contains("断开开关"))
     }
 
     /** 电源正负极连到同一点（实验室导线直接跨电源）单独报电源被短接。 */
@@ -111,20 +149,17 @@ class CircuitDiagnosticsTest {
         assertTrue(kinds(issues).contains(DiagnosticKind.SHORT_CIRCUIT))
     }
 
-    /** 断路：电阻一端悬空，悬空点名 + 主回路不闭合。 */
-    @Test fun danglingTerminalAndOpenCircuit() {
+    /** 电阻一端还没连上（回路未闭合）是搭建中，不报问题。 */
+    @Test fun danglingTerminalAndOpenCircuitAreNotProblems() {
         val c = circuit(
             power(),
             comp("R1", ComponentType.RESISTOR, "pos", "mid", resistance = 10.0)
         )
         val issues = CircuitDiagnostics.diagnose(c, engine.solve(c))
-        assertTrue(kinds(issues).contains(DiagnosticKind.DANGLING_TERMINAL))
-        val open = issues.firstOrNull { it.kind == DiagnosticKind.OPEN_CIRCUIT }
-        assertTrue("应报主回路不闭合: $issues", open != null)
-        assertTrue(open!!.detail.contains("R1"))
+        assertTrue("未连完整不应报问题: $issues", issues.isEmpty())
     }
 
-    /** 电压表串联：报电压表串联，不再叠加主回路不闭合。 */
+    /** 电压表串联是真故障，要报；文案大白话。 */
     @Test fun voltmeterInSeries() {
         val c = circuit(
             power(),
@@ -133,10 +168,11 @@ class CircuitDiagnosticsTest {
         )
         val issues = CircuitDiagnostics.diagnose(c, engine.solve(c))
         assertTrue(kinds(issues).contains(DiagnosticKind.VOLTMETER_SERIES))
-        assertFalse(kinds(issues).contains(DiagnosticKind.OPEN_CIRCUIT))
         val issue = issues.first { it.kind == DiagnosticKind.VOLTMETER_SERIES }
         assertEquals(listOf("V1"), issue.componentIds)
+        assertTrue(issue.title.contains("接错了"))
         assertTrue(issue.solution.contains("并联"))
+        assertFalse(issue.detail.contains("内阻"))
     }
 
     /** 电压表直接并联在电源两端是合法接法，不报串联/断路。 */
@@ -253,28 +289,19 @@ class CircuitDiagnosticsTest {
         assertTrue(issue!!.detail.contains("铭牌"))
     }
 
-    /** 孤立元件：正常回路外多放一个没接线的电阻。 */
-    @Test fun isolatedComponent() {
+    /** 正常回路外多放一个没接线的电阻：还没接入是搭建状态，不报。 */
+    @Test fun isolatedComponentIsNotAProblem() {
         val c = circuit(
             power(),
             comp("R1", ComponentType.RESISTOR, "pos", "gnd", resistance = 10.0),
             comp("R2", ComponentType.RESISTOR, "x1", "x2", resistance = 10.0)
         )
         val issues = CircuitDiagnostics.diagnose(c, engine.solve(c))
-        val issue = issues.firstOrNull { it.kind == DiagnosticKind.ISOLATED }
-        assertTrue("应报孤立元件: $issues", issue != null)
-        assertEquals(listOf("R2"), issue!!.componentIds)
-        // 孤立元件不再叠加悬空条目
-        assertFalse(
-            issues.any {
-                it.kind == DiagnosticKind.DANGLING_TERMINAL &&
-                    it.componentIds.contains("R2")
-            }
-        )
+        assertTrue("未接入的元件不应报问题: $issues", issues.isEmpty())
     }
 
-    /** 浮空子电路（电阻+电压表并联但没接进主回路）整组算未接入。 */
-    @Test fun floatingSubcircuitIsIsolated() {
+    /** 还没接进主回路的一组元件（搭建中）不报问题。 */
+    @Test fun floatingSubcircuitIsNotAProblem() {
         val c = circuit(
             power(),
             comp("R1", ComponentType.RESISTOR, "pos", "gnd", resistance = 10.0),
@@ -282,9 +309,7 @@ class CircuitDiagnosticsTest {
             comp("V1", ComponentType.VOLTMETER, "x1", "x2")
         )
         val issues = CircuitDiagnostics.diagnose(c, engine.solve(c))
-        val isolatedIds = issues.filter { it.kind == DiagnosticKind.ISOLATED }
-            .flatMap { it.componentIds }
-        assertTrue(isolatedIds.containsAll(listOf("R2", "V1")))
+        assertTrue("未接入的一组元件不应报问题: $issues", issues.isEmpty())
     }
 
     /** LED 反接不亮；正接+限流电阻正常无问题。 */
@@ -312,7 +337,7 @@ class CircuitDiagnosticsTest {
         assertTrue("LED 正接限流不应报问题: $forwardIssues", forwardIssues.isEmpty())
     }
 
-    /** 单刀双掷：接通已接线的一路正常；拨到没接线的一路报悬空/断路。 */
+    /** 单刀双掷：接通已接线的一路正常；拨到没接线的一路也不报（未连完整）。 */
     @Test fun spdtSwitchPositions() {
         fun spdt(position: Int) = CircuitComponent(
             "S1", ComponentType.SPDT_SWITCH, "pos", "mid", label = "S1",
@@ -330,8 +355,7 @@ class CircuitDiagnosticsTest {
             comp("R1", ComponentType.RESISTOR, "mid", "gnd", resistance = 10.0)
         )
         val deadIssues = CircuitDiagnostics.diagnose(dead, engine.solve(dead))
-        assertTrue(kinds(deadIssues).contains(DiagnosticKind.DANGLING_TERMINAL))
-        assertTrue(kinds(deadIssues).contains(DiagnosticKind.OPEN_CIRCUIT))
+        assertTrue("拨到未接线一路不应报问题: $deadIssues", deadIssues.isEmpty())
     }
 
     /** 电池组+电动机正常电路无问题（新元件适配）。 */
@@ -347,17 +371,17 @@ class CircuitDiagnosticsTest {
         assertTrue("电池组带电动机不应报问题: $issues", issues.isEmpty())
     }
 
-    /** 闭合回路但没有电源。 */
-    @Test fun noPowerSource() {
+    /** 闭合回路但还没有电源：搭建中，不报问题。 */
+    @Test fun noPowerSourceIsNotAProblem() {
         val c = circuit(
             comp("R1", ComponentType.RESISTOR, "n1", "n2", resistance = 10.0),
             comp("R2", ComponentType.RESISTOR, "n2", "n1", resistance = 20.0)
         )
         val issues = CircuitDiagnostics.diagnose(c, engine.solve(c))
-        assertEquals(listOf(DiagnosticKind.NO_POWER_SOURCE), kinds(issues))
+        assertTrue("无电源不应报问题: $issues", issues.isEmpty())
     }
 
-    /** 每条问题都必须有标题/说明/解决办法，且严重排在提示前面。 */
+    /** 每条真故障都必须有标题/说明/怎么办，只含真故障种类，严重排前面。 */
     @Test fun issuesAreCompleteAndSorted() {
         val c = circuit(
             power(),
@@ -371,6 +395,13 @@ class CircuitDiagnosticsTest {
             assertTrue(issue.title.isNotBlank())
             assertTrue(issue.detail.isNotBlank())
             assertTrue(issue.solution.isNotBlank())
+            // 只报真故障：搭建中种类与 nag 文案绝不出现
+            assertTrue(issue.kind in DIAGNOSTIC_FAULT_KINDS)
+            val text = issue.title + issue.detail + issue.solution
+            assertFalse(text.contains("未接入"))
+            assertFalse(text.contains("未连接完整"))
+            assertFalse(text.contains("孤立"))
+            assertFalse(text.contains("悬空"))
         }
         val severities = issues.map { it.severity.ordinal }
         assertEquals(severities.sorted(), severities)

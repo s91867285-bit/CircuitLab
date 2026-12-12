@@ -83,6 +83,7 @@ import com.circuitlab.app.domain.model.CircuitNode
 import com.circuitlab.app.domain.model.ComponentType
 import com.circuitlab.app.recognition.AiCircuitParser
 import com.circuitlab.app.recognition.OcrEngine
+import com.circuitlab.app.recognition.OrientationReason
 import com.circuitlab.app.recognition.RecognitionMode
 import com.circuitlab.app.recognition.RecognitionResult
 import com.circuitlab.app.ui.circuit.CircuitCanvas
@@ -127,6 +128,8 @@ fun AnalysisScreen(
     var recognitionMode by remember { mutableStateOf(RecognitionMode.PROBLEM) }
     val isProblemMode = recognitionMode == RecognitionMode.PROBLEM
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
+    // 图片方向说明（自动翻正/无法判断/手动旋转），显示在预览图下方
+    var orientationNote by remember { mutableStateOf("") }
     var ocrText by remember { mutableStateOf("") }
     var problemText by remember { mutableStateOf(initialProblemText) }
     var recognition by remember { mutableStateOf<RecognitionResult?>(null) }
@@ -195,6 +198,7 @@ fun AnalysisScreen(
         problemText = exampleText
         ocrText = ""
         bitmap = null
+        orientationNote = ""
         recognition = null
         uncertainConfirmed = true
         selectedId = null
@@ -211,40 +215,71 @@ fun AnalysisScreen(
         )
     }
 
+    /** 对已翻正图片跑本地 OCR 并更新状态文案（选图/手动旋转共用）。 */
+    suspend fun ocrAndUpdateStatus(bmp: Bitmap) {
+        val text = OcrEngine.recognize(bmp)
+        ocrText = text
+        // 只识别电路图时 OCR 仅作数值标签参考，不回填题干
+        if (isProblemMode && problemText.isBlank()) problemText = text
+        val lowResHint = if (maxOf(bmp.width, bmp.height) < 800) {
+            "注意：图片分辨率较低（${bmp.width}×${bmp.height}），电路细节可能不清晰，建议从相册选择原图。"
+        } else ""
+        status = (when {
+            !isProblemMode ->
+                "图片已就绪。确认方向无误后点击「AI 识别电路图」，才会将图片发送给 AI 服务，" +
+                    "识别元件、连接和数值；图上没标的数值会先给默认值，可在核对区修改。"
+            text.isBlank() ->
+                "未识别到题目文字，可手动输入题目；确认方向无误后点击「AI 识别题目与电路」，才会将图片发送给 AI 服务。"
+            else ->
+                "题目文字识别完成。确认方向无误后点击「AI 识别题目与电路」，才会将图片发送给 AI 服务，" +
+                    "提取已知条件、所求并识别电路结构。"
+        }) + lowResHint
+    }
+
     fun onImageReady(bmp: Bitmap) {
         if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) {
             showSnack("图片无法打开，请重新拍摄或更换图片。")
             return
         }
         bitmap = bmp
+        orientationNote = ""
         parseError = null
         recognition = null
         steps = emptyList(); stepIndex = 0; playing = false
-        status = if (isProblemMode) {
-            "正在本地识别题目文字（OCR，图片不上传）…"
-        } else {
-            "正在本地读取图上文字（OCR，仅辅助核对数值标签，图片不上传）…"
-        }
+        status = "正在本地判断图片方向并识别文字（OCR，图片不上传）…"
         scope.launch {
             busy = true
             try {
-                val text = OcrEngine.recognize(bmp)
-                ocrText = text
-                // 只识别电路图时 OCR 仅作数值标签参考，不回填题干
-                if (isProblemMode && problemText.isBlank()) problemText = text
-                val lowResHint = if (maxOf(bmp.width, bmp.height) < 800) {
-                    "注意：图片分辨率较低（${bmp.width}×${bmp.height}），电路细节可能不清晰，建议从相册选择原图。"
-                } else ""
-                status = (when {
-                    !isProblemMode ->
-                        "图片已就绪。点击「AI 识别电路图」后才会将图片发送给 AI 服务，" +
-                            "识别元件、连接和数值；图上没标的数值会先给默认值，可在核对区修改。"
-                    text.isBlank() ->
-                        "未识别到题目文字，可手动输入题目；点击「AI 识别题目与电路」后才会将图片发送给 AI 服务。"
-                    else ->
-                        "题目文字识别完成。点击「AI 识别题目与电路」后才会将图片发送给 AI 服务，" +
-                            "提取已知条件、所求并识别电路结构。"
-                }) + lowResHint
+                // 内容方向检测：EXIF 正常但画面横置/倒置（截图、转发图）
+                // 时四方向 OCR 评分自动翻正；无文字/把握不足不误转，
+                // 提示用户用预览图下方旋转按钮手动翻正后再识别。
+                val oriented = try {
+                    OcrEngine.autoOrient(bmp)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    null
+                }
+                val upright = oriented?.bitmap ?: bmp
+                if (upright !== bmp) bitmap = upright
+                orientationNote = when (oriented?.reason) {
+                    OrientationReason.ROTATED_BY_OCR ->
+                        "图片原为横置/倒置，已自动翻正（旋转 ${oriented?.correctionDegrees ?: 0}°）。" +
+                            "如方向仍不对，可用下方按钮手动旋转后再识别。"
+                    OrientationReason.NO_TEXT ->
+                        if (oriented?.looksSideways == true) {
+                            "未识别到足够文字自动判断方向，图面线条看起来可能横置：" +
+                                "请检查预览图，横置时用下方按钮旋转翻正后再识别。"
+                        } else {
+                            "未识别到足够文字自动判断方向：请检查预览图，" +
+                                "横置/倒置时用下方按钮旋转翻正后再识别。"
+                        }
+                    OrientationReason.AMBIGUOUS ->
+                        "图片方向把握不足，未自动旋转：请检查预览图，" +
+                            "横置/倒置时用下方按钮旋转翻正后再识别。"
+                    else -> "图片方向已确认。如仍横置，可用下方按钮手动旋转。"
+                }
+                ocrAndUpdateStatus(upright)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -253,6 +288,45 @@ fun AnalysisScreen(
                 } else {
                     "图上文字读取失败，不影响识别电路图，可直接点击「AI 识别电路图」。"
                 }
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    /**
+     * 手动旋转预览图 90°（自动翻正失败/误判时兜底）：旋转后旧识别
+     * 结果与图片不再对应，一并清掉并重跑 OCR，用户确认方向后再点
+     * AI 识别。原图不回收（可能正被 Compose 显示），由 GC 回收。
+     */
+    fun manualRotate(degreesClockwise: Int) {
+        val bmp = bitmap ?: return
+        if (busy) return
+        scope.launch {
+            busy = true
+            try {
+                val rotated = withContext(Dispatchers.Default) {
+                    OcrEngine.rotateBitmap(bmp, degreesClockwise)
+                }
+                if (rotated === bmp) {
+                    showSnack("旋转失败，请重试。")
+                    return@launch
+                }
+                bitmap = rotated
+                orientationNote = "已手动旋转 ${((degreesClockwise % 360) + 360) % 360}°，" +
+                    "请确认文字正向后再点击 AI 识别。"
+                parseError = null
+                recognition = null
+                circuit = null
+                selectedId = null
+                uncertainConfirmed = true
+                steps = emptyList(); stepIndex = 0; playing = false
+                status = "正在本地重新识别文字（OCR，图片不上传）…"
+                ocrAndUpdateStatus(rotated)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                status = "旋转后文字识别失败，可直接点击 AI 识别按钮重试。"
             } finally {
                 busy = false
             }
@@ -499,6 +573,27 @@ fun AnalysisScreen(
                             modifier = Modifier.fillMaxWidth().height(240.dp),
                             contentScale = ContentScale.Fit
                         )
+                        // 识别前预览确认：方向说明 + 手动旋转 90° 兜底，
+                        // 确认文字正向后再点下方 AI 识别按钮。
+                        if (orientationNote.isNotBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                orientationNote,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = LabColors.TextSecondary
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            OutlinedButton(
+                                onClick = { manualRotate(270) },
+                                enabled = !busy
+                            ) { Text("向左旋转90°") }
+                            OutlinedButton(
+                                onClick = { manualRotate(90) },
+                                enabled = !busy
+                            ) { Text("向右旋转90°") }
+                        }
                     }
                 }
             } else if (circuit == null) {
@@ -658,6 +753,72 @@ fun AnalysisScreen(
                         }
                     }
                 }
+                // 对照界面：翻正后原图与识别电路上下对照 + 逐项核对清单
+                // （开关只数/开合、电阻标号/阻值、支路接法一目了然）
+                val compareCircuit = circuit
+                val compareBmp = bitmap
+                if (compareCircuit != null && compareBmp != null &&
+                    solution != null
+                ) {
+                    GlassCard(Modifier.fillMaxWidth()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "对照原图核对",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = LabColors.TextPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                "上图为翻正后的原图，下图为识别出的电路。逐项核对：" +
+                                    "开关有几只、每只闭合还是断开；电阻标号与阻值是否对号；" +
+                                    "并联支路接法是否一致。标「请核对」的是识别不确定或暂按默认值填的。",
+                                color = LabColors.TextSecondary,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                "原图（翻正后）",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = LabColors.TextTertiary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Image(
+                                bitmap = compareBmp.asImageBitmap(),
+                                contentDescription = "翻正后的原图",
+                                modifier = Modifier.fillMaxWidth().height(220.dp),
+                                contentScale = ContentScale.Fit
+                            )
+                            Text(
+                                "识别电路",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = LabColors.TextTertiary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            CircuitCanvas(
+                                circuit = compareCircuit,
+                                solution = solution,
+                                highlightedIds = emptySet(),
+                                selectedId = selectedId,
+                                onComponentClick = { id -> selectedId = id },
+                                animationEnabled = false
+                            )
+                            Text(
+                                "核对清单",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = LabColors.TextTertiary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            checklistLines(compareCircuit).forEach { (line, needCheck) ->
+                                Text(
+                                    "· $line" + if (needCheck) "（请核对）" else "",
+                                    color = if (needCheck) {
+                                        LabColors.Danger
+                                    } else LabColors.TextSecondary,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                        }
+                    }
+                }
                 // 核对区：不确定项 + 可直接修改的数值（改完本页实时重算，不跳实验室）
                 val verifyCircuit = circuit
                 if (r.uncertainties.isNotEmpty() ||
@@ -687,8 +848,8 @@ fun AnalysisScreen(
                                 )
                             }
                             if (verifyCircuit != null) Text(
-                                "对照原图检查下面的数值，标有「请核对」的是识别不确定或图上未标、" +
-                                    "先用默认值填的。直接改数字即可，下方电路图会马上重新计算；" +
+                                "对照原图检查下面的数值与开关开合状态，标有「请核对」的是识别不确定或图上未标、" +
+                                    "先用默认值填的。直接改数字或拨动开关即可，下方电路图会马上重新计算；" +
                                     "改错了再改回来就行。",
                                 color = LabColors.TextSecondary,
                                 style = MaterialTheme.typography.bodyMedium
@@ -1312,11 +1473,62 @@ private fun ModeOption(
     }
 }
 
-/** 核对区可直改数值的元件：电源电压、定值电阻/灯泡阻值、变阻器最大+接入阻值。 */
+/** 核对区可直改的元件：电源电压、定值电阻/灯泡阻值、变阻器最大+接入阻值、开关开合。 */
 private fun CircuitComponent.isValueEditable(): Boolean = when (type) {
     ComponentType.POWER_SOURCE, ComponentType.RESISTOR,
-    ComponentType.LAMP, ComponentType.RHEOSTAT -> true
+    ComponentType.LAMP, ComponentType.RHEOSTAT,
+    ComponentType.SWITCH -> true
     else -> false
+}
+
+/**
+ * 对照核对清单：按电源→开关→电阻→变阻器→电表→其他分组逐项列出
+ * 标号与状态/数值，识别不确定项标记请核对。多开关逐只列开合状态，
+ * 多电阻逐只列阻值，与原图逐项对号。
+ */
+private fun checklistLines(circuit: Circuit): List<Pair<String, Boolean>> {
+    val order = listOf(
+        ComponentType.POWER_SOURCE, ComponentType.BATTERY_PACK,
+        ComponentType.SWITCH, ComponentType.SPDT_SWITCH,
+        ComponentType.RESISTOR, ComponentType.RHEOSTAT,
+        ComponentType.RESISTANCE_BOX, ComponentType.LAMP,
+        ComponentType.AMMETER, ComponentType.VOLTMETER,
+        ComponentType.MOTOR, ComponentType.LED, ComponentType.BELL,
+        ComponentType.WIRE
+    )
+    return circuit.components
+        .sortedWith(
+            compareBy(
+                { order.indexOf(it.type).takeIf { i -> i >= 0 } ?: order.size },
+                { it.label.ifBlank { it.id } }
+            )
+        )
+        .map { c ->
+            val name = textbookLabel(c.label.ifBlank { c.id })
+            val type = AiTutorImpl.typeName(c.type)
+            val detail = when (c.type) {
+                ComponentType.POWER_SOURCE ->
+                    "电源电压 ${AiTutorImpl.fmt(c.voltage)}V"
+                ComponentType.BATTERY_PACK ->
+                    "${c.batteryCells}节干电池，${AiTutorImpl.fmt(c.sourceVoltage())}V"
+                ComponentType.SWITCH ->
+                    if (c.closed) "闭合（刀闸落下）" else "断开（刀闸抬起）"
+                ComponentType.SPDT_SWITCH ->
+                    if (c.spdtPosition == 1) "倒向一侧触点" else "倒向另一侧触点"
+                ComponentType.RESISTOR, ComponentType.RESISTANCE_BOX ->
+                    "阻值 ${AiTutorImpl.fmt(c.resistance)}Ω"
+                ComponentType.RHEOSTAT ->
+                    "最大阻值 ${AiTutorImpl.fmt(c.maxResistance)}Ω，" +
+                        "接入 ${AiTutorImpl.fmt(c.maxResistance * c.sliderPosition.coerceIn(0.0, 1.0))}Ω"
+                ComponentType.LAMP ->
+                    "额定 ${AiTutorImpl.fmt(c.ratedVoltage)}V " +
+                        "${AiTutorImpl.fmt(c.ratedPower)}W"
+                else -> ""
+            }
+            val head = if (name == type) name else "$name $type"
+            val line = if (detail.isEmpty()) head else "$head：$detail"
+            line to (c.confidence < 0.8)
+        }
 }
 
 private fun verifyTitle(c: CircuitComponent): String {
@@ -1425,6 +1637,48 @@ private fun VerifyValueFields(
                                     } else it.sliderPosition
                                 )
                             }
+                        }
+                    )
+                }
+                // 开关逐只核对开合：拨杆即改状态并实时重算
+                // （识别缺省暂按断开的开关带「请核对」标记）
+                ComponentType.SWITCH -> Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        verifyTitle(c) +
+                            if (c.closed) "：闭合" else "：断开",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = LabColors.TextPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (needCheck) {
+                        val badgeShape = RoundedCornerShape(999.dp)
+                        Box(
+                            Modifier.clip(badgeShape)
+                                .background(LabColors.Danger.copy(alpha = 0.16f))
+                                .border(
+                                    1.dp,
+                                    LabColors.Danger.copy(alpha = 0.6f),
+                                    badgeShape
+                                )
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                "请核对",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = LabColors.Danger,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Switch(
+                        checked = c.closed,
+                        onCheckedChange = { closed ->
+                            update(c.id) { it.copy(closed = closed) }
                         }
                     )
                 }

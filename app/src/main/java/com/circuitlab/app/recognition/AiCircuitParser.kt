@@ -95,6 +95,7 @@ uncertainties 只写元件、连接、数值方面的不确定，不要写未提
 
     private const val COMMON_PROMPT = """
 元件对象格式示例：{"id":"R1","type":"RESISTOR","nodeA":"n2","nodeB":"n3","label":"R1","resistance":10,"confidence":0.9}
+开关对象示例（closed 必填）：{"id":"S1","type":"SWITCH","nodeA":"n3","nodeB":"n4","label":"S1","closed":false,"confidence":0.9}
 type 只能取：POWER_SOURCE 电源 / SWITCH 开关 / RESISTOR 定值电阻 / LAMP 灯泡 /
 RHEOSTAT 滑动变阻器 / AMMETER 电流表 / VOLTMETER 电压表 / WIRE 导线 /
 MOTOR 电动机（圆圈内 M）/ LED 发光二极管（三角形+竖线+发光箭头，nodeA 为正极）/
@@ -103,40 +104,73 @@ spdtPosition 填 0 表示接 nodeB、1 表示接 nodeC，看不清填 0 并降�
 BATTERY_PACK 电池组（多节干电池，batteryCells 填节数）/ RESISTANCE_BOX 电阻箱（resistance 填档位阻值）。
 识别步骤（必须按顺序在心里做完再输出）：
 1. 先数元件清单：逐个清点图中电源、开关、电流表、电压表、电阻、灯泡、
-   滑动变阻器的个数和标号（S、A、V1、V2、R1、R2…），一个不多一个不少。
-2. 再逐个追踪导线定节点：沿每根导线从一个元件端子走到下一个元件端子，
+   滑动变阻器的个数和标号，一个不多一个不少。标号必须逐个对应图中位置、
+   原样抄写（下标数字写成普通数字，如 R₁ 写 R1）：
+   - S、S1、S2 是三个不同的开关，R1、R2、R3 是三个不同的电阻，
+     绝不合并、绝不互换、绝不共用一个标号；每个元件的 id 和 label
+     都填它自己的标号（如 id 与 label 同为 "S1"）。
+   - 先数清开关有几只、电阻有几只，再逐只认标号；标号看不清时
+     用不与已有标号重复的暂记名并降低 confidence、写入 uncertainties，
+     不要把两个元件都写成同一个标号。
+2. 再逐根追踪导线定节点：沿每根导线从一个元件端子走到下一个元件端子，
    同一根导线连通的位置用同一个节点名（pos、n1、n2、gnd…自拟但须一致）；
-   导线交叉处有黑点才算连接，无黑点只是跨过、不连接。
+   导线交叉处有黑点才算连接，无黑点只是跨过、不连接；
+   一根导线分叉成两条以上支路的分叉点是同一个节点，各支路共用该节点名。
    电源 nodeA 为正极端、nodeB 为负极端，groundNodeId 填电源负极端节点名。
-3. 严格区分串联主回路与并联支路：
+3. 严格区分干路、并联支路与串联主回路：
+   - 先找干路：从电源正极出发、到第一个分叉点为止，以及从最后一个
+     汇合点回到电源负极的路段是干路；干路上的开关（如 S）控制全部支路，
+     干路上的电阻（如 R3）、电流表与各支路串联。
+   - 并联支路判定：两条支路若两端分别接在同一对节点上就是并联；
+     每条支路内部的元件（如支路开关 S1 与电阻 R1）是串联关系，
+     开关应与它控制的电阻串联在同一条支路里，绝不能把 S1 写成
+     并联在 R1 两端。逐条支路列出元件顺序再填节点。
    - 电压表永远是并联支路：它的两端分别接在被测元件的两端，
      绝不能串进主回路、绝不能出现在主回路的串联链条里。
      例如 V1 测 R1，V1 的 nodeA/nodeB 就必须与 R1 的 nodeA/nodeB 完全相同。
    - 电流表串联在被测支路中，绝不能并联在任何元件两端。
-   - 开关串联在它控制的支路中。
    - 滑动变阻器有三个接线柱，但只取接入电路的两端输出：
      一个固定端 + 滑片端，未接入的固定端忽略；
      maxResistance 填铭牌最大阻值（如标有“20Ω 1A”填 20），
      sliderPosition 按滑片位置估接入比例 0~1（滑片在中间填 0.5）。
-4. 数值字段给纯数字（不带单位）：resistance 电阻Ω、voltage 电源电压V、
-   closed 开关是否闭合、sliderPosition 滑片位置0~1、
+4. 开关开合状态逐只判定、必须输出 closed 字段，不许省略：
+   - 刀闸抬起、与触点之间有明显间隙 = 断开，closed 填 false；
+   - 刀闸落下、与触点接触连成通路 = 闭合，closed 填 true。
+   - S、S1、S2 每只开关都要单独看它的刀闸，不要因为一只闭合就
+     把其他开关也写成闭合；单刀双掷开关看刀闸倒向哪一侧触点填
+     spdtPosition。状态看不清时 closed 填 false、降低 confidence
+     并在 uncertainties 中写明哪只开关状态需核对，绝不省略字段。
+5. 数值字段给纯数字（不带单位）：resistance 电阻Ω、voltage 电源电压V、
+   sliderPosition 滑片位置0~1、
    maxResistance 变阻器最大电阻Ω、ratedVoltage/ratedPower 灯泡额定电压/功率
    （灯泡标有“6V 3W”就填 ratedVoltage 6、ratedPower 3）。
+   每个电阻的阻值对号入座：R1 的数值只填给 R1，不要把 R2 的阻值填给 R1；
    图中或题干标出的数值必须填；看不清或未标出的数值直接省略该字段或填 null，
    绝不填 0、绝不猜测，并在 uncertainties 中说明、调低该元件 confidence。
-5. 连接关系无法辨认时不得编造：调低该元件 confidence，并写入 uncertainties。
+6. 连接关系无法辨认时不得编造：调低该元件 confidence，并写入 uncertainties。
    confidence 为 0~1；低于 0.8 表示需学生核对。
-6. 输出前逐项自检，不合格先改再输出：
-   □ 元件个数与第 1 步清单一致；□ 每个元件两端都有节点名；
-   □ 从电源正极出发沿主回路能走回负极（主回路闭合）；
+7. 输出前逐项自检，不合格先改再输出：
+   □ 元件个数与第 1 步清单一致，开关/电阻只数与图中相同；
+   □ 标号不重复不缺失，S/S1/S2、R1/R2/R3 逐个对应、无互换；
+   □ 每只开关都有 closed 字段且与图中刀闸状态一致；
+   □ 每个元件两端都有节点名；□ 并联支路两端节点成对相同，
+     支路开关与所控电阻串联、没有并联在电阻两端；
+   □ 从电源正极出发沿干路与任一支路能走回负极（回路连通）；
    □ 每只电压表都并联在被测元件两端、不在主回路串联链上；
    □ 电流表没有并联在任何元件两端；□ 没有任何数值字段是 0；
    □ 相连位置节点名完全一致。
 节点命名结构示例（只是结构示例，元件个数和数值勿照抄，必须按图填写）：
-电源+开关S+电流表A+R1+滑动变阻器R2 串联，V1 并联 R1、V2 并联 R2 时：
+例一：电源+开关S+电流表A+R1+滑动变阻器R2 串联，V1 并联 R1、V2 并联 R2 时：
 P(POWER_SOURCE) pos-gnd，S(SWITCH) pos-n1，A(AMMETER) n1-n2，
 R1(RESISTOR) n2-n3，R2(RHEOSTAT) n3-gnd，
 V1(VOLTMETER) n2-n3（与 R1 两端相同），V2(VOLTMETER) n3-gnd（与 R2 两端相同）。
+例二（多开关多电阻）：干路为电源+开关S+电流表A+电阻R3，
+支路一为开关S1与电阻R1串联、支路二为开关S2与电阻R2串联，两支路并联时：
+P(POWER_SOURCE) pos-gnd，S(SWITCH) pos-n1，A(AMMETER) n1-n2，
+R3(RESISTOR) n2-n3，S1(SWITCH) n3-n4，R1(RESISTOR) n4-gnd，
+S2(SWITCH) n3-n5，R2(RESISTOR) n5-gnd。
+（两支路一端同为 n3、另一端同为 gnd，故并联；S1 与 R1 串联在同一支路，
+不是并联。开关 closed 按图中刀闸逐只填写，示例未给出状态、不要照抄。）
 uncertainties 直接面向九年级学生：表述准确简洁，术语规范，
 不使用节点、置信度、参数、拓扑等术语；单位齐全，如 6V、10Ω；
 说明无法辨认之处与需核对内容，不得推测。
@@ -248,8 +282,17 @@ uncertainties 直接面向九年级学生：表述准确简洁，术语规范，
     ): RecognitionResult {
         // 采样解码 + EXIF 在 Default：大图全分辨率解码既卡主线程又易 OOM，
         // 横拍图不摆正 OCR/AI 全错。
-        val bitmap = withContext(Dispatchers.Default) {
+        val decoded = withContext(Dispatchers.Default) {
             OcrEngine.decodeImageBytes(imageBytes).getOrThrow()
+        }
+        // 内容方向检测：EXIF 正常但画面横置/倒置时自动翻正再 OCR/AI，
+        // 否则标号与拓扑全乱（实机案例）。失败降级原图，不阻断识别。
+        val bitmap = try {
+            OcrEngine.autoOrient(decoded).bitmap
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            decoded
         }
         val ocr = try {
             OcrEngine.recognize(bitmap)
@@ -335,10 +378,30 @@ uncertainties 直接面向九年级学生：表述准确简洁，术语规范，
             }
             // 自环（a == b）由 CircuitValidator 移除并点名提示，这里不重复报。
             usedIds += id
-            val confidence = ratioValue(
+            var confidence = ratioValue(
                 o.opt("confidence") ?: o.opt("置信度"), default = 0.5
             )
             val label = firstString(o, "label", "displayName", "名称").ifBlank { id }
+            // 开关状态缺省处理：AI 未输出 closed 或输出不可辨认时，绝不
+            // 静默默认闭合（多开关电路里误闭合支路开关会改变拓扑甚至
+            // 短路）；暂按断开、压低 confidence 并点名，请用户对照原图
+            // 在核对区改。单刀双掷未给 spdtPosition 同理点名。
+            val closedRaw = o.opt("closed") ?: o.opt("isClosed")
+                ?: o.opt("闭合") ?: o.opt("开关状态")
+            val closedKnown = isBooleanKnown(closedRaw)
+            if (type == ComponentType.SWITCH && !closedKnown) {
+                uncertainties += "开关「$label」的开合状态未识别，已暂按断开，" +
+                    "请对照原图核对（刀闸抬起为断开、落下接触为闭合）"
+                confidence = minOf(confidence, 0.65)
+            }
+            if (type == ComponentType.SPDT_SWITCH &&
+                (o.opt("spdtPosition") == null ||
+                    o.opt("spdtPosition") == JSONObject.NULL)
+            ) {
+                uncertainties += "单刀双掷开关「$label」倒向哪一侧未识别，" +
+                    "已暂按接通一侧，请对照原图核对"
+                confidence = minOf(confidence, 0.65)
+            }
             components += CircuitComponent(
                 id = id,
                 type = type,
@@ -351,7 +414,9 @@ uncertainties 直接面向九年级学生：表述准确简洁，术语规范，
                 voltage = numberValue(
                     o.opt("voltage") ?: o.opt("voltageV") ?: o.opt("电压"), 0.0
                 ),
-                closed = booleanValue(o.opt("closed") ?: o.opt("isClosed") ?: o.opt("闭合"), true),
+                // 开关缺省暂按断开（见上 closedKnown 处理），不冒充识别值；
+                // 非开关元件 closed 无意义，保持模型默认 true。
+                closed = booleanValue(closedRaw, type != ComponentType.SWITCH),
                 // 滑片缺失用 -1 哨兵交给校验器暂按中间位置并提示，
                 // 不能在这里静默默认 0.5 冒充识别值。
                 sliderPosition = sliderValue(o),
@@ -577,14 +642,32 @@ uncertainties 直接面向九年级学生：表述准确简洁，术语规范，
         return if (raw == null || raw == JSONObject.NULL) -1.0 else ratioValue(raw, -1.0)
     }
 
+    private val BOOLEAN_TRUE = setOf(
+        "true", "1", "yes", "closed", "close", "on",
+        "闭合", "合上", "接通", "已闭合", "落下", "接触", "刀闸闭合"
+    )
+    private val BOOLEAN_FALSE = setOf(
+        "false", "0", "no", "open", "off",
+        "断开", "打开", "断路", "未闭合", "未接通", "抬起", "刀闸抬起", "间隙"
+    )
+
+    /** 布尔字段是否给出了可辨认的值（区分「明确断开」与「缺失/乱填」）。 */
+    internal fun isBooleanKnown(raw: Any?): Boolean = when (raw) {
+        null, JSONObject.NULL -> false
+        is Boolean, is Number -> true
+        is String -> raw.trim().lowercase() in BOOLEAN_TRUE ||
+            raw.trim().lowercase() in BOOLEAN_FALSE
+        else -> false
+    }
+
     /** 布尔容错：true/false、"true"/"闭合"/"closed"/1、"断开"/"open"/0。 */
     internal fun booleanValue(raw: Any?, default: Boolean): Boolean = when (raw) {
         null, JSONObject.NULL -> default
         is Boolean -> raw
         is Number -> raw.toDouble() != 0.0
         is String -> when (raw.trim().lowercase()) {
-            "true", "1", "yes", "closed", "close", "on", "闭合", "合上", "接通" -> true
-            "false", "0", "no", "open", "off", "断开", "打开", "断路" -> false
+            in BOOLEAN_TRUE -> true
+            in BOOLEAN_FALSE -> false
             else -> default
         }
         else -> default

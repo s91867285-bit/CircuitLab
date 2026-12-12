@@ -3,6 +3,7 @@ package com.circuitlab.app.ui.glass
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
+import android.graphics.drawable.GradientDrawable
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
@@ -148,7 +149,12 @@ fun GlassBottomBar(
 }
 
 /** 实验室玻璃操作栏段图标（线性手绘，与深夜词典无 emoji 图标一致）。 */
-enum class GlassActionIcon { TOOLBOX, WIRING, PAUSE, PLAY, STEP, DETAILS }
+enum class GlassActionIcon {
+    TOOLBOX, WIRING, PAUSE, PLAY, STEP, DETAILS,
+    // 实验室顶栏五键 / 右下两键 / 退出键（V10 任务B：与底部栏同走
+    // GlassCapsuleBar 真透镜，不再用只有背景的 Compose 胶囊冒充）
+    UNDO, REDO, WARNING, CHECK, AI_SPARK, MORE_VERT, FIT, GRID, EXIT
+}
 
 /**
  * 玻璃操作栏一段：图标 + 文字竖排（与 V6 底部键同规格）。
@@ -272,6 +278,279 @@ fun GlassActionBar(
             }.onFailure { Log.e(TAG, "GlassActionBar update failed", it) }
         }
     )
+}
+
+/**
+ * 玻璃图标胶囊一段（实验室顶栏五键 / 右下两键 / 退出键）。
+ * [widthDp] 触控宽（≥44dp，退出键带文字更宽）；[label] 非空时图标
+ * 右侧横排文字（退出键）；[badgeCount] >0 显示右上数量角标（警示）；
+ * [enabled]=false 时段置灰且松手不触发（撤销/重做无历史）；
+ * [active] 打开/开启态段底+描边（色取 [activeColor]，缺省青蓝）；
+ * [iconTint] 语义色（警示红/黄、正常绿、AI 主题色），透镜双层
+ * 裁切保留语义色不统一染色。
+ */
+data class GlassIconSegment(
+    val icon: GlassActionIcon,
+    val contentDescription: String,
+    val enabled: Boolean = true,
+    val active: Boolean = false,
+    val activeColor: Int? = null,
+    val iconTint: Int? = null,
+    val badgeCount: Int = 0,
+    val badgeColor: Int? = null,
+    val label: String? = null,
+    val widthDp: Int = 44
+)
+
+private const val ACTION_TEXT_TERTIARY = 0xFF6B7690.toInt()
+private const val BADGE_TEXT_DARK = 0xFF0B1020.toInt()
+
+/**
+ * 玻璃连体图标胶囊：与底部操作栏 [GlassActionBar] 共用同一
+ * [GlassCapsuleBar] 本体（非常驻动作模式），因此透镜/滑块是真
+ * 跟手滑动、静止 90% 按下拖动弹簧扩大到设置调节值、松手缩回，
+ * 点按段图标弹性弹跳（0.94→1.08→1.0 微过冲）、按下段微亮，
+ * 松手按手指所在段立即 performClick 触发（不等弹簧落定）。
+ * 此前实验室顶栏/右下/退出用的是 Compose GlassCapsule（只有
+ * 渐变背景+高光边、无透镜、只有 0.92 压缩），袁总实机反馈
+ * 「只有背景、滑块没有、点击动效没有」，故全部换到本组件。
+ *
+ * 触控审计：每段宽 ≥44dp、高 = 胶囊高（调用方给 50dp）；
+ * GlassCapsuleBar 在 ACTION_DOWN 拦截触摸统一走透镜手势，
+ * 子段点击由松手 performClick 触发，不会被透镜层吞掉；
+ * 置灰段（enabled=false）松手不触发、透镜回位。
+ * 诚实区分：未接 backdropCapture（同树回绘会递归），透镜对
+ * 程序化深墨蓝渐变做折射/模糊模拟，非采样真实背景的真折射；
+ * 完整档 shader 折射与参数（滑块大小/弹簧/惯性）与底部栏一致。
+ * 创建失败降级为普通可点分段行（点按语义不变），绝不闪退。
+ */
+@Composable
+fun GlassIconCapsule(
+    segments: List<GlassIconSegment>,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val themeAccent by AppSettings.accentColors.collectAsState()
+    val onSelectState = rememberUpdatedState(onSelect)
+    var appliedSegments by remember { mutableStateOf<List<GlassIconSegment>?>(null) }
+    fun selectSafely(index: Int) {
+        runCatching { onSelectState.value(index) }
+            .onFailure { Log.e(TAG, "GlassIconCapsule onSelect failed", it) }
+    }
+    AndroidView(
+        factory = { context ->
+            val view: View = runCatching<View> {
+                GlassCapsuleBar(context).apply {
+                    lensDualLayerFollow = true
+                    accentColor = themeAccent
+                    addView(buildIconRow(context, segments) { selectSafely(it) })
+                    applyIconSegments(this, segments)
+                }
+            }.getOrElse { e ->
+                Log.e(TAG, "GlassCapsuleBar create failed, fallback to plain icon row", e)
+                buildIconRow(context, segments) { selectSafely(it) }.apply {
+                    setBackgroundColor(Color.parseColor("#131A2C"))
+                    applyIconSegments(null, segments, row = this)
+                }
+            }
+            appliedSegments = segments
+            view
+        },
+        modifier = modifier,
+        update = { view ->
+            runCatching {
+                if (view is GlassCapsuleBar && view.accentColor != themeAccent) {
+                    view.accentColor = themeAccent
+                }
+                val previous = appliedSegments
+                if (previous != segments) {
+                    val capsule = view as? GlassCapsuleBar
+                    val row = if (capsule != null) {
+                        capsule.getChildAt(0) as? LinearLayout
+                    } else {
+                        view as? LinearLayout
+                    }
+                    if (row != null) {
+                        // 结构变化（段数/段宽/有无文字）才重建段行，
+                        // 胶囊本体与透镜状态保留；否则只 diff 刷新
+                        // 图标/颜色/角标/置灰（警示常驻后段数恒定，
+                        // 状态变化走这条，不重建、不丢透镜）。
+                        val structureChanged = previous == null ||
+                            previous.size != segments.size ||
+                            previous.indices.any { i ->
+                                previous[i].widthDp != segments[i].widthDp ||
+                                    (previous[i].label == null) !=
+                                    (segments[i].label == null)
+                            }
+                        if (structureChanged) {
+                            row.removeAllViews()
+                            segments.indices.forEach { index ->
+                                row.addView(
+                                    buildIconSegmentView(
+                                        row.context, index, segments[index]
+                                    ) { selectSafely(it) }
+                                )
+                            }
+                            applyIconSegments(capsule, segments, row = row)
+                        } else {
+                            applyIconSegments(
+                                capsule, segments, row = row, previous = previous
+                            )
+                        }
+                    }
+                    appliedSegments = segments
+                }
+            }.onFailure { Log.e(TAG, "GlassIconCapsule update failed", it) }
+        }
+    )
+}
+
+private fun buildIconRow(
+    context: Context,
+    segments: List<GlassIconSegment>,
+    onSelect: (Int) -> Unit
+): LinearLayout = LinearLayout(context).apply {
+    orientation = LinearLayout.HORIZONTAL
+    layoutParams = FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams.MATCH_PARENT,
+        FrameLayout.LayoutParams.MATCH_PARENT
+    )
+    segments.indices.forEach { index ->
+        addView(buildIconSegmentView(context, index, segments[index], onSelect))
+    }
+}
+
+/**
+ * 单段：图标居中（带文字时图标+文字横排居中），角标贴右上。
+ * 段宽由 [GlassIconSegment.widthDp] 定（≥44dp），高撑满胶囊。
+ */
+private fun buildIconSegmentView(
+    context: Context,
+    index: Int,
+    segment: GlassIconSegment,
+    onSelect: (Int) -> Unit
+): FrameLayout {
+    val density = context.resources.displayMetrics.density
+    fun dp(v: Float): Int = (v * density).toInt()
+    return FrameLayout(context).apply {
+        layoutParams = LinearLayout.LayoutParams(
+            dp(segment.widthDp.coerceAtLeast(44).toFloat()),
+            LinearLayout.LayoutParams.MATCH_PARENT
+        )
+        isClickable = true
+        isFocusable = true
+        // 降级普通行靠此点击；玻璃胶囊拦截触摸后由松手
+        // performClick 触发同一监听，不重复。置灰段 isEnabled=false
+        // 时监听不触发（胶囊侧另有 setSegmentDisabled 拦截）。
+        setOnClickListener { if (isEnabled) onSelect(index) }
+        val center = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+            addView(GlassActionIconView(context).apply {
+                val iconDp = if (segment.label != null) 20f else 22f
+                layoutParams = LinearLayout.LayoutParams(dp(iconDp), dp(iconDp))
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            })
+            if (segment.label != null) {
+                addView(TextView(context).apply {
+                    textSize = 14f
+                    typeface = Typeface.DEFAULT_BOLD
+                    maxLines = 1
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { leftMargin = dp(2f) }
+                    importantForAccessibility =
+                        View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                })
+            }
+        }
+        addView(center)
+        // 数量角标（警示）：右上小圆，9+ 封顶
+        addView(TextView(context).apply {
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(BADGE_TEXT_DARK)
+            minWidth = dp(18f)
+            layoutParams = FrameLayout.LayoutParams(dp(18f), dp(18f)).apply {
+                gravity = Gravity.TOP or Gravity.END
+                topMargin = dp(2f)
+                rightMargin = dp(2f)
+            }
+            visibility = View.GONE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        })
+    }
+}
+
+private fun applyIconSegments(
+    capsule: GlassCapsuleBar?,
+    segments: List<GlassIconSegment>,
+    row: LinearLayout? = capsule?.getChildAt(0) as? LinearLayout,
+    previous: List<GlassIconSegment>? = null
+) {
+    if (row == null) return
+    segments.forEachIndexed { index, segment ->
+        if (previous != null && previous.getOrNull(index) == segment) {
+            return@forEachIndexed
+        }
+        val segmentView = row.getChildAt(index) as? FrameLayout
+            ?: return@forEachIndexed
+        segmentView.contentDescription = segment.contentDescription
+        segmentView.isEnabled = segment.enabled
+        val center = segmentView.getChildAt(0) as? LinearLayout
+        val tint = when {
+            !segment.enabled -> ACTION_TEXT_TERTIARY
+            segment.iconTint != null -> segment.iconTint
+            segment.active -> ACTION_SELECTED
+            else -> ACTION_TEXT_PRIMARY
+        }
+        (center?.getChildAt(0) as? GlassActionIconView)?.apply {
+            icon = segment.icon
+            this.tint = tint
+        }
+        (center?.getChildAt(1) as? TextView)?.apply {
+            if (text?.toString() != segment.label) text = segment.label
+            setTextColor(tint)
+        }
+        (segmentView.getChildAt(1) as? TextView)?.apply {
+            if (segment.badgeCount > 0) {
+                text = if (segment.badgeCount > 9) "9+" else segment.badgeCount.toString()
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(segment.badgeColor ?: ACTION_SELECTED)
+                }
+                visibility = View.VISIBLE
+            } else {
+                visibility = View.GONE
+            }
+        }
+        if (capsule != null) {
+            capsule.setSegmentDisabled(index, !segment.enabled)
+            if (segment.active) {
+                val color = segment.activeColor ?: ACTION_SELECTED
+                capsule.setSegmentStyle(
+                    index, withAlpha(color, 51), withAlpha(color, 178)
+                )
+            } else {
+                capsule.setSegmentStyle(index, null, null)
+            }
+        } else {
+            segmentView.setBackgroundColor(
+                if (segment.active) {
+                    withAlpha(segment.activeColor ?: ACTION_SELECTED, 51)
+                } else {
+                    Color.TRANSPARENT
+                }
+            )
+        }
+    }
 }
 
 /** 操作栏段行：等宽分段（weight 1），段数由调用方决定。 */
@@ -406,6 +685,12 @@ private class GlassActionIconView(context: Context) : View(context) {
     private val rect = RectF()
 
     override fun onDraw(canvas: Canvas) {
+        // 首帧绘制降级：图标画错只缺图标，绝不带崩宿主页面
+        runCatching { onDrawInternal(canvas) }
+            .onFailure { Log.e(TAG, "GlassActionIconView onDraw failed", it) }
+    }
+
+    private fun onDrawInternal(canvas: Canvas) {
         super.onDraw(canvas)
         if (width == 0 || height == 0) return
         val unit = minOf(width, height) / 24f
@@ -413,7 +698,7 @@ private class GlassActionIconView(context: Context) : View(context) {
         canvas.translate((width - 24f * unit) / 2f, (height - 24f * unit) / 2f)
         canvas.scale(unit, unit)
         strokePaint.color = tint
-        strokePaint.strokeWidth = 1.9f
+        strokePaint.strokeWidth = 1.9f // CHECK 分支会加粗，每帧先复位
         fillPaint.color = tint
         when (icon) {
             GlassActionIcon.TOOLBOX -> {
@@ -472,6 +757,109 @@ private class GlassActionIconView(context: Context) : View(context) {
                 canvas.drawLine(9.5f, 12f, 20f, 12f, strokePaint)
                 canvas.drawCircle(5f, 17f, 1.4f, fillPaint)
                 canvas.drawLine(9.5f, 17f, 20f, 17f, strokePaint)
+            }
+            GlassActionIcon.UNDO -> {
+                // 弯折回退箭头（箭头朝左 + 弧线回右下）
+                path.reset()
+                path.moveTo(10f, 4.5f)
+                path.lineTo(4.5f, 10f)
+                path.lineTo(10f, 15.5f)
+                canvas.drawPath(path, strokePaint)
+                path.reset()
+                path.moveTo(4.5f, 10f)
+                path.lineTo(13.5f, 10f)
+                path.quadTo(19.5f, 10f, 19.5f, 15f)
+                path.quadTo(19.5f, 20f, 14.5f, 20f)
+                path.lineTo(9f, 20f)
+                canvas.drawPath(path, strokePaint)
+            }
+            GlassActionIcon.REDO -> {
+                path.reset()
+                path.moveTo(14f, 4.5f)
+                path.lineTo(19.5f, 10f)
+                path.lineTo(14f, 15.5f)
+                canvas.drawPath(path, strokePaint)
+                path.reset()
+                path.moveTo(19.5f, 10f)
+                path.lineTo(10.5f, 10f)
+                path.quadTo(4.5f, 10f, 4.5f, 15f)
+                path.quadTo(4.5f, 20f, 9.5f, 20f)
+                path.lineTo(15f, 20f)
+                canvas.drawPath(path, strokePaint)
+            }
+            GlassActionIcon.WARNING -> {
+                // 警示三角 + 感叹号（真故障时才出现此图标）
+                path.reset()
+                path.moveTo(12f, 4f)
+                path.lineTo(21f, 19.5f)
+                path.lineTo(3f, 19.5f)
+                path.close()
+                canvas.drawPath(path, strokePaint)
+                canvas.drawLine(12f, 10f, 12f, 15f, strokePaint)
+                canvas.drawCircle(12f, 17.3f, 1.1f, fillPaint)
+            }
+            GlassActionIcon.CHECK -> {
+                // 正常态对勾（警示常驻、无问题时显示）
+                strokePaint.strokeWidth = 2.6f
+                path.reset()
+                path.moveTo(4.5f, 12.5f)
+                path.lineTo(9.5f, 17.5f)
+                path.lineTo(19.5f, 6.5f)
+                canvas.drawPath(path, strokePaint)
+            }
+            GlassActionIcon.AI_SPARK -> {
+                // 四角星（AI 入口，全实验室只此一个）
+                path.reset()
+                path.moveTo(11f, 3f)
+                path.quadTo(12.2f, 9.8f, 19f, 11f)
+                path.quadTo(12.2f, 12.2f, 11f, 19f)
+                path.quadTo(9.8f, 12.2f, 3f, 11f)
+                path.quadTo(9.8f, 9.8f, 11f, 3f)
+                path.close()
+                canvas.drawPath(path, fillPaint)
+                path.reset()
+                path.moveTo(18.5f, 3.5f)
+                path.quadTo(19.1f, 6.4f, 22f, 7f)
+                path.quadTo(19.1f, 7.6f, 18.5f, 10.5f)
+                path.quadTo(17.9f, 7.6f, 15f, 7f)
+                path.quadTo(17.9f, 6.4f, 18.5f, 3.5f)
+                path.close()
+                canvas.drawPath(path, fillPaint)
+            }
+            GlassActionIcon.MORE_VERT -> {
+                canvas.drawCircle(12f, 5.5f, 1.9f, fillPaint)
+                canvas.drawCircle(12f, 12f, 1.9f, fillPaint)
+                canvas.drawCircle(12f, 18.5f, 1.9f, fillPaint)
+            }
+            GlassActionIcon.FIT -> {
+                // 四角取景框（显示完整电路）
+                val l = 3.5f; val t = 3.5f; val r = 20.5f; val b = 20.5f
+                val len = 5.5f
+                canvas.drawLine(l, t + len, l, t, strokePaint)
+                canvas.drawLine(l, t, l + len, t, strokePaint)
+                canvas.drawLine(r - len, t, r, t, strokePaint)
+                canvas.drawLine(r, t, r, t + len, strokePaint)
+                canvas.drawLine(r, b - len, r, b, strokePaint)
+                canvas.drawLine(r, b, r - len, b, strokePaint)
+                canvas.drawLine(l + len, b, l, b, strokePaint)
+                canvas.drawLine(l, b, l, b - len, strokePaint)
+            }
+            GlassActionIcon.GRID -> {
+                rect.set(4f, 4f, 20f, 20f)
+                canvas.drawRect(rect, strokePaint)
+                canvas.drawLine(9.3f, 4f, 9.3f, 20f, strokePaint)
+                canvas.drawLine(14.7f, 4f, 14.7f, 20f, strokePaint)
+                canvas.drawLine(4f, 9.3f, 20f, 9.3f, strokePaint)
+                canvas.drawLine(4f, 14.7f, 20f, 14.7f, strokePaint)
+            }
+            GlassActionIcon.EXIT -> {
+                // 左箭头（退出键，右侧带「退出」文字）
+                canvas.drawLine(20f, 12f, 6f, 12f, strokePaint)
+                path.reset()
+                path.moveTo(11f, 6f)
+                path.lineTo(5f, 12f)
+                path.lineTo(11f, 18f)
+                canvas.drawPath(path, strokePaint)
             }
         }
         canvas.restore()

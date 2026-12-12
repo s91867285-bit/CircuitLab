@@ -12,6 +12,7 @@ import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import java.io.ByteArrayInputStream
 import java.io.FileNotFoundException
 import kotlin.coroutines.resume
+import kotlin.math.atan2
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -85,6 +86,212 @@ object OcrEngine {
         return processBitmap(bitmap).textBlocks
             .flatMap { block -> block.lines.map { it.text.trim() } }
             .filter { it.isNotEmpty() }
+    }
+
+    // ==================== 内容方向检测（图片翻正） ====================
+
+    /** 方向探针 OCR 的最长边：标号文字够读即可，四方向耗时/内存可控。 */
+    const val PROBE_MAX_SIDE = 1280
+
+    /**
+     * 自动翻正结果。[bitmap] 为翻正后图片（修正角为 0 时即原图本身；
+     * 非 0 时为新图，原图不回收、归调用方处置，避免 UI 正在显示的
+     * Bitmap 被回收闪退）。[looksSideways] 仅在无文字/把握不足时由
+     * 线条方向启发式给出，供 UI 提示手动旋转，不据此自动转。
+     */
+    data class AutoOrientResult(
+        val bitmap: Bitmap,
+        val correctionDegrees: Int,
+        val reason: OrientationReason,
+        val looksSideways: Boolean = false
+    )
+
+    /**
+     * 内容方向检测 + 自动翻正（EXIF 摆正之外的第二道）：降采样图先跑
+     * 0° OCR，文字正向可信则直接返回（正常图片只多一次小图 OCR）；
+     * 否则对 90/180/270 三个候选修正角各跑一次探针 OCR，按
+     * [ImageOrientation] 评分选文字最正的方向旋转原图。
+     * 无文字/分数接近时不旋转（防误转），UI 手动旋转兜底。
+     * 任何失败降级为原图返回，绝不因方向检测让选图流程闪退。
+     */
+    suspend fun autoOrient(bitmap: Bitmap): AutoOrientResult {
+        requireValid(bitmap)
+        var probeBase: Bitmap? = null
+        try {
+            probeBase = withContext(Dispatchers.Default) {
+                downscale(bitmap, PROBE_MAX_SIDE)
+            }
+            val base = probeBase ?: bitmap
+            val lines0 = probeLines(base, 0)
+            if (ImageOrientation.isUprightConfident(lines0)) {
+                return AutoOrientResult(bitmap, 0, OrientationReason.UPRIGHT)
+            }
+            val probes = mutableListOf(OrientationProbe(0, lines0))
+            for (deg in listOf(90, 180, 270)) {
+                probes += OrientationProbe(deg, probeLines(base, deg))
+            }
+            var decision = ImageOrientation.chooseCorrection(probes)
+            // 兜底：其余方向探针全无文字、但 0° 文本行角度一边倒指向
+            // 横置/倒置时，按角度投票翻正（探针有文字时以探针评分为准）。
+            if (decision.correctionDegrees == 0 &&
+                decision.reason != OrientationReason.UPRIGHT &&
+                probes.drop(1).all { it.lines.isEmpty() }
+            ) {
+                val vote = ImageOrientation.angleVoteCorrection(lines0, 0.75)
+                if (vote != null && vote != 0) {
+                    decision = decision.copy(
+                        correctionDegrees = vote,
+                        reason = OrientationReason.ROTATED_BY_OCR
+                    )
+                }
+            }
+            if (decision.correctionDegrees == 0) {
+                val sideways = withContext(Dispatchers.Default) {
+                    runCatching { looksSideways(base) }.getOrDefault(false)
+                }
+                return AutoOrientResult(bitmap, 0, decision.reason, sideways)
+            }
+            val rotated = withContext(Dispatchers.Default) {
+                rotateBitmap(bitmap, decision.correctionDegrees)
+            }
+            return if (rotated !== bitmap) {
+                AutoOrientResult(
+                    rotated, decision.correctionDegrees, decision.reason
+                )
+            } else {
+                AutoOrientResult(bitmap, 0, OrientationReason.AMBIGUOUS)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            return AutoOrientResult(bitmap, 0, OrientationReason.AMBIGUOUS)
+        } finally {
+            if (probeBase != null && probeBase !== bitmap &&
+                !probeBase.isRecycled
+            ) {
+                probeBase.recycle()
+            }
+        }
+    }
+
+    /** 某个候选修正角的探针 OCR：物理旋转小图后识别，失败返回空样本。 */
+    private suspend fun probeLines(
+        probeBase: Bitmap,
+        correctionDegrees: Int
+    ): List<OcrLineSample> {
+        var rotated: Bitmap? = null
+        return try {
+            val target = if (correctionDegrees == 0) {
+                probeBase
+            } else {
+                withContext(Dispatchers.Default) {
+                    rotateBitmap(probeBase, correctionDegrees)
+                }.also { rotated = it }
+            }
+            val image = withContext(Dispatchers.Default) {
+                InputImage.fromBitmap(target, 0)
+            }
+            samplesOf(process(image))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            emptyList()
+        } finally {
+            if (rotated != null && rotated !== probeBase &&
+                !rotated.isRecycled
+            ) {
+                rotated.recycle()
+            }
+        }
+    }
+
+    /**
+     * ML Kit 结果 -> 纯逻辑样本。文本行角度优先由 cornerPoints
+     * （左上->右上向量）算出，不依赖 angle 字段在旧版 Play 服务上
+     * 返回 0 的问题；cornerPoints 缺失时退回 line.angle。
+     * confidence 为 0 表示不可用，记 null 不冒充。
+     */
+    private fun samplesOf(
+        text: com.google.mlkit.vision.text.Text
+    ): List<OcrLineSample> =
+        text.textBlocks.flatMap { block ->
+            block.lines.map { line ->
+                val cornerAngle = runCatching {
+                    val pts = line.cornerPoints
+                    if (pts == null || pts.size < 2) {
+                        null
+                    } else {
+                        val dx = (pts[1].x - pts[0].x).toDouble()
+                        val dy = (pts[1].y - pts[0].y).toDouble()
+                        if (dx == 0.0 && dy == 0.0) {
+                            null
+                        } else {
+                            Math.toDegrees(atan2(dy, dx))
+                        }
+                    }
+                }.getOrNull()
+                OcrLineSample(
+                    text = line.text,
+                    angleDegrees = cornerAngle
+                        ?: runCatching { line.angle.toDouble() }.getOrNull(),
+                    confidence = runCatching {
+                        line.confidence.toDouble().takeIf { it > 0.0 }
+                    }.getOrNull()
+                )
+            }
+        }
+
+    /** 线条方向启发式（无文字时提示可能横置）：小图二值化后统计长线段。 */
+    private fun looksSideways(bitmap: Bitmap): Boolean {
+        val small = downscale(bitmap, 256) ?: bitmap
+        try {
+            val w = small.width
+            val h = small.height
+            if (w <= 0 || h <= 0) return false
+            val pixels = IntArray(w * h)
+            small.getPixels(pixels, 0, w, 0, 0, w, h)
+            val dark = BooleanArray(w * h) { i ->
+                val p = pixels[i]
+                val lum = (android.graphics.Color.red(p) * 299 +
+                    android.graphics.Color.green(p) * 587 +
+                    android.graphics.Color.blue(p) * 114) / 1000
+                lum < 140
+            }
+            return ImageOrientation.looksSideways(
+                ImageOrientation.lineDirectionStats(dark, w, h)
+            )
+        } finally {
+            if (small !== bitmap && !small.isRecycled) small.recycle()
+        }
+    }
+
+    /** 降采样到最长边 [maxSide]；无需缩放或失败返回 null（调用方用原图）。 */
+    private fun downscale(bitmap: Bitmap, maxSide: Int): Bitmap? {
+        val longSide = maxOf(bitmap.width, bitmap.height)
+        if (longSide <= maxSide) return null
+        val scale = maxSide.toFloat() / longSide
+        return runCatching {
+            Bitmap.createScaledBitmap(
+                bitmap,
+                (bitmap.width * scale).toInt().coerceAtLeast(1),
+                (bitmap.height * scale).toInt().coerceAtLeast(1),
+                true
+            )
+        }.getOrNull()
+    }
+
+    /**
+     * 顺时针旋转 [degreesClockwise]（归一到 0/90/180/270 等任意角度）。
+     * 0° 或失败返回原图；成功返回新图且不回收原图（调用方处置，
+     * UI 手动旋转与自动翻正共用）。
+     */
+    fun rotateBitmap(bitmap: Bitmap, degreesClockwise: Int): Bitmap {
+        val deg = ((degreesClockwise % 360) + 360) % 360
+        if (deg == 0 || bitmap.isRecycled) return bitmap
+        val matrix = Matrix().apply { postRotate(deg.toFloat()) }
+        return runCatching {
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        }.getOrNull()?.takeIf { it !== bitmap } ?: bitmap
     }
 
     private fun requireValid(bitmap: Bitmap) {
