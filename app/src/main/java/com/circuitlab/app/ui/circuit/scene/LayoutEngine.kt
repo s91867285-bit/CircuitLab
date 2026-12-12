@@ -23,8 +23,10 @@ data class ComponentPlacement(
  * 布局引擎（纯逻辑）：
  * - 24dp 网格吸附（[SceneConfig.gridStepDp]）；
  * - 元件最小间距 [SceneConfig.minComponentGapDp]，重叠时螺旋找空位推开，保零相交；
- * - 矩形回路自动整理：按连接顺序（自电源出发沿主回路行走，电压表支路
- *   不穿插主序）沿矩形周长排布，电压表贴被测元件内侧正对面；
+ * - 排版形式 [arrange]：矩形回路/横排（上下两行蛇形）/竖排（左右两列
+ *   蛇形）/紧凑/展开/原图位置，均按连接顺序（自电源出发沿主回路行走，
+ *   电压表支路不穿插主序）排布，电压表贴被测元件内侧正对面，
+ *   只改位置/朝向，连接关系与参数不变；
  * - 新增元件螺旋找空位 [findFreePosition]。
  * 所有坐标都由输入位置/拓扑/视口推导，不写死任何元件坐标。
  */
@@ -383,19 +385,64 @@ object LayoutEngine {
     }
 
     /**
-     * 矩形回路自动整理（精修 4.1，不写死任何元件坐标）：
-     * - 主回路按 [connectionOrder] 排布：首个（电源）左中竖直（A 上 B 下），
-     *   其余依次分到上边（横向）-> 右边（竖直）-> 下边（横向），边内均匀分布
-     *   且中心距不小于元件长边+最小净距（等分太挤时按保底间距居中展开，
-     *   不靠螺旋把元件推离边）；示例电路即电源左、上 S1/A1、右灯泡、下 RP1。
-     * - 电压表一律不占主回路边：并联单元件者放在被测元件朝向回路内侧的
-     *   正对面（RP1 在下边时 V1 在其正上方、引线竖直），朝向与被测一致；
-     *   正对面被占时沿内侧横移/加深一排找最近空位，仍贴被测元件内侧。
-     *   跨多个元件（无单一被测）者放回路内侧、靠近其两端所连主元件。
-     * - 主回路先定版、支路后放且避让已放矩形；位置吸附网格；视口太小
-     *   挤在一起时螺旋消解重叠保零相交（[resolve]）。
+     * 排版形式分发（V14）：按 [mode] 给出全部元件的放置。
+     * 所有形式共用连接顺序与电压表支路贴被测规则、保零重叠，
+     * 只决定位置/朝向，不改连接关系与元件参数。
      */
-    fun arrangeRectangularLoop(
+    fun arrange(
+        mode: SceneLayoutMode,
+        components: List<PlacedComponent>,
+        wires: List<WireLink>,
+        viewport: SceneRect,
+        config: SceneConfig = SceneConfig(),
+        orientations: Map<String, ComponentOrientation> = emptyMap()
+    ): Map<String, ComponentPlacement> = when (mode) {
+        SceneLayoutMode.KEEP_POSITIONS ->
+            layoutFromPositions(components, viewport, config, orientations)
+        SceneLayoutMode.RECTANGULAR_LOOP ->
+            arrangeRectangularLoop(components, wires, viewport, config)
+        SceneLayoutMode.HORIZONTAL_ROWS ->
+            arrangeHorizontalRows(components, wires, viewport, config)
+        SceneLayoutMode.VERTICAL_COLUMNS ->
+            arrangeVerticalColumns(components, wires, viewport, config)
+        SceneLayoutMode.COMPACT_LOOP ->
+            arrangeCompactLoop(components, wires, viewport, config)
+        SceneLayoutMode.EXPANDED_LOOP ->
+            arrangeExpandedLoop(components, wires, viewport, config)
+        SceneLayoutMode.IMAGE_POSITIONS ->
+            layoutFromImagePositions(components, viewport, config, orientations)
+    }
+
+    /** 紧凑：小净距（≤16dp）+ 边内保底间距 + 回路向中心收拢的矩形回路。 */
+    fun arrangeCompactLoop(
+        components: List<PlacedComponent>,
+        wires: List<WireLink>,
+        viewport: SceneRect,
+        config: SceneConfig = SceneConfig()
+    ): Map<String, ComponentPlacement> = arrangeLoop(
+        components, wires, viewport,
+        config.copy(minComponentGapDp = minOf(config.minComponentGapDp, 16f)),
+        LoopStyle.COMPACT
+    )
+
+    /** 展开：大净距（≥52dp）+ 小边距 + 沿边铺满的矩形回路。 */
+    fun arrangeExpandedLoop(
+        components: List<PlacedComponent>,
+        wires: List<WireLink>,
+        viewport: SceneRect,
+        config: SceneConfig = SceneConfig()
+    ): Map<String, ComponentPlacement> = arrangeLoop(
+        components, wires, viewport,
+        config.copy(minComponentGapDp = maxOf(config.minComponentGapDp, 52f)),
+        LoopStyle.EXPANDED
+    )
+
+    /**
+     * 横排（教科书式）：主回路按连接顺序分上下两行蛇形——上行自左向右，
+     * 下行自右向左（与上行同列对齐），元件全部横向；电压表支路贴被测
+     * 元件朝向两行中间一侧的正对面。行距有支路时放大到放得下电压表。
+     */
+    fun arrangeHorizontalRows(
         components: List<PlacedComponent>,
         wires: List<WireLink>,
         viewport: SceneRect,
@@ -403,92 +450,188 @@ object LayoutEngine {
     ): Map<String, ComponentPlacement> {
         if (components.isEmpty()) return emptyMap()
         val ordered = connectionOrder(components, wires)
-        val n = ordered.size
-        val halfW = config.componentSize.width / 2f
-        val halfH = config.componentSize.height / 2f
-        if (n == 1) {
-            val desired = listOf(
-                Desired(ordered[0].id, snap(viewport.center, config.gridStepDp),
-                    ComponentOrientation.HORIZONTAL)
-            )
-            return resolve(desired, viewport, config)
-        }
-        val marginX = loopMargin(viewport.width, halfW, config)
-        val marginY = loopMargin(viewport.height, halfH, config)
+        if (ordered.size == 1) return singleCentered(components, ordered, viewport, config)
+        val (main, branches, branchOf, nets) = splitBranches(ordered, wires)
+        val marginX = loopMargin(viewport.width, config.componentSize.width / 2f, config)
         val left = viewport.left + marginX
         val right = viewport.right - marginX
+        val minSpacing = max(config.componentSize.width, config.componentSize.height) +
+            config.minComponentGapDp
+        val mainDesired = mutableListOf<Desired>()
+        if (main.size <= 2) {
+            // 一两个元件横排即一行并排（不硬拆两行）
+            val xs = edgePositions(left, right, main.size, minSpacing, config.gridStepDp)
+            main.forEachIndexed { i, c ->
+                mainDesired += Desired(
+                    c.id,
+                    ScenePoint(xs[i], snapValue(viewport.center.y, config.gridStepDp)),
+                    ComponentOrientation.HORIZONTAL
+                )
+            }
+        } else {
+            val topCount = (main.size + 1) / 2
+            val xs = edgePositions(left, right, topCount, minSpacing, config.gridStepDp)
+            // 行半距：无支路 72dp；有电压表支路时放大到 96dp，
+            // 使被测元件与贴内侧的电压表、再与对面行都保净距
+            val rowHalf = rowColumnHalf(
+                viewport.height, config.componentSize.height / 2f,
+                if (branches.isEmpty()) 72f else 96f, config
+            )
+            val topY = snapValue(viewport.center.y - rowHalf, config.gridStepDp)
+            val bottomY = snapValue(viewport.center.y + rowHalf, config.gridStepDp)
+            main.take(topCount).forEachIndexed { i, c ->
+                mainDesired += Desired(
+                    c.id, ScenePoint(xs[i], topY), ComponentOrientation.HORIZONTAL
+                )
+            }
+            // 下行蛇形：连接顺序自右向左，列位与上行对齐
+            main.drop(topCount).forEachIndexed { i, c ->
+                mainDesired += Desired(
+                    c.id, ScenePoint(xs[topCount - 1 - i], bottomY),
+                    ComponentOrientation.HORIZONTAL
+                )
+            }
+        }
+        return finishArrange(
+            components, main, branches, branchOf, nets, mainDesired, viewport, config
+        )
+    }
+
+    /**
+     * 竖排：主回路按连接顺序分左右两列蛇形——左列自上而下，
+     * 右列自下而上（与左列同行对齐），元件全部竖直；电压表支路贴被测
+     * 元件朝向两列中间一侧的正对面。列距有支路时放大到放得下电压表。
+     */
+    fun arrangeVerticalColumns(
+        components: List<PlacedComponent>,
+        wires: List<WireLink>,
+        viewport: SceneRect,
+        config: SceneConfig = SceneConfig()
+    ): Map<String, ComponentPlacement> {
+        if (components.isEmpty()) return emptyMap()
+        val ordered = connectionOrder(components, wires)
+        if (ordered.size == 1) return singleCentered(components, ordered, viewport, config)
+        val (main, branches, branchOf, nets) = splitBranches(ordered, wires)
+        val marginY = loopMargin(viewport.height, config.componentSize.width / 2f, config)
         val top = viewport.top + marginY
         val bottom = viewport.bottom - marginY
-        val midY = (top + bottom) / 2f
-        if (n == 2) {
-            val desired = listOf(
-                Desired(ordered[0].id,
-                    ScenePoint(snapValue(left, config.gridStepDp), snapValue(midY, config.gridStepDp)),
-                    ComponentOrientation.HORIZONTAL),
-                Desired(ordered[1].id,
-                    ScenePoint(snapValue(right, config.gridStepDp), snapValue(midY, config.gridStepDp)),
-                    ComponentOrientation.HORIZONTAL)
+        val minSpacing = max(config.componentSize.width, config.componentSize.height) +
+            config.minComponentGapDp
+        val mainDesired = mutableListOf<Desired>()
+        if (main.size <= 2) {
+            val ys = edgePositions(top, bottom, main.size, minSpacing, config.gridStepDp)
+            main.forEachIndexed { i, c ->
+                mainDesired += Desired(
+                    c.id,
+                    ScenePoint(snapValue(viewport.center.x, config.gridStepDp), ys[i]),
+                    ComponentOrientation.VERTICAL
+                )
+            }
+        } else {
+            val leftCount = (main.size + 1) / 2
+            val ys = edgePositions(top, bottom, leftCount, minSpacing, config.gridStepDp)
+            val colHalf = rowColumnHalf(
+                viewport.width, config.componentSize.height / 2f,
+                if (branches.isEmpty()) 72f else 96f, config
             )
-            val resolved = resolve(desired, viewport, config)
-            return reorder(components, resolved)
+            val leftX = snapValue(viewport.center.x - colHalf, config.gridStepDp)
+            val rightX = snapValue(viewport.center.x + colHalf, config.gridStepDp)
+            main.take(leftCount).forEachIndexed { i, c ->
+                mainDesired += Desired(
+                    c.id, ScenePoint(leftX, ys[i]), ComponentOrientation.VERTICAL
+                )
+            }
+            // 右列蛇形：连接顺序自下而上，行位与左列对齐
+            main.drop(leftCount).forEachIndexed { i, c ->
+                mainDesired += Desired(
+                    c.id, ScenePoint(rightX, ys[leftCount - 1 - i]),
+                    ComponentOrientation.VERTICAL
+                )
+            }
         }
+        return finishArrange(
+            components, main, branches, branchOf, nets, mainDesired, viewport, config
+        )
+    }
 
-        // 电压表不占主回路边（跨多元件者同样如此）；全是电压表时退回全排主边
+    /** 单元件居中（各形式共用）。 */
+    private fun singleCentered(
+        components: List<PlacedComponent>,
+        ordered: List<PlacedComponent>,
+        viewport: SceneRect,
+        config: SceneConfig
+    ): Map<String, ComponentPlacement> = reorder(
+        components,
+        resolve(
+            listOf(
+                Desired(
+                    ordered[0].id, snap(viewport.center, config.gridStepDp),
+                    ComponentOrientation.HORIZONTAL
+                )
+            ), viewport, config
+        )
+    )
+
+    /** 横排/竖排行（列）半距：目标值夹在「至少保净距」与「不超视口边距」之间。 */
+    private fun rowColumnHalf(
+        viewportExtent: Float,
+        halfCross: Float,
+        target: Float,
+        config: SceneConfig
+    ): Float {
+        val maxHalf = viewportExtent / 2f -
+            loopMargin(viewportExtent, halfCross, config)
+        val minHalf = halfCross + config.minComponentGapDp / 2f
+        return target.coerceIn(minOf(minHalf, maxHalf), maxOf(minHalf, maxHalf))
+    }
+
+    /** 主回路/电压表支路拆分结果（各排版形式共用）。 */
+    private class BranchSplit(
+        val main: List<PlacedComponent>,
+        val branches: List<PlacedComponent>,
+        val branchOf: Map<String, String>,
+        val nets: Map<String, String>
+    ) {
+        operator fun component1() = main
+        operator fun component2() = branches
+        operator fun component3() = branchOf
+        operator fun component4() = nets
+    }
+
+    /**
+     * 电压表不占主序位置（跨多元件者同样如此）；全是电压表时退回全排主序。
+     * [ordered] 须为 [connectionOrder] 结果，支路保持其相对顺序。
+     */
+    private fun splitBranches(
+        ordered: List<PlacedComponent>,
+        wires: List<WireLink>
+    ): BranchSplit {
         val nets = terminalNets(ordered, wires)
         val branchOf = voltmeterBranches(ordered, nets)
         val main = ordered.filter { it.type != ComponentType.VOLTMETER }
             .ifEmpty { ordered }
         val mainIds = main.map { it.id }.toSet()
         val branches = ordered.filter { it.id !in mainIds }
+        return BranchSplit(main, branches, branchOf, nets)
+    }
 
-        // 主回路：首个左中竖直，其余分上/右/下三边（数量尽量均分，上边优先多一个）
-        val rest = main.drop(1)
-        val m = rest.size
-        // 分层排布：上下两行多放（干路/并联支路分行）、右边少放，
-        // 多支路多开关时不再把元件全挤到周长一圈互相贴脸。
-        val topCount = if (m == 0) 0 else maxOf(1, (m * 2 + 4) / 5)
-        val bottomCount = if (m - topCount <= 0) 0
-            else maxOf(1, (m - topCount) * 2 / 3)
-        val rightCount = m - topCount - bottomCount
-        // 边内中心距保底 = 元件长边 + 最小净距：等分间距不足时不再挤成一团
-        val minSpacing = max(config.componentSize.width, config.componentSize.height) +
-            config.minComponentGapDp
-        val mainDesired = mutableListOf(
-            Desired(
-                main[0].id,
-                ScenePoint(snapValue(left, config.gridStepDp), snapValue(midY, config.gridStepDp)),
-                ComponentOrientation.VERTICAL
-            )
-        )
-        var idx = 0
-        for (x in edgePositions(left, right, topCount, minSpacing, config.gridStepDp)) {
-            mainDesired += Desired(
-                rest[idx++].id,
-                ScenePoint(x, snapValue(top, config.gridStepDp)),
-                ComponentOrientation.HORIZONTAL
-            )
-        }
-        for (y in edgePositions(top, bottom, rightCount, minSpacing, config.gridStepDp)) {
-            mainDesired += Desired(
-                rest[idx++].id,
-                ScenePoint(snapValue(right, config.gridStepDp), y),
-                ComponentOrientation.VERTICAL
-            )
-        }
-        // 下边按回路走向自右向左排（与上边镜像），单个时居中
-        for (x in edgePositions(left, right, bottomCount, minSpacing, config.gridStepDp).asReversed()) {
-            mainDesired += Desired(
-                rest[idx++].id,
-                ScenePoint(x, snapValue(bottom, config.gridStepDp)),
-                ComponentOrientation.HORIZONTAL
-            )
-        }
-        // 主回路先定版：支路位置以定版后的被测元件为准（小视口主元件被
-        // 螺旋推开时，电压表仍贴着它内侧，而不是贴着原计划位置）
+    /**
+     * 排版收尾（各形式共用）：主回路先定版（[resolve] 保零重叠），
+     * 电压表支路再逐个贴被测元件内侧正对面找空位（避让已放矩形），
+     * 最后恢复输入顺序。支路位置以定版后的被测元件为准。
+     */
+    private fun finishArrange(
+        components: List<PlacedComponent>,
+        main: List<PlacedComponent>,
+        branches: List<PlacedComponent>,
+        branchOf: Map<String, String>,
+        nets: Map<String, String>,
+        mainDesired: List<Desired>,
+        viewport: SceneRect,
+        config: SceneConfig
+    ): Map<String, ComponentPlacement> {
         val resolvedMain = resolve(mainDesired, viewport, config)
         if (branches.isEmpty()) return reorder(components, resolvedMain)
-
-        // 电压表支路：逐个在被测元件内侧候选位中挑第一个空位
         val placedRects = resolvedMain.values.map { it.rect }.toMutableList()
         val branchDesired = mutableListOf<Desired>()
         for (branch in branches) {
@@ -497,7 +640,7 @@ object LayoutEngine {
                 branchDesiredOpposite(branch.id, measured, viewport, placedRects, config)
             } else {
                 // 无单一被测（跨多元件/未连通）：锚点取其两端所连主元件
-                // 中心向回路中心拉一半，周围按距离找空位，横向放置
+                // 中心向视口中心拉一半，周围按距离找空位，横向放置
                 val branchNets = setOf(
                     nets.getValue(branch.terminalKey(true)),
                     nets.getValue(branch.terminalKey(false))
@@ -537,6 +680,158 @@ object LayoutEngine {
         return reorder(components, resolvedMain + resolvedBranches)
     }
 
+    /**
+     * 矩形回路自动整理（精修 4.1，不写死任何元件坐标）：
+     * - 主回路按 [connectionOrder] 排布：首个（电源）左中竖直（A 上 B 下），
+     *   其余依次分到上边（横向）-> 右边（竖直）-> 下边（横向），边内均匀分布
+     *   且中心距不小于元件长边+最小净距（等分太挤时按保底间距居中展开，
+     *   不靠螺旋把元件推离边）；示例电路即电源左、上 S1/A1、右灯泡、下 RP1。
+     * - 电压表一律不占主回路边：并联单元件者放在被测元件朝向回路内侧的
+     *   正对面（RP1 在下边时 V1 在其正上方、引线竖直），朝向与被测一致；
+     *   正对面被占时沿内侧横移/加深一排找最近空位，仍贴被测元件内侧。
+     *   跨多个元件（无单一被测）者放回路内侧、靠近其两端所连主元件。
+     * - 主回路先定版、支路后放且避让已放矩形；位置吸附网格；视口太小
+     *   挤在一起时螺旋消解重叠保零相交（[resolve]）。
+     */
+    fun arrangeRectangularLoop(
+        components: List<PlacedComponent>,
+        wires: List<WireLink>,
+        viewport: SceneRect,
+        config: SceneConfig = SceneConfig()
+    ): Map<String, ComponentPlacement> =
+        arrangeLoop(components, wires, viewport, config, LoopStyle.STANDARD)
+
+    /** 矩形回路三种密度：标准/紧凑（收拢）/展开（铺满），拓扑排法一致。 */
+    private enum class LoopStyle { STANDARD, COMPACT, EXPANDED }
+
+    private fun arrangeLoop(
+        components: List<PlacedComponent>,
+        wires: List<WireLink>,
+        viewport: SceneRect,
+        config: SceneConfig,
+        style: LoopStyle
+    ): Map<String, ComponentPlacement> {
+        if (components.isEmpty()) return emptyMap()
+        val ordered = connectionOrder(components, wires)
+        val n = ordered.size
+        val halfW = config.componentSize.width / 2f
+        val halfH = config.componentSize.height / 2f
+        if (n == 1) return singleCentered(components, ordered, viewport, config)
+        // 边内中心距保底 = 元件长边 + 最小净距：等分间距不足时不再挤成一团
+        val minSpacing = max(config.componentSize.width, config.componentSize.height) +
+            config.minComponentGapDp
+        if (n == 2) {
+            val (lx, rx) = if (style == LoopStyle.COMPACT) {
+                val half = minSpacing / 2f
+                (viewport.center.x - half) to (viewport.center.x + half)
+            } else {
+                val marginX = loopMarginFor(style, viewport.width, halfW, config)
+                (viewport.left + marginX) to (viewport.right - marginX)
+            }
+            val desired = listOf(
+                Desired(ordered[0].id,
+                    ScenePoint(snapValue(lx, config.gridStepDp),
+                        snapValue(viewport.center.y, config.gridStepDp)),
+                    ComponentOrientation.HORIZONTAL),
+                Desired(ordered[1].id,
+                    ScenePoint(snapValue(rx, config.gridStepDp),
+                        snapValue(viewport.center.y, config.gridStepDp)),
+                    ComponentOrientation.HORIZONTAL)
+            )
+            return reorder(components, resolve(desired, viewport, config))
+        }
+
+        val (main, branches, branchOf, nets) = splitBranches(ordered, wires)
+
+        // 主回路：首个左中竖直，其余分上/右/下三边（数量尽量均分，上边优先多一个）
+        val rest = main.drop(1)
+        val m = rest.size
+        // 分层排布：上下两行多放（干路/并联支路分行）、右边少放，
+        // 多支路多开关时不再把元件全挤到周长一圈互相贴脸。
+        val topCount = if (m == 0) 0 else maxOf(1, (m * 2 + 4) / 5)
+        val bottomCount = if (m - topCount <= 0) 0
+            else maxOf(1, (m - topCount) * 2 / 3)
+        val rightCount = m - topCount - bottomCount
+
+        // 回路边界：标准按 loopMargin；展开贴近视口边缘铺满；
+        // 紧凑按所需跨度向中心收拢（不小于放得下支路的最小回路）。
+        val left: Float; val right: Float; val top: Float; val bottom: Float
+        if (style == LoopStyle.COMPACT) {
+            val maxRow = maxOf(topCount, bottomCount)
+            val halfSpanX = maxOf(
+                (maxRow - 1).coerceAtLeast(0) * minSpacing / 2f + halfW + 24f, 84f
+            ).coerceAtMost(maxOf(84f, viewport.width / 2f - halfW - 4f))
+            val halfSpanY = maxOf(
+                (rightCount - 1).coerceAtLeast(0) * minSpacing / 2f +
+                    max(config.componentSize.width, config.componentSize.height) / 2f + 24f,
+                84f
+            ).coerceAtMost(maxOf(84f, viewport.height / 2f - halfH - 4f))
+            left = viewport.center.x - halfSpanX
+            right = viewport.center.x + halfSpanX
+            top = viewport.center.y - halfSpanY
+            bottom = viewport.center.y + halfSpanY
+        } else {
+            val marginX = loopMarginFor(style, viewport.width, halfW, config)
+            val marginY = loopMarginFor(style, viewport.height, halfH, config)
+            left = viewport.left + marginX
+            right = viewport.right - marginX
+            top = viewport.top + marginY
+            bottom = viewport.bottom - marginY
+        }
+        val midY = (top + bottom) / 2f
+        // 边内间距：紧凑只用保底间距（整组收拢），展开按边长铺满，标准等分
+        val fill = style != LoopStyle.COMPACT
+        val expandedFill = style == LoopStyle.EXPANDED
+        val mainDesired = mutableListOf(
+            Desired(
+                main[0].id,
+                ScenePoint(snapValue(left, config.gridStepDp), snapValue(midY, config.gridStepDp)),
+                ComponentOrientation.VERTICAL
+            )
+        )
+        var idx = 0
+        for (x in edgePositions(left, right, topCount, minSpacing, config.gridStepDp,
+            fill, expandedFill)) {
+            mainDesired += Desired(
+                rest[idx++].id,
+                ScenePoint(x, snapValue(top, config.gridStepDp)),
+                ComponentOrientation.HORIZONTAL
+            )
+        }
+        for (y in edgePositions(top, bottom, rightCount, minSpacing, config.gridStepDp,
+            fill, expandedFill)) {
+            mainDesired += Desired(
+                rest[idx++].id,
+                ScenePoint(snapValue(right, config.gridStepDp), y),
+                ComponentOrientation.VERTICAL
+            )
+        }
+        // 下边按回路走向自右向左排（与上边镜像），单个时居中
+        for (x in edgePositions(left, right, bottomCount, minSpacing, config.gridStepDp,
+            fill, expandedFill).asReversed()) {
+            mainDesired += Desired(
+                rest[idx++].id,
+                ScenePoint(x, snapValue(bottom, config.gridStepDp)),
+                ComponentOrientation.HORIZONTAL
+            )
+        }
+        return finishArrange(
+            components, main, branches, branchOf, nets, mainDesired, viewport, config
+        )
+    }
+
+    /** 回路边距：展开贴边（半个元件+6dp），其余用 [loopMargin]。 */
+    private fun loopMarginFor(
+        style: LoopStyle,
+        viewportExtent: Float,
+        halfComponent: Float,
+        config: SceneConfig
+    ): Float = if (style == LoopStyle.EXPANDED) {
+        minOf(loopMargin(viewportExtent, halfComponent, config), halfComponent + 6f)
+    } else {
+        loopMargin(viewportExtent, halfComponent, config)
+    }
+
     /** 返回顺序恢复为输入顺序，方便调用方与元件列表对齐。 */
     private fun reorder(
         components: List<PlacedComponent>,
@@ -557,11 +852,19 @@ object LayoutEngine {
         to: Float,
         count: Int,
         minSpacing: Float,
-        grid: Float
+        grid: Float,
+        fill: Boolean = true,
+        expandedFill: Boolean = false
     ): List<Float> {
         if (count <= 0) return emptyList()
         if (count == 1) return listOf(snapValue((from + to) / 2f, grid))
-        val spacing = max(minSpacing, (to - from) / (count + 1))
+        // fill=false（紧凑）只用保底间距整组居中收拢；expandedFill（展开）
+        // 按 count 等分铺满边长；标准按 count+1 等分
+        val spacing = when {
+            !fill -> minSpacing
+            expandedFill -> max(minSpacing, (to - from) / count)
+            else -> max(minSpacing, (to - from) / (count + 1))
+        }
         val start = (from + to) / 2f - spacing * (count - 1) / 2f
         val pos = (0 until count)
             .map { snapValue(start + it * spacing, grid) }

@@ -15,4 +15,6 @@
     <color name="accent_ice">#9CC3FF</color>
     <color name="accent_mint">#4FD1A1</color>
     <color name="danger">#FF7A7A</color>
+    <!-- 自适应图标背景：与图标源图圆角矩形外深蓝底同色，前景深色角无缝衔接 -->
+    <color name="ic_launcher_background">#050B21</color>
 </resources>

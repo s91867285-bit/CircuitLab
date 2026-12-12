@@ -39,6 +39,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Delete
@@ -304,6 +305,22 @@ fun LabScreen(
     var rectangularLayout by remember(initialEditorJson) {
         mutableStateOf(restoredAutosave?.rectangularLayout ?: (initialEditorJson == null))
     }
+    // 排版形式（V14）：pendingArrangeMode 为待执行的整理形式（非空时传给
+    // 画布，整理结果回写坐标+朝向后清回保留坐标，与原自动排布同一路径）；
+    // currentLayoutForm 为菜单打勾的当前形式，手动拖动/撤销/重做后清为空
+    // （已不是纯粹的该形式）。rectangularLayout 保留作自动保存兼容标记：
+    // 待整理时为 true，回写完成后 false。形式本身不落盘，恢复后以
+    // rectangularLayout 推断（true 视为矩形回路待整理，与旧行为一致）。
+    var pendingArrangeMode by remember(initialEditorJson) {
+        mutableStateOf<SceneLayoutMode?>(
+            if (rectangularLayout) SceneLayoutMode.RECTANGULAR_LOOP else null
+        )
+    }
+    var currentLayoutForm by remember(initialEditorJson) {
+        mutableStateOf<SceneLayoutMode?>(
+            if (rectangularLayout) SceneLayoutMode.RECTANGULAR_LOOP else null
+        )
+    }
     var orientations by remember(initialEditorJson) {
         mutableStateOf<Map<String, ComponentOrientation>>(
             restoredAutosave?.orientations
@@ -567,6 +584,13 @@ fun LabScreen(
     fun undo() {
         val prev = history.undo(editorState.value) ?: return
         editorState.value = prev
+        // 朝向表与恢复的坐标同步（排版回写时 vertical 已随坐标入历史，
+        // 撤销排版须连朝向一起回退，否则符号朝向与位置对不上）
+        orientations = prev.components.filter { it.vertical }
+            .associate { it.id to ComponentOrientation.VERTICAL }
+        currentLayoutForm = null
+        pendingArrangeMode = null
+        rectangularLayout = false
         historyTick++
         deletingIds = emptySet(); deletingWireIds = emptySet()
         placingType = null
@@ -576,6 +600,11 @@ fun LabScreen(
     fun redo() {
         val next = history.redo(editorState.value) ?: return
         editorState.value = next
+        orientations = next.components.filter { it.vertical }
+            .associate { it.id to ComponentOrientation.VERTICAL }
+        currentLayoutForm = null
+        pendingArrangeMode = null
+        rectangularLayout = false
         historyTick++
         deletingIds = emptySet(); deletingWireIds = emptySet()
         placingType = null
@@ -1091,16 +1120,15 @@ fun LabScreen(
                     changedSignal = changedSignal,
                     // 故障/放置提示由顶部状态胶囊+单行提示承担，不进电路区域（L09）
                     showStatusOverlays = false,
-                    layoutMode = if (rectangularLayout) {
-                        SceneLayoutMode.RECTANGULAR_LOOP
-                    } else {
-                        SceneLayoutMode.KEEP_POSITIONS
-                    },
+                    layoutMode = pendingArrangeMode
+                        ?: SceneLayoutMode.KEEP_POSITIONS,
                     orientations = orientations,
                     onUnplacedLabelsChanged = { unplacedLabelCount = it.size },
                     onRectangularLayoutSync = { syncedPositions, syncedOrientations ->
-                        // 矩形整理结果回写归一化坐标+朝向（不进历史栈，撤销仍回整理前）
+                        // 排版整理结果回写归一化坐标+朝向（历史已在点选形式时
+                        // 入栈，撤销回整理前坐标+朝向；连接/参数不变）
                         orientations = syncedOrientations
+                        pendingArrangeMode = null
                         rectangularLayout = false
                         val cur = editorState.value
                         editorState.value = cur.copy(
@@ -1146,6 +1174,8 @@ fun LabScreen(
                             pushHistory()
                             dragHistoryFor = id
                         }
+                        // 手动挪过位置后不再是纯粹的排版形式，菜单打勾清除
+                        if (currentLayoutForm != null) currentLayoutForm = null
                         if (pos.x.isFinite() && pos.y.isFinite()) {
                             val cur = editorState.value.component(id)
                             if (cur != null) {
@@ -1778,17 +1808,26 @@ fun LabScreen(
                         resetSignal++
                         animRunning = true
                     },
-                    onAutoArrange = {
+                    currentLayoutForm = currentLayoutForm,
+                    onSelectLayoutForm = { mode ->
                         showMoreMenu = false
-                        pushHistory()
-                        rectangularLayout = true
-                        viewportResetSignal++
+                        currentLayoutForm = mode
+                        if (editorState.value.components.isNotEmpty()) {
+                            // 与原自动排布相同：先入历史栈，再触发画布整理
+                            // 并回写坐标+朝向，连接/参数不变，可撤销
+                            pushHistory()
+                            pendingArrangeMode = mode
+                            rectangularLayout = true
+                            viewportResetSignal++
+                        }
                     },
                     onGuide = { showMoreMenu = false; coachStep = 0 },
                     onLegend = { showMoreMenu = false; showLegend = true },
                     onExample = {
                         showMoreMenu = false
                         commit(defaultDemo())
+                        pendingArrangeMode = SceneLayoutMode.RECTANGULAR_LOOP
+                        currentLayoutForm = SceneLayoutMode.RECTANGULAR_LOOP
                         rectangularLayout = true
                         selectedId = null; selectedWireId = null
                         pendingTerminal = null; placingType = null
@@ -2892,7 +2931,8 @@ private fun LabOverflowMenu(
     onToggleAnim: (Boolean) -> Unit,
     onSpeed: (Float) -> Unit,
     onResetSim: () -> Unit,
-    onAutoArrange: () -> Unit,
+    currentLayoutForm: SceneLayoutMode?,
+    onSelectLayoutForm: (SceneLayoutMode) -> Unit,
     onGuide: () -> Unit,
     onLegend: () -> Unit,
     onExample: () -> Unit,
@@ -2956,7 +2996,44 @@ private fun LabOverflowMenu(
         }
         MenuActionRow(Icons.Filled.Refresh, "重播动画", onClick = onResetSim)
         MenuGroupTitle("排布")
-        MenuActionRow(Icons.Filled.Dashboard, "自动排布", onClick = onAutoArrange)
+        // 排版形式多选一：点选即弹性动画切换，连接关系不变；当前形式打勾
+        MenuActionRow(
+            Icons.Filled.Dashboard, "矩形回路",
+            selected = currentLayoutForm == SceneLayoutMode.RECTANGULAR_LOOP,
+            onClick = { onSelectLayoutForm(SceneLayoutMode.RECTANGULAR_LOOP) }
+        )
+        MenuActionRow(
+            Icons.Filled.Dashboard, "横排",
+            subtitle = "上下两行蛇形",
+            selected = currentLayoutForm == SceneLayoutMode.HORIZONTAL_ROWS,
+            onClick = { onSelectLayoutForm(SceneLayoutMode.HORIZONTAL_ROWS) }
+        )
+        MenuActionRow(
+            Icons.Filled.Dashboard, "竖排",
+            subtitle = "左右两列蛇形",
+            selected = currentLayoutForm == SceneLayoutMode.VERTICAL_COLUMNS,
+            onClick = { onSelectLayoutForm(SceneLayoutMode.VERTICAL_COLUMNS) }
+        )
+        MenuActionRow(
+            Icons.Filled.Dashboard, "紧凑",
+            subtitle = "小间距收拢",
+            selected = currentLayoutForm == SceneLayoutMode.COMPACT_LOOP,
+            onClick = { onSelectLayoutForm(SceneLayoutMode.COMPACT_LOOP) }
+        )
+        MenuActionRow(
+            Icons.Filled.Dashboard, "展开",
+            subtitle = "大间距铺满",
+            selected = currentLayoutForm == SceneLayoutMode.EXPANDED_LOOP,
+            onClick = { onSelectLayoutForm(SceneLayoutMode.EXPANDED_LOOP) }
+        )
+        MenuActionRow(
+            Icons.Filled.Dashboard, "原图位置",
+            // 编辑器坐标无单独原图字段：识别转入未改动时当前坐标即原图
+            // 相对位置；改动过则按当前相对位置铺满重排，故始终可点
+            subtitle = "按相对位置铺满（识别转入时为原图）",
+            selected = currentLayoutForm == SceneLayoutMode.IMAGE_POSITIONS,
+            onClick = { onSelectLayoutForm(SceneLayoutMode.IMAGE_POSITIONS) }
+        )
         MenuGroupTitle("帮助")
         MenuActionRow(Icons.Filled.Help, "操作说明", onClick = onGuide)
         MenuActionRow(Icons.Filled.Info, "图例", onClick = onLegend)
@@ -3042,6 +3119,8 @@ private fun MenuActionRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     danger: Boolean = false,
+    subtitle: String? = null,
+    selected: Boolean = false,
     onClick: () -> Unit
 ) {
     Row(
@@ -3056,13 +3135,30 @@ private fun MenuActionRow(
             tint = if (danger) Tokens.Colors.Danger else LabColors.TextSecondary,
             modifier = Modifier.size(22.dp)
         )
-        Text(
-            label,
-            color = if (danger) Tokens.Colors.Danger else LabColors.TextPrimary,
-            style = MaterialTheme.typography.bodyMedium,
-            maxLines = 1,
-            modifier = Modifier.weight(1f)
-        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                label,
+                color = if (danger) Tokens.Colors.Danger else LabColors.TextPrimary,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1
+            )
+            if (subtitle != null) {
+                Text(
+                    subtitle,
+                    color = LabColors.TextTertiary,
+                    style = Tokens.Type.caption,
+                    maxLines = 1
+                )
+            }
+        }
+        if (selected) {
+            Icon(
+                Icons.Filled.Check, contentDescription = "当前排版",
+                tint = Tokens.Colors.Selected,
+                modifier = Modifier.size(22.dp)
+            )
+        }
     }
 }
 

@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -45,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,18 +53,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.unit.min
 import com.circuitlab.app.ai.AIConfig
 import com.circuitlab.app.ai.AIConfigStore
 import com.circuitlab.app.ai.AIError
@@ -120,8 +122,15 @@ import kotlinx.coroutines.withContext
 * 杀进程后清空（不落盘，避免把对话写进实验存档）。窗内可手动清空。
 * - 展开/收起用与工具箱抽屉同级的弹簧（阻尼 0.72 微过冲、过帧门、
 * 中途反向速度连续）；点画布空白（遮罩）/关闭键/系统返回收起；
-* 输入区 imePadding 抬升；V13 键盘弹出时窗体占满键盘上方空间、
-* 输入行贴键盘，回答分段排版（AiTextCleaner.paragraphs）。
+* 输入区随键盘抬升；V13 键盘弹出时窗体占满键盘上方空间、
+* 回答分段排版（AiTextCleaner.paragraphs）。
+* 键盘跟随修复：此前窗挂画布 Box、画布下方隔着 64dp 底部操作栏，
+* imePadding 只把窗抬到「画布底 - 键盘高」，与键盘顶之间恒差一个
+* 操作栏高度（截图红圈空隙）；且 imeVisible 布尔一翻转窗体宽高
+* 整档跳变，收键盘时等 insets 归零才跳回小窗。现改为按 ime insets
+* 动画值连续计算：窗底 = max(静止间隙, ime - 画布下方高度)，键盘
+* 升过操作栏后窗底始终贴键盘顶、随键盘逐帧升降；宽高按 ime 比例
+* 平滑插值（labAiPanelGeometry），收键盘全程跟手回正、无跳变。
 */
 
 /** 一条对话消息；[failed] 的用户消息带错误说明与重试入口。 */
@@ -157,6 +166,52 @@ internal fun labAiConfigState(config: AIConfig): LabAiConfigState = when {
     LabAiConfigState.NotReady("Base URL 不完整或不正确")
     else -> LabAiConfigState.Ready(config.provider.displayName, config.model.trim())
 }
+
+/** 对话窗几何（dp）：宽高、窗底距画布底间隙、键盘升起比例（已平滑）。 */
+internal data class LabAiPanelGeometry(
+    val widthDp: Float,
+    val heightDp: Float,
+    val bottomGapDp: Float,
+    val imeFraction: Float
+)
+
+/**
+ * 按 ime insets 动画值连续计算窗体几何（纯函数，可单测）。
+ *
+ * 坐标：画布底距窗口底 [belowCanvasDp]（底部操作栏 64dp，实测），
+ * 键盘顶距窗口底 = [imeBottomDp]。窗底距画布底取
+ * max(静止间隙 10, ime - belowCanvas)：键盘未升过操作栏时窗静止在
+ * 画布左下；升过后窗底距窗口底恒等于 ime，即严丝合缝贴键盘顶，
+ * 随键盘动画逐帧升降。宽高在小窗与「占满键盘上方」之间按
+ * ime/260dp 平滑插值（smoothstep），不做布尔整档切换——打开不跳、
+ * 收起全程跟手回正，ime 归零时恰好回到静止小窗。
+ */
+internal fun labAiPanelGeometry(
+    imeBottomDp: Float,
+    belowCanvasDp: Float,
+    maxWidthDp: Float,
+    maxHeightDp: Float
+): LabAiPanelGeometry {
+    val ime = imeBottomDp.coerceAtLeast(0f)
+    val below = belowCanvasDp.coerceIn(0f, 240f)
+    val raw = (ime / 260f).coerceIn(0f, 1f)
+    val eased = raw * raw * (3f - 2f * raw)
+    val bottomGap = maxOf(10f, ime - below)
+    // 键盘上方可用高：画布顶留 10dp，窗底在 bottomGap 处
+    val availHeight = (maxHeightDp - bottomGap - 10f).coerceAtLeast(0f)
+    val restHeight = minOf((maxHeightDp - 20f).coerceAtLeast(0f) * 0.86f, 520f)
+    val height = minOf(
+        restHeight + (availHeight - restHeight) * eased,
+        availHeight
+    ).coerceAtLeast(0f)
+    val restWidth = minOf(maxWidthDp, 380f)
+    val width = (restWidth + (maxWidthDp - restWidth) * eased).coerceAtLeast(0f)
+    return LabAiPanelGeometry(width, height, bottomGap, eased)
+}
+
+/** 学生明确要求展开讲时才放宽输出上限，其余一律短答。 */
+internal fun labAiWantsDetail(question: String): Boolean =
+    listOf("详细", "展开", "细讲", "一步一步", "分步讲").any { question.contains(it) }
 
 /**
 * 对话窗覆盖层：挂在画布 Box 内（fillMaxSize），遮罩点击收起，
@@ -263,27 +318,32 @@ fun LabAiChatOverlay(
                     }
                 }.onFailure { CrashLog.record(context, "LabAiChat.dispatch.summary", it) }
                     .getOrDefault("电路摘要暂不可用，请结合学生问题回答。")
+                // 回答简洁：默认短答封顶 300 token（提示词限 2~4 短句），
+                // 学生明确说详细讲/展开讲时才放宽，避免长篇大论
+                val detailed = labAiWantsDetail(question)
                 val result = AIService.chat(
                     AIRequest(
                         systemPrompt = LAB_AI_SYSTEM_PROMPT,
                         userPrompt = buildLabAiUserPrompt(summary, history, question),
                         jsonMode = false,
-                        // 回答简洁：输出封顶防长篇大论（提示词限 3~6 句）
-                        maxTokensCap = 500,
+                        maxTokensCap = if (detailed) 700 else 300,
                         timeoutSecOverride = 60L
                     )
                 )
                 result.fold(
                     onSuccess = { response ->
-                        // LaTeX/Markdown 兜底清洗后再入库显示（V12）
-                        val text = AiTextCleaner.clean(response.text)
+                        // LaTeX/Markdown 兜底清洗 + 限长后入库：超长在
+                        // 句末截断，结论在最前（提示词要求先结论）得以保留
+                        val text = AiTextCleaner.cleanAndLimit(
+                            response.text, if (detailed) 1200 else 400
+                        )
                         if (text.isBlank()) {
                             markFailed(userMsgId, "AI 无响应，请重试。")
                         } else {
                             messages += LabAiChatMessage(
                                 id = LabAiChatSession.nextId++,
                                 fromUser = false,
-                                text = text.take(6000)
+                                text = text
                             )
                         }
                     },
@@ -356,9 +416,30 @@ fun LabAiChatOverlay(
 
     val accentInt by AppSettings.accentColors.collectAsState()
     val accent = Color(accentInt)
+    // 画布底距窗口底的高度（底部操作栏 64dp，含可能的导航栏差异）：
+    // 静止时实测，键盘动画期间不更新（窗口不缩放时恒定），
+    // 初值 64dp 与 LabScreen 底部操作栏占高一致。
+    var belowCanvasDp by remember { mutableFloatStateOf(64f) }
 
     if (!mounted) return
-    Box(modifier.fillMaxSize()) {
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val imeBottomDp = with(density) { imeBottomPx.toDp().value }
+    val windowHeightPx = LocalWindowInfo.current.containerSize.height
+    Box(
+        modifier.fillMaxSize().onGloballyPositioned { coords ->
+            if (imeBottomPx == 0 && windowHeightPx > 0) {
+                val belowPx = windowHeightPx -
+                    (coords.positionInWindow().y + coords.size.height)
+                val belowDp = with(density) { belowPx.toDp().value }
+                if (belowDp in 0f..240f &&
+                    kotlin.math.abs(belowDp - belowCanvasDp) > 0.5f
+                ) {
+                    belowCanvasDp = belowDp
+                }
+            }
+        }
+    ) {
         // 遮罩：点画布空白处收起；轻压暗让窗体与电路分层
         Box(
             Modifier.fillMaxSize()
@@ -370,30 +451,27 @@ fun LabAiChatOverlay(
                 enabled = open
             ) { onClose()}
         )
-        // 键盘感知（V13）：imePadding 把可用区抬到键盘上方；
-        // 键盘弹出时窗体占满键盘上方全部高度、宽度铺满，输入行
-        // 贴键盘上沿，消息区拿剩余空间滚动，不再被挤成一条；
-        // 键盘收起恢复左下小窗。adjustResize + ime insets 动画
-        // 让高度随键盘平滑变化。
-        val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
-        val imeVisible = imeBottomPx > 0
+        // 键盘跟随：不用 imePadding（它只抬到画布底-键盘高，与键盘顶
+        // 差一个底部操作栏高度），也不用 imeVisible 布尔整档切换宽高
+        // （打开跳变、收起等归零才跳回）。窗底/宽高全部由 ime insets
+        // 动画值连续插值（labAiPanelGeometry）：键盘升过操作栏后窗底
+        // 贴键盘顶逐帧跟随，收键盘全程跟手回正到左下小窗。
         BoxWithConstraints(
-            Modifier.fillMaxSize().imePadding().padding(10.dp)
+            Modifier.fillMaxSize().padding(horizontal = 10.dp)
         ) {
-            val panelWidth = if (imeVisible) {
-                maxWidth
-            } else {
-                min(maxWidth, 380.dp)
-            }.coerceAtLeast(0.dp)
-            val panelHeight = if (imeVisible) {
-                maxHeight
-            } else {
-                min(maxHeight * 0.86f, 520.dp)
-            }.coerceAtLeast(0.dp)
+            val geo = labAiPanelGeometry(
+                imeBottomDp = imeBottomDp,
+                belowCanvasDp = belowCanvasDp,
+                maxWidthDp = maxWidth.value,
+                maxHeightDp = maxHeight.value
+            )
+            // 仅用于收起未配置长文案/触发滚到底，不驱动窗体尺寸
+            val imeMostlyUp = geo.imeFraction > 0.5f
             val shape = RoundedCornerShape(22.dp)
             Column(
-                Modifier.align(if (imeVisible) Alignment.BottomCenter else Alignment.BottomStart)
-                .size(width = panelWidth, height = panelHeight)
+                Modifier.align(Alignment.BottomStart)
+                .padding(bottom = geo.bottomGapDp.dp)
+                .size(width = geo.widthDp.dp, height = geo.heightDp.dp)
                 .graphicsLayer {
                     val p = progress.value
                     alpha = p.coerceIn(0f, 1f)
@@ -413,7 +491,12 @@ fun LabAiChatOverlay(
                     interactionSource = remember { MutableInteractionSource()},
                     indication = null
                 ) {}
-                .padding(horizontal = 14.dp, vertical = 10.dp)
+                // 键盘升起时窗底贴键盘顶，底部内边距同步收窄，
+                // 输入行紧贴键盘上沿不留空隙
+                .padding(
+                    start = 14.dp, end = 14.dp, top = 10.dp,
+                    bottom = (10f - 4f * geo.imeFraction).dp
+                )
             ) {
                 // ---- 标题行 ----
                 Row(
@@ -485,7 +568,7 @@ fun LabAiChatOverlay(
                         .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (!imeVisible) Text(
+                        if (!imeMostlyUp) Text(
                             "${notReady.reason}，暂时不能向 AI 提问。" +
                             "在「AI 设置」中启用并填写服务商（如 Gemini、" +
                             "DeepSeek、豆包）的 API Key 与模型后即可使用；" +
@@ -521,7 +604,7 @@ fun LabAiChatOverlay(
 
                 // ---- 消息列表 ----
                 val listState = rememberLazyListState()
-                LaunchedEffect(messages.size, sending, open, imeVisible) {
+                LaunchedEffect(messages.size, sending, open, imeMostlyUp) {
                     if (!open) return@LaunchedEffect
                     val count = messages.size + if (sending) 1 else 0
                     if (count > 0) {
@@ -810,8 +893,9 @@ internal const val LAB_AI_SYSTEM_PROMPT: String =
 "知道，可说明需要先测什么或改什么再看读数。" +
 "只用初中方法讲解（欧姆定律 I=U/R、串联分压、并联分流、P=UI 等），" +
 "不用高中或微积分知识，不用幼稚化比喻。" +
-"回答必须简洁：默认 3~6 句话或短条目，先给结论，再用一句话说理由，" +
-"不要长篇大论、不要重复题面、不要把每个量都展开讲；" +
+"回答必须简洁：默认只说 2~4 句话，每句尽量短（不超过约 30 字），" +
+"先给结论，再用一句话说理由；需要列条目时最多 3 条、每条一行短句。" +
+"不要长篇大论、不要重复题面、不要把每个量都展开讲、不要客套话；" +
 "排版必须分段：结论单独一段，理由或变化逐条换行列出（每条一行、" +
 "以「1.」「2.」开头），段与段之间空一行，每段不超过 2 句话，" +
 "绝不要把所有话连成一整段；" +

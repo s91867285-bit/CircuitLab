@@ -12,8 +12,8 @@ android {
         applicationId = "com.circuitlab.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "13.0-v13"
+        versionCode = 14
+        versionName = "14.0-v14"
     }
     buildFeatures { compose = true }
     compileOptions {

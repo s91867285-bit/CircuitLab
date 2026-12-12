@@ -6,6 +6,7 @@ import com.circuitlab.app.domain.model.ComponentType
 import com.circuitlab.app.ui.editor.EditorState
 import com.circuitlab.app.ui.editor.PlacedComponent
 import com.circuitlab.app.ui.editor.WireLink
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -93,13 +94,71 @@ class AiChatPanelTest {
         assertTrue(prompt.contains("追问二"))
         assertTrue(LAB_AI_SYSTEM_PROMPT.contains("本地计算"))
         assertTrue(LAB_AI_SYSTEM_PROMPT.contains("九年级"))
-        // V12：简洁 + 禁 LaTeX/Markdown 纯文本公式
-        assertTrue(LAB_AI_SYSTEM_PROMPT.contains("3~6 句话"))
+        // 简洁：2~4 短句、先结论、条目最多 3 条 + 禁 LaTeX/Markdown
+        assertTrue(LAB_AI_SYSTEM_PROMPT.contains("2~4 句话"))
+        assertTrue(LAB_AI_SYSTEM_PROMPT.contains("先给结论"))
+        assertTrue(LAB_AI_SYSTEM_PROMPT.contains("最多 3 条"))
         assertTrue(LAB_AI_SYSTEM_PROMPT.contains("严禁 LaTeX"))
         assertTrue(LAB_AI_SYSTEM_PROMPT.contains("I=U/R"))
         // V13：分段排版要求
         assertTrue(LAB_AI_SYSTEM_PROMPT.contains("排版必须分段"))
         assertTrue(LAB_AI_SYSTEM_PROMPT.contains("逐条换行"))
+    }
+
+    @Test
+    fun panelGeometryRestAndKeyboardFlush() {
+        // 静止：左下小窗，窗底距画布底 10dp
+        val rest = labAiPanelGeometry(0f, 64f, 400f, 700f)
+        assertEquals(10f, rest.bottomGapDp, 0.01f)
+        assertEquals(380f, rest.widthDp, 0.01f)
+        assertEquals(520f, rest.heightDp, 0.01f)
+        assertEquals(0f, rest.imeFraction, 0.01f)
+        // 键盘升起 300dp、画布下方操作栏 64dp：窗底距窗口底
+        // = 64 + 236 = 300 = ime，严丝合缝贴键盘顶，无操作栏空隙
+        val up = labAiPanelGeometry(300f, 64f, 400f, 700f)
+        assertEquals(236f, up.bottomGapDp, 0.01f)
+        assertEquals(300f, 64f + up.bottomGapDp, 0.01f)
+        assertEquals(400f, up.widthDp, 0.01f)
+        assertEquals(454f, up.heightDp, 0.01f)
+        assertEquals(1f, up.imeFraction, 0.01f)
+        // 画布下方高度不同（导航栏差异）时仍贴键盘顶
+        val nav = labAiPanelGeometry(300f, 88f, 400f, 700f)
+        assertEquals(300f, 88f + nav.bottomGapDp, 0.01f)
+        // 小屏高键盘：窗高钳制在键盘上方可用区内，窗顶不溢出画布
+        val small = labAiPanelGeometry(360f, 64f, 360f, 560f)
+        assertEquals(254f, small.heightDp, 0.01f)
+        assertTrue(small.bottomGapDp + small.heightDp <= 560f - 10f + 0.01f)
+    }
+
+    @Test
+    fun panelGeometryContinuousAcrossImeAnimation() {
+        // 打开/收起全程连续：ime 每变 4dp，宽高/窗底只小步变化，
+        // 不存在旧 imeVisible 布尔翻转的整档跳变，收尾不迟滞跳回
+        var prev = labAiPanelGeometry(0f, 64f, 400f, 700f)
+        var ime = 4f
+        while (ime <= 320f) {
+            val cur = labAiPanelGeometry(ime, 64f, 400f, 700f)
+            assertTrue(kotlin.math.abs(cur.widthDp - prev.widthDp) <= 1f)
+            assertTrue(kotlin.math.abs(cur.heightDp - prev.heightDp) <= 4.1f)
+            assertTrue(kotlin.math.abs(cur.bottomGapDp - prev.bottomGapDp) <= 4.01f)
+            // 键盘升过操作栏后窗底恒贴键盘顶（逐帧跟手）
+            if (ime >= 74f) assertEquals(ime, 64f + cur.bottomGapDp, 0.01f)
+            prev = cur
+            ime += 4f
+        }
+        // 收键盘末段已基本回正：ime 还剩 8dp 时与静止小窗几乎无差
+        val nearRest = labAiPanelGeometry(8f, 64f, 400f, 700f)
+        val rest = labAiPanelGeometry(0f, 64f, 400f, 700f)
+        assertEquals(rest.bottomGapDp, nearRest.bottomGapDp, 0.01f)
+        assertTrue(kotlin.math.abs(nearRest.widthDp - rest.widthDp) < 1f)
+        assertTrue(kotlin.math.abs(nearRest.heightDp - rest.heightDp) < 2f)
+    }
+
+    @Test
+    fun wantsDetailOnlyOnExplicitRequest() {
+        assertFalse(labAiWantsDetail("这个电路是串联还是并联？为什么？"))
+        assertTrue(labAiWantsDetail("详细讲一下滑片移动的影响"))
+        assertTrue(labAiWantsDetail("展开说说"))
     }
 
     @Test

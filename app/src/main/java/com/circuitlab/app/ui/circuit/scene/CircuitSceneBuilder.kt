@@ -10,8 +10,27 @@ import com.circuitlab.app.ui.editor.WireLink
 import com.circuitlab.app.ui.editor.terminalLetter
 import kotlin.math.abs
 
-/** 场景布局模式：保留编辑器坐标，或矩形回路自动整理。 */
-enum class SceneLayoutMode { KEEP_POSITIONS, RECTANGULAR_LOOP, IMAGE_POSITIONS }
+/**
+ * 场景布局模式：保留编辑器坐标，或按某种排版形式自动整理。
+ * 除 [KEEP_POSITIONS] 外均为「排版形式」：只改元件位置/朝向，
+ * 连接关系与参数不变，整理结果可回写编辑器坐标后切回保留坐标。
+ */
+enum class SceneLayoutMode {
+    /** 保留编辑器坐标（拖动/存档位置原样显示）。 */
+    KEEP_POSITIONS,
+    /** 矩形回路：电源左中、其余沿上/右/下三边按连接顺序排布。 */
+    RECTANGULAR_LOOP,
+    /** 横排：干路上下两行蛇形，元件全部横向（教科书式）。 */
+    HORIZONTAL_ROWS,
+    /** 竖排：干路左右两列蛇形，元件全部竖直。 */
+    VERTICAL_COLUMNS,
+    /** 紧凑：小间距小边距的矩形回路，整组向中心收拢。 */
+    COMPACT_LOOP,
+    /** 展开：大间距矩形回路，沿边铺满视口。 */
+    EXPANDED_LOOP,
+    /** 原图位置：按元件现有相对坐标铺满视口（识别转入未改动时即原图相对位置）。 */
+    IMAGE_POSITIONS
+}
 
 /**
  * 场景构建器（V5 渲染管线入口）：EditorState/Circuit -> [CircuitScene]。
@@ -50,14 +69,9 @@ object CircuitSceneBuilder {
             .filter { !(it.fromComponent == it.toComponent && it.fromIndex == it.toIndex) }
             .distinctBy { it.id }
 
-        val placements = when (layoutMode) {
-            SceneLayoutMode.KEEP_POSITIONS ->
-                LayoutEngine.layoutFromPositions(components, viewport, config, orientations)
-            SceneLayoutMode.RECTANGULAR_LOOP ->
-                LayoutEngine.arrangeRectangularLoop(components, wires, viewport, config)
-            SceneLayoutMode.IMAGE_POSITIONS ->
-                LayoutEngine.layoutFromImagePositions(components, viewport, config, orientations)
-        }
+        val placements = LayoutEngine.arrange(
+            layoutMode, components, wires, viewport, config, orientations
+        )
 
         val sceneComponents = components.map { c ->
             val p = placements.getValue(c.id)

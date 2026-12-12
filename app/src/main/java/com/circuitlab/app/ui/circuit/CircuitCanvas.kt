@@ -96,8 +96,10 @@ import kotlin.math.sqrt
  * [onComponentDrag] + [onComponentDragEnd]（避免逐帧全场景重算卡顿）。
  *
  * @param layoutMode KEEP_POSITIONS 按归一化坐标排布（可带 [orientations]）；
- *        RECTANGULAR_LOOP 矩形回路自动整理（示例/自动整理），整理结果经
- *        [onRectangularLayoutSync] 回写归一化坐标与朝向后由调用方切回 KEEP。
+ *        其余为排版形式（矩形回路/横排/竖排/紧凑/展开/原图位置），
+ *        整理结果经 [onRectangularLayoutSync] 回写归一化坐标与朝向后由
+ *        调用方切回 KEEP；切换时元件自旧位置弹簧滑到新位置（约 500ms
+ *        微过冲，导线/标签/粒子实时跟随，见 interpolateScene）。
  *        未传 positions 与 explicitWires 时（分析页）自动用 RECTANGULAR_LOOP。
  * @param onUnplacedLabelsChanged 放不下的标签 id 变化回调（数值按钮角标用）。
  */
@@ -317,12 +319,14 @@ fun CircuitCanvas(
     LaunchedEffect(scene?.unplacedLabelIds) {
         latestOnUnplaced?.invoke(scene?.unplacedLabelIds ?: emptyList())
     }
-    // 矩形回路整理结果回写：归一化坐标 + 朝向，调用方随后切回 KEEP_POSITIONS
+    // 排版整理结果回写：归一化坐标 + 朝向，调用方随后切回 KEEP_POSITIONS。
+    // 所有排版形式（矩形/横排/竖排/紧凑/展开/原图）共用此回写路径，
+    // 连接/参数不经此通道，天然不变。
     val latestOnSync by rememberUpdatedState(onRectangularLayoutSync)
     LaunchedEffect(scene, layoutMode) {
         val s = scene ?: return@LaunchedEffect
         val vp = viewportDp ?: return@LaunchedEffect
-        if (layoutMode != SceneLayoutMode.RECTANGULAR_LOOP) return@LaunchedEffect
+        if (layoutMode == SceneLayoutMode.KEEP_POSITIONS) return@LaunchedEffect
         if (s.components.isEmpty() || vp.width <= 0f || vp.height <= 0f) return@LaunchedEffect
         val sync = latestOnSync ?: return@LaunchedEffect
         sync(
@@ -331,6 +335,68 @@ fun CircuitCanvas(
             },
             s.components.associate { it.id to it.orientation }
         )
+    }
+
+    // ---- 排版切换弹性动画：layoutMode 由 KEEP 切到任一排版形式时，
+    // 以切换前场景为起点、当前场景为终点做位置插值（绘制期读 fraction，
+    // 不触发重组；导线端点跟随元件、内部点按沿线权重平滑跟随）。
+    // 回写后场景重建为近似终点，动画目标随之更新为最新场景，不跳变；
+    // 动画中再次切换则以当前显示位置为新起点。拖动/相机/粒子不受影响：
+    // 拖动视觉仍叠加在插值结果之上，相机变换独立，粒子沿插值折线走。
+    val layoutTransitionState = remember { mutableStateOf<LayoutTransition?>(null) }
+    val layoutFraction = remember { Animatable(1f) }
+    val prevSceneRef = remember { mutableStateOf<CircuitScene?>(null) }
+    val prevLayoutModeRef = remember { mutableStateOf(layoutMode) }
+    LaunchedEffect(scene, layoutMode) {
+        val prev = prevSceneRef.value
+        val prevMode = prevLayoutModeRef.value
+        prevSceneRef.value = scene
+        prevLayoutModeRef.value = layoutMode
+        val cur = scene ?: return@LaunchedEffect
+        // 元件集合变化（增删/换电路）时取消进行中的过渡，避免错位插值
+        val active = layoutTransitionState.value
+        if (active != null &&
+            active.from.components.map { it.id }.toSet() !=
+            cur.components.map { it.id }.toSet()
+        ) {
+            layoutTransitionState.value = null
+        }
+        if (layoutMode == SceneLayoutMode.KEEP_POSITIONS ||
+            prevMode != SceneLayoutMode.KEEP_POSITIONS || prev == null
+        ) {
+            return@LaunchedEffect
+        }
+        val prevIds = prev.components.map { it.id }.toSet()
+        if (prevIds.isEmpty() || prevIds != cur.components.map { it.id }.toSet()) {
+            return@LaunchedEffect
+        }
+        val moved = cur.components.any { c ->
+            val old = prev.component(c.id) ?: return@any false
+            abs(old.center.x - c.center.x) > 1f || abs(old.center.y - c.center.y) > 1f
+        }
+        if (!moved) return@LaunchedEffect
+        // 动画中再次切换：以当前插值显示位置为起点，不回跳到上一个终点
+        val fromScene = if (active != null && layoutFraction.value < 1f) {
+            interpolateScene(active.from, prev, layoutFraction.value)
+        } else {
+            prev
+        }
+        // 先归零再发布过渡状态，避免首帧以旧 fraction=1 闪一帧终点位置
+        runCatching { layoutFraction.snapTo(0f) }
+        layoutTransitionState.value = LayoutTransition(fromScene)
+    }
+    LaunchedEffect(layoutTransitionState.value) {
+        if (layoutTransitionState.value == null) return@LaunchedEffect
+        runCatching {
+            layoutFraction.snapTo(0f)
+            FrameRateManager.gated {
+                layoutFraction.animateTo(
+                    1f,
+                    spring(dampingRatio = 0.68f, stiffness = 260f)
+                )
+            }
+        }
+        layoutTransitionState.value = null
     }
 
     // 缩放/平移只在绘制期与手势回调中读写，不进组合期 -> 手势不触发重组
@@ -1158,7 +1224,21 @@ fun CircuitCanvas(
 
     Canvas(canvasModifier) {
         if (size.width <= 0f || size.height <= 0f) return@Canvas
-        val rs = renderScene ?: return@Canvas
+        // 排版过渡中：绘制期按 fraction 插值场景再像素化（只失效绘制，
+        // 不重组）；命中测试仍用终点 renderScene，过渡约 500ms 内
+        // 点选按终点位置裁决。过渡结束 fraction=1 直接用缓存 renderScene。
+        val transition = layoutTransitionState.value
+        val transitionT = layoutFraction.value
+        val rs = if (transition != null && transitionT < 1f && scene != null) {
+            buildRenderScene(
+                interpolateScene(transition.from, scene, transitionT),
+                safeComponents, solution, connectedKeys, pendingTerminal,
+                highlightedIds, deletingIds, deletingWireIds,
+                labelPlan.valueLineIndex, densityValue
+            )
+        } else {
+            renderScene ?: return@Canvas
+        }
         // 以下状态只在绘制期读取：变化只失效绘制，不触发组合期重组
         val scale = scaleState.value
         val pan = panState.value
@@ -1253,6 +1333,106 @@ fun CircuitCanvas(
             terminalClickable = terminalClickable
         )
     }
+}
+
+/** 排版切换过渡：起点场景（终点为当前场景，绘制期插值）。 */
+private class LayoutTransition(val from: CircuitScene)
+
+/**
+ * 排版切换位置插值（纯几何）：元件中心/尺寸自 [from] 滑向 [to]
+ * （[t] 可微过冲 >1，弹簧弹性即由此而来），朝向在中点翻转；
+ * 导线首尾端点精确跟随元件端子，内部点按沿线累计长度权重在
+ * 两端位移间平滑跟随（不重新布线，过渡中折线可短暂非正交）；
+ * 标签随所属元件平移，跨线弧随所属导线平均位移，节点圆点过渡中
+ * 省略（落位后恢复）。连接关系/电流/颜色角色原样保留。
+ */
+private fun interpolateScene(from: CircuitScene, to: CircuitScene, t: Float): CircuitScene {
+    fun lerp(a: Float, b: Float): Float = a + (b - a) * t
+    fun lerpPoint(a: ScenePoint, b: ScenePoint): ScenePoint =
+        ScenePoint(lerp(a.x, b.x), lerp(a.y, b.y))
+    val fromById = from.components.associateBy { it.id }
+    val comps = to.components.map { c ->
+        val old = fromById[c.id] ?: return@map c
+        val center = lerpPoint(old.center, c.center)
+        val w = lerp(old.rect.width, c.rect.width)
+        val h = lerp(old.rect.height, c.rect.height)
+        c.copy(
+            rect = SceneRect(center.x - w / 2f, center.y - h / 2f, w, h),
+            orientation = if (t < 0.5f) old.orientation else c.orientation,
+            terminalA = lerpPoint(old.terminalA, c.terminalA),
+            terminalB = lerpPoint(old.terminalB, c.terminalB),
+            terminalC = if (old.terminalC != null && c.terminalC != null) {
+                lerpPoint(old.terminalC, c.terminalC)
+            } else {
+                c.terminalC
+            }
+        )
+    }
+    val compById = comps.associateBy { it.id }
+    // 每条导线两端位移（插值端子 - 终点端子），内部点按沿线权重混合
+    val wireAvgOffset = HashMap<String, ScenePoint>()
+    val wires = to.wires.map { w ->
+        val fromComp = compById[w.fromComponentId]
+        val toComp = compById[w.toComponentId]
+        val targetFrom = to.component(w.fromComponentId)
+        val targetTo = to.component(w.toComponentId)
+        if (fromComp == null || toComp == null || targetFrom == null || targetTo == null ||
+            w.points.size < 2
+        ) {
+            return@map w
+        }
+        val offStart = fromComp.terminal(w.fromTerminalIndex) -
+            targetFrom.terminal(w.fromTerminalIndex)
+        val offEnd = toComp.terminal(w.toTerminalIndex) -
+            targetTo.terminal(w.toTerminalIndex)
+        wireAvgOffset[w.id] = ScenePoint(
+            (offStart.x + offEnd.x) / 2f, (offStart.y + offEnd.y) / 2f
+        )
+        var total = 0f
+        val cum = FloatArray(w.points.size)
+        for (i in 1 until w.points.size) {
+            val dx = w.points[i].x - w.points[i - 1].x
+            val dy = w.points[i].y - w.points[i - 1].y
+            total += sqrt(dx * dx + dy * dy)
+            cum[i] = total
+        }
+        val points = w.points.mapIndexed { i, p ->
+            val weight = if (total > 0f) cum[i] / total else 0f
+            ScenePoint(
+                p.x + offStart.x + (offEnd.x - offStart.x) * weight,
+                p.y + offStart.y + (offEnd.y - offStart.y) * weight
+            )
+        }
+        w.copy(
+            points = points,
+            crossings = w.crossings.map { arc ->
+                arc.copy(point = arc.point + (wireAvgOffset[w.id] ?: ScenePoint.ZERO))
+            }
+        )
+    }
+    val fromLabelById = from.labels.associateBy { it.componentId }
+    val labels = to.labels.map { label ->
+        val old = fromLabelById[label.componentId] ?: return@map label
+        val center = lerpPoint(old.rect.center, label.rect.center)
+        val dx = center.x - label.rect.center.x
+        val dy = center.y - label.rect.center.y
+        label.copy(
+            rect = SceneRect(
+                label.rect.left + dx, label.rect.top + dy,
+                label.rect.width, label.rect.height
+            ),
+            anchorPoint = ScenePoint(label.anchorPoint.x + dx, label.anchorPoint.y + dy),
+            leaderStart = label.leaderStart?.let { ScenePoint(it.x + dx, it.y + dy) },
+            leaderEnd = label.leaderEnd?.let { ScenePoint(it.x + dx, it.y + dy) }
+        )
+    }
+    return to.copy(
+        components = comps,
+        wires = wires,
+        labels = labels,
+        junctions = emptyList(),
+        bounds = to.bounds.union(from.bounds)
+    )
 }
 
 /** 画布显式导线（实验室传入，带 id 可点选/删除）；不传时按同节点端子自动连线。 */
