@@ -23,7 +23,7 @@ data class SceneConfig(
     /** A* 布线 lattice 步长 dp（网格步长的一半，端子落在 lattice 上）。 */
     val routeStepDp: Float = 12f,
     /** 元件矩形之间最小净距 dp。 */
-    val minComponentGapDp: Float = 24f,
+    val minComponentGapDp: Float = 36f,
     /** 元件占位矩形（横向）；纵向时宽高互换。端子在长边两端中点。 */
     val componentSize: SceneSize = SceneSize(72f, 48f),
     /** 布线避障净空 dp：导线节点不得进入元件矩形外扩此距离的区域（端子桩除外）。 */
@@ -35,7 +35,7 @@ data class SceneConfig(
     /** A* 与已有导线叠线行走惩罚（等效 dp）：强烈偏好不叠线。 */
     val overlapPenaltyDp: Float = 72f,
     /** 矩形回路自动整理时回路边距视口边缘的距离 dp（元件中心到边）。 */
-    val loopMarginDp: Float = 72f,
+    val loopMarginDp: Float = 48f,
     /** 标签与锚点元件的最小间隔 dp。 */
     val labelGapDp: Float = 6f,
     /** 标签固定字号 sp（缩放保持见 [LabelPlacer.fontSizeSpForScale]）。 */

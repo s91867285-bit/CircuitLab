@@ -94,8 +94,22 @@ uncertainties 只写元件、连接、数值方面的不确定，不要写未提
     }
 
     private const val COMMON_PROMPT = """
-元件对象格式示例：{"id":"R1","type":"RESISTOR","nodeA":"n2","nodeB":"n3","label":"R1","resistance":10,"confidence":0.9}
-开关对象示例（closed 必填）：{"id":"S1","type":"SWITCH","nodeA":"n3","nodeB":"n4","label":"S1","closed":false,"confidence":0.9}
+元件对象格式示例：{"id":"R1","type":"RESISTOR","nodeA":"n2","nodeB":"n3","label":"R1","resistance":10,"position":{"x":0.30,"y":0.16},"orientation":"horizontal","confidence":0.9}
+开关对象示例（closed 必填）：{"id":"S1","type":"SWITCH","nodeA":"n3","nodeB":"n4","label":"S1","closed":false,"position":{"x":0.20,"y":0.48},"orientation":"horizontal","confidence":0.9}
+每个元件必须输出 position 与 orientation（重建图要按原图相对位置摆放、
+与原图对照一致，绝不能靠自动排版猜位置）：
+- position.x / position.y 为元件符号中心在翻正后整幅图中的归一化坐标，
+  左上角为 (0,0)、右下角为 (1,1)，x 向右增大、y 向下增大，保留两位小数。
+  例：左上方的 R1 约 (0.30,0.16)，右上方的 R2 约 (0.68,0.16)，
+  中排的 S1/R3/S2 的 y 约 0.48 且 x 依次增大，左下电源 y 约 0.82，
+  右侧电流表 x 约 0.86。数值按图中实际位置估，不要照抄示例坐标。
+- orientation 填 "horizontal"（符号两端左右）或 "vertical"（两端上下），
+  按图中符号实际朝向填。
+- 左右/上下次序必须与原图一致：原图在左边的元件 x 必须更小，
+  在上边的 y 必须更小；同一行元件 y 接近、同一列 x 接近。
+- 另输出 "nodes" 数组记录每个分叉/汇合节点的位置：
+  [{"id":"n2","position":{"x":0.52,"y":0.16}}]，id 与元件 nodeA/nodeB
+  用的节点名一致，坐标规则同上；普通串联接点可省略，只记分叉汇合点。
 type 只能取：POWER_SOURCE 电源 / SWITCH 开关 / RESISTOR 定值电阻 / LAMP 灯泡 /
 RHEOSTAT 滑动变阻器 / AMMETER 电流表 / VOLTMETER 电压表 / WIRE 导线 /
 MOTOR 电动机（圆圈内 M）/ LED 发光二极管（三角形+竖线+发光箭头，nodeA 为正极）/
@@ -158,7 +172,9 @@ BATTERY_PACK 电池组（多节干电池，batteryCells 填节数）/ RESISTANCE
    □ 从电源正极出发沿干路与任一支路能走回负极（回路连通）；
    □ 每只电压表都并联在被测元件两端、不在主回路串联链上；
    □ 电流表没有并联在任何元件两端；□ 没有任何数值字段是 0；
-   □ 相连位置节点名完全一致。
+   □ 相连位置节点名完全一致；
+   □ 每个元件都有 position 与 orientation，左右上下次序与原图一致，
+     同行 y 接近、同列 x 接近，标号位置与符号位置对得上。
 节点命名结构示例（只是结构示例，元件个数和数值勿照抄，必须按图填写）：
 例一：电源+开关S+电流表A+R1+滑动变阻器R2 串联，V1 并联 R1、V2 并联 R2 时：
 P(POWER_SOURCE) pos-gnd，S(SWITCH) pos-n1，A(AMMETER) n1-n2，
@@ -436,7 +452,10 @@ uncertainties 直接面向九年级学生：表述准确简洁，术语规范，
                 ).toInt().coerceIn(1, 16),
                 ledForwardVoltage = numberValue(
                     o.opt("ledForwardVoltage") ?: o.opt("导通电压"), 2.0
-                )
+                ),
+                imageX = imagePosition(o)?.first,
+                imageY = imagePosition(o)?.second,
+                imageVertical = imageOrientation(o)
             )
             nodeIds += a; nodeIds += b
             components.last().nodeC?.let { nodeIds += it }
@@ -488,9 +507,13 @@ uncertainties 直接面向九年级学生：表述准确简洁，术语规范，
                 }
                 val nodes = linkedSetOf<String>()
                 validated.components.forEach { nodes += it.nodeA; nodes += it.nodeB }
+                validated.components.forEach { it.nodeC?.let { n -> nodes += n } }
                 nodes += validated.groundNodeId
+                val nodePos = nodePositions(obj)
                 Circuit(
-                    nodes.map { CircuitNode(it) },
+                    nodes.map { id ->
+                        CircuitNode(id, nodePos[id]?.first, nodePos[id]?.second)
+                    },
                     validated.components,
                     validated.groundNodeId
                 )
@@ -638,8 +661,79 @@ uncertainties 直接面向九年级学生：表述准确简洁，术语规范，
 
     /** 滑片位置：字段缺失/null 返回 -1 哨兵（校验器暂按 0.5 并提示），有值走比例容错。 */
     private fun sliderValue(o: JSONObject): Double {
-        val raw = o.opt("sliderPosition") ?: o.opt("slider") ?: o.opt("position")
+        val raw = o.opt("sliderPosition") ?: o.opt("slider")
         return if (raw == null || raw == JSONObject.NULL) -1.0 else ratioValue(raw, -1.0)
+    }
+
+    /**
+     * 原图归一化坐标容错：position:{x,y} / pos:{x,y} / position:[x,y] /
+     * x+y / posX+posY。坐标可为 0..1、0..100（百分数）或 0..1000
+     * （视觉定位常见标尺），按量级归一到 0..1 并钳制；缺失/非法返回 null，
+     * 布局层再走自动排布兜底，绝不编造位置。
+     */
+    internal fun imagePosition(o: JSONObject): Pair<Double, Double>? {
+        fun coord(raw: Any?): Double? {
+            val v = numberValue(raw, Double.NaN)
+            if (!v.isFinite()) return null
+            val n = when {
+                v > 100.0 -> v / 1000.0
+                v > 1.5 -> v / 100.0
+                else -> v
+            }
+            return n.coerceIn(0.0, 1.0)
+        }
+        for (key in listOf("position", "pos", "center", "位置", "坐标")) {
+            val v = o.opt(key) ?: continue
+            when (v) {
+                is JSONObject -> {
+                    val x = coord(v.opt("x") ?: v.opt("left"))
+                    val y = coord(v.opt("y") ?: v.opt("top"))
+                    if (x != null && y != null) return x to y
+                }
+                is JSONArray -> if (v.length() >= 2) {
+                    val x = coord(v.opt(0)); val y = coord(v.opt(1))
+                    if (x != null && y != null) return x to y
+                }
+            }
+        }
+        val x = coord(o.opt("x") ?: o.opt("posX") ?: o.opt("imageX"))
+        val y = coord(o.opt("y") ?: o.opt("posY") ?: o.opt("imageY"))
+        return if (x != null && y != null) x to y else null
+    }
+
+    /** 原图朝向容错：horizontal/vertical/横向/竖直/角度（接近 90 度为竖直）。 */
+    internal fun imageOrientation(o: JSONObject): Boolean? {
+        val raw = o.opt("orientation") ?: o.opt("direction") ?: o.opt("朝向")
+            ?: o.opt("vertical") ?: return null
+        return when (raw) {
+            is Boolean -> raw
+            is Number -> {
+                val deg = ((raw.toDouble() % 180.0) + 180.0) % 180.0
+                deg in 45.0..135.0
+            }
+            is String -> when (raw.trim().lowercase()) {
+                "vertical", "v", "竖直", "纵向", "上下", "90" -> true
+                "horizontal", "h", "横向", "左右", "0" -> false
+                else -> raw.trim().toDoubleOrNull()?.let {
+                    val deg = ((it % 180.0) + 180.0) % 180.0
+                    deg in 45.0..135.0
+                }
+            }
+            else -> null
+        }
+    }
+
+    /** nodes 数组里的分叉/汇合节点原图位置：id -> (x,y)。 */
+    private fun nodePositions(obj: JSONObject): Map<String, Pair<Double, Double>> {
+        val arr = obj.optJSONArray("nodes") ?: obj.optJSONArray("节点") ?: return emptyMap()
+        val out = HashMap<String, Pair<Double, Double>>()
+        for (i in 0 until arr.length()) {
+            val n = arr.optJSONObject(i) ?: continue
+            val id = firstString(n, "id", "name", "节点")
+            if (id.isBlank()) continue
+            imagePosition(n)?.let { out[id] = it }
+        }
+        return out
     }
 
     private val BOOLEAN_TRUE = setOf(

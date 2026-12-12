@@ -137,6 +137,11 @@ fun CircuitCanvas(
     /** 画布内故障横幅/放置提示：实验室页由顶部状态胶囊+单行提示替代（L09），传 false。 */
     showStatusOverlays: Boolean = true,
     layoutMode: SceneLayoutMode = SceneLayoutMode.KEEP_POSITIONS,
+    /** 画布高度 dp（分析页按元件数适配，实验室传大值铺满）。 */
+    heightDp: Float = 340f,
+    /** 内容（元件集合）变化时自动适应视图铺满：识别结果/分析页用，
+     *  实验室编辑中不开启，避免加元件就跳缩放。 */
+    autoFitOnContentChange: Boolean = false,
     orientations: Map<String, ComponentOrientation> = emptyMap(),
     onUnplacedLabelsChanged: ((List<String>) -> Unit)? = null,
     onRectangularLayoutSync: ((Map<String, Offset>, Map<String, ComponentOrientation>) -> Unit)? = null,
@@ -189,14 +194,18 @@ fun CircuitCanvas(
             val pos = positions[c.id]
             PlacedComponent(
                 id = c.id, type = c.type,
-                x = pos?.x?.takeIf { it.isFinite() } ?: 0.5f,
-                y = pos?.y?.takeIf { it.isFinite() } ?: 0.5f,
+                // 识别原图坐标优先于中心兜底：按原图相对位置重建
+                x = pos?.x?.takeIf { it.isFinite() }
+                    ?: c.imageX?.takeIf { it.isFinite() }?.toFloat() ?: 0.5f,
+                y = pos?.y?.takeIf { it.isFinite() }
+                    ?: c.imageY?.takeIf { it.isFinite() }?.toFloat() ?: 0.5f,
                 label = c.label, resistance = c.resistance, voltage = c.voltage,
                 closed = c.closed, sliderPosition = c.sliderPosition,
                 maxResistance = c.maxResistance, ratedVoltage = c.ratedVoltage,
                 ratedPower = c.ratedPower, confidence = c.confidence,
                 spdtPosition = c.spdtPosition, batteryCells = c.batteryCells,
-                ledForwardVoltage = c.ledForwardVoltage
+                ledForwardVoltage = c.ledForwardVoltage,
+                vertical = c.imageVertical ?: false
             )
         }
         val wires = if (safeWires != null) {
@@ -226,10 +235,18 @@ fun CircuitCanvas(
         }
         EditorState(placed, wires)
     }
-    val effectiveLayout = if (safeWires == null && positions.isEmpty()) {
-        SceneLayoutMode.RECTANGULAR_LOOP
-    } else {
-        layoutMode
+    val hasImagePositions = remember(safeComponents) {
+        // 多数元件带原图坐标才按原图布局；零星一两个坐标不代表整幅图
+        safeComponents.isNotEmpty() &&
+            safeComponents.count { it.imageX != null && it.imageY != null } * 2 >=
+            safeComponents.size
+    }
+    val effectiveLayout = when {
+        safeWires == null && positions.isEmpty() && hasImagePositions ->
+            SceneLayoutMode.IMAGE_POSITIONS
+        safeWires == null && positions.isEmpty() ->
+            SceneLayoutMode.RECTANGULAR_LOOP
+        else -> layoutMode
     }
 
     // ---- 标签文本与实测尺寸（常驻名称+标称 / 实时读数两层，见 labelPlan） ----
@@ -507,7 +524,7 @@ fun CircuitCanvas(
         if (size.width <= 0 || size.height <= 0 || s.components.isEmpty()) {
             return@LaunchedEffect
         }
-        val bounds = contentBounds(s).inflated(24f)
+        val bounds = contentBounds(s).inflated(14f)
         if (bounds.width <= 0f || bounds.height <= 0f) return@LaunchedEffect
         val vpW = size.width / latestDensity
         val vpH = size.height / latestDensity
@@ -534,6 +551,38 @@ fun CircuitCanvas(
                 }
             }
         }
+    }
+
+    // ---- 初始/内容变化自动适应：识别结果一出来就铺满可用区，不挤中央一小团。
+    // 以元件 id 集合为签名：同一电路改数值/开关不重跳缩放，新识别结果才重适应。
+    val contentSignature = remember(safeComponents) {
+        safeComponents.joinToString(",") { it.id }
+    }
+    var lastAutoFitSignature by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(autoFitOnContentChange, contentSignature, canvasSize, scene) {
+        if (!autoFitOnContentChange) return@LaunchedEffect
+        if (contentSignature == lastAutoFitSignature) return@LaunchedEffect
+        val s = scene ?: return@LaunchedEffect
+        val size = canvasSizeState.value
+        if (size.width <= 0 || size.height <= 0 || s.components.isEmpty()) {
+            return@LaunchedEffect
+        }
+        lastAutoFitSignature = contentSignature
+        val bounds = contentBounds(s).inflated(14f)
+        if (bounds.width <= 0f || bounds.height <= 0f) return@LaunchedEffect
+        val vpW = size.width / latestDensity
+        val vpH = size.height / latestDensity
+        val targetScale = min(vpW / bounds.width, vpH / bounds.height)
+            .let { if (it.isFinite()) it.coerceIn(MIN_SCALE, MAX_SCALE) else 1f }
+        val center = Offset(size.width / 2f, size.height / 2f)
+        val baseCenter = Offset(
+            bounds.center.x * latestDensity, bounds.center.y * latestDensity
+        )
+        // 直接落位（首帧即铺满，不播缩放动画让用户先看一团再放大）
+        scaleState.value = targetScale
+        panState.value = clampPan(
+            -(baseCenter - center) * targetScale, size.width, size.height
+        )
     }
 
     // ---- 抽屉打开相机聚焦：选中元件平移到未遮挡区中心，必要时缩小（不低于 0.6） ----
@@ -605,7 +654,7 @@ fun CircuitCanvas(
     var canvasModifier = modifier
         .onSizeChanged { canvasSizeState.value = it }
         .fillMaxWidth()
-        .height(340.dp)
+        .height(heightDp.coerceIn(220f, 720f).dp)
         .clip(shape)
         .background(CanvasBg)
         .border(
@@ -1270,7 +1319,7 @@ private val BodyHalfDp = 24.dp          // 符号本体半长：本体 48dp，�
 private val TerminalVisualRadiusDp = 5.dp   // 端子视觉直径 10dp
 private val TerminalTouchRadiusDp = 22.dp   // 端子触控直径 44dp
 private val WireSnapRadiusDp = 24.dp        // 拖拽连线吸附半径
-private const val MIN_SCALE = 0.5f
+private const val MIN_SCALE = 0.35f
 private const val MAX_SCALE = 3f
 private val SelectedOutline = Tokens.Colors.Selected // 选中青蓝（橙色不用于选中）
 

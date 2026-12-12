@@ -38,7 +38,9 @@ data class PlacedComponent(
     /** 电池组节数（每节 1.5V，电压 = 节数 × 1.5）。 */
     val batteryCells: Int = 4,
     /** LED 正向导通电压 V（简化模型，约 2V）。 */
-    val ledForwardVoltage: Double = 2.0
+    val ledForwardVoltage: Double = 2.0,
+    /** 符号是否竖直放置（识别原图朝向/矩形整理结果）；旧存档缺失为横向。 */
+    val vertical: Boolean = false
 ) {
     /** 端子数：单刀双掷 3 个（A 公共/B/C 触点），其余 2 个。 */
     val terminalCount: Int get() = if (type == ComponentType.SPDT_SWITCH) 3 else 2
@@ -290,7 +292,9 @@ data class EditorState(
                 nodeC = if (c.type == ComponentType.SPDT_SWITCH) nodeIdOf(c.id, 2) else null,
                 spdtPosition = c.spdtPosition,
                 batteryCells = c.batteryCells,
-                ledForwardVoltage = c.ledForwardVoltage
+                ledForwardVoltage = c.ledForwardVoltage,
+                imageX = c.x.toDouble(), imageY = c.y.toDouble(),
+                imageVertical = c.vertical
             )
         }
         val nodeIds = circuitComponents
@@ -330,6 +334,7 @@ data class EditorState(
             sb.append(",\"spdtPosition\":").append(c.spdtPosition)
             sb.append(",\"batteryCells\":").append(c.batteryCells)
             sb.append(",\"ledForwardVoltage\":").append(c.ledForwardVoltage)
+            sb.append(",\"vertical\":").append(c.vertical)
             sb.append('}')
         }
         sb.append("],\"wires\":[")
@@ -369,11 +374,19 @@ data class EditorState(
             }
             val n = ordered.size
             val placed = ordered.mapIndexed { i, c ->
-                val (x, y) = if (n == 1) {
-                    0.5f to 0.5f
-                } else {
-                    val angle = PI + i * 2.0 * PI / n // 首个（电源）在左侧
-                    (0.5 + 0.34 * cos(angle)).toFloat() to (0.5 + 0.32 * sin(angle)).toFloat()
+                // 识别给出了原图位置就按原图相对位置摆放（与原图对照一致），
+                // 未给出的才沿椭圆兜底，不把整幅图自动排成另一副样子。
+                val (x, y) = when {
+                    c.imageX != null && c.imageY != null &&
+                        c.imageX.isFinite() && c.imageY.isFinite() ->
+                        c.imageX.toFloat().coerceIn(0f, 1f) to
+                            c.imageY.toFloat().coerceIn(0f, 1f)
+                    n == 1 -> 0.5f to 0.5f
+                    else -> {
+                        val angle = PI + i * 2.0 * PI / n // 首个（电源）在左侧
+                        (0.5 + 0.34 * cos(angle)).toFloat() to
+                            (0.5 + 0.32 * sin(angle)).toFloat()
+                    }
                 }
                 PlacedComponent(
                     id = c.id, type = c.type, x = x, y = y, label = c.label,
@@ -383,7 +396,8 @@ data class EditorState(
                     confidence = c.confidence,
                     spdtPosition = c.spdtPosition,
                     batteryCells = c.batteryCells,
-                    ledForwardVoltage = c.ledForwardVoltage
+                    ledForwardVoltage = c.ledForwardVoltage,
+                    vertical = c.imageVertical ?: false
                 ).sanitized()
             }
             // 同一节点的端子链式连线：第一个端子依次连其余端子（含单刀双掷 C 端）
@@ -440,7 +454,8 @@ data class EditorState(
                     // 新字段缺失（旧存档）用默认值：单刀双掷接 B 路、电池组 4 节、LED 2V
                     spdtPosition = m.num("spdtPosition", 0.0).toInt(),
                     batteryCells = m.num("batteryCells", 4.0).toInt(),
-                    ledForwardVoltage = m.num("ledForwardVoltage", 2.0)
+                    ledForwardVoltage = m.num("ledForwardVoltage", 2.0),
+                    vertical = m["vertical"] as? Boolean ?: false
                 ).sanitized()
             }.distinctBy { it.id }.take(MAX_COMPONENTS)
             val wireItems = (root["wires"] as? List<*>) ?: emptyList<Any>()

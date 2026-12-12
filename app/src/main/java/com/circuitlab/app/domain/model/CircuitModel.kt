@@ -37,7 +37,12 @@ val ComponentType.isLoad: Boolean
     }
 
 /** 电路节点：等电势连接点。id 由编辑器/解析器分配。 */
-data class CircuitNode(val id: String)
+data class CircuitNode(
+    val id: String,
+    /** 原图中该节点（分叉/汇合点）的归一化位置 0..1（左上原点），识别未给出为 null。 */
+    val imageX: Double? = null,
+    val imageY: Double? = null
+)
 
 /**
  * 元件：连接在两个节点之间（初中电学元件多为二端；单刀双掷开关为三端，
@@ -72,7 +77,13 @@ data class CircuitComponent(
     val nodeC: String? = null,
     val spdtPosition: Int = 0,
     val batteryCells: Int = 4,
-    val ledForwardVoltage: Double = 2.0
+    val ledForwardVoltage: Double = 2.0,
+    /** 原图中元件符号中心的归一化位置 0..1（左上原点，翻正后）；识别未给出为 null。
+     *  重建布局优先按此相对位置摆放，与原图对照一致，不自动排成另一副样子。 */
+    val imageX: Double? = null,
+    val imageY: Double? = null,
+    /** 原图中符号是否竖直放置（两端上下）；null 表示未给出。 */
+    val imageVertical: Boolean? = null
 ) {
     /** 电源类元件的输出电压：电池组 = 节数 × 1.5V，电源用 [voltage]。 */
     fun sourceVoltage(): Double = when (type) {

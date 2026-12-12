@@ -83,10 +83,139 @@ object LayoutEngine {
             )
             Desired(
                 c.id, snap(center, config.gridStepDp),
-                orientations[c.id] ?: ComponentOrientation.HORIZONTAL
+                orientations[c.id] ?: if (c.vertical) ComponentOrientation.VERTICAL
+                    else ComponentOrientation.HORIZONTAL
             )
         }
         return resolve(desired, viewport, config)
+    }
+
+    /**
+     * 按原图相对位置布局（识别重建，V11）：元件归一化坐标来自原图，
+     * 先把坐标包围盒等比/分轴拉伸铺满视口可用区（留半个元件+标签边距），
+     * 保持左右/上下次序与同行同列关系，再吸附细网格、只做防重叠微调
+     * （螺旋推开保最小净距）。与原图对照一致，不自动排成另一副样子；
+     * 无原图坐标的元件按其编辑器坐标参与（调用方已兜底）。
+     * 包围盒某一轴跨度太小（元件近乎同行/同列）时该轴居中不拉伸，
+     * 避免把一排元件硬撑满屏高/宽。
+     */
+    fun layoutFromImagePositions(
+        components: List<PlacedComponent>,
+        viewport: SceneRect,
+        config: SceneConfig = SceneConfig(),
+        orientations: Map<String, ComponentOrientation> = emptyMap()
+    ): Map<String, ComponentPlacement> {
+        if (components.isEmpty()) return emptyMap()
+        val safe = components.map { it.sanitized() }
+        val minX = safe.minOf { it.x }; val maxX = safe.maxOf { it.x }
+        val minY = safe.minOf { it.y }; val maxY = safe.maxOf { it.y }
+        // 可用区：视口内缩半个元件长边 + 标签余量，标签仍有处放且不裁
+        val insetX = config.componentSize.width / 2f + 18f
+        val insetY = config.componentSize.height / 2f + 30f
+        val availL = viewport.left + insetX
+        val availR = viewport.right - insetX
+        val availT = viewport.top + insetY
+        val availB = viewport.bottom - insetY
+        fun mapAxis(v: Float, lo: Float, hi: Float, a: Float, b: Float): Float {
+            val span = hi - lo
+            // 跨度 <0.12 视为同行/同列：按原相对偏移小幅展开并居中，不硬拉满
+            return if (span < 0.12f) {
+                (a + b) / 2f + (v - (lo + hi) / 2f) * (b - a)
+            } else {
+                a + (v - lo) / span * (b - a)
+            }
+        }
+        val fineGrid = (config.gridStepDp / 2f).coerceAtLeast(6f)
+        val desired = safe.map { c ->
+            Desired(
+                c.id,
+                snap(
+                    ScenePoint(
+                        mapAxis(c.x, minX, maxX, availL, availR),
+                        mapAxis(c.y, minY, maxY, availT, availB)
+                    ), fineGrid
+                ),
+                orientations[c.id]
+                    ?: if (c.vertical) ComponentOrientation.VERTICAL
+                    else ComponentOrientation.HORIZONTAL
+            )
+        }
+        // 净距自适应：8 个元件同行 4 个时 36dp 净距在手机宽上物理放不下
+        // （72×4+36×3>360），硬撑只会把元件甩离原行；元件多时降到
+        // 20/16dp 仍保零重叠与标签空间，元件少时用足 36dp 大间距。
+        val adaptiveGap = when {
+            components.size <= 6 -> config.minComponentGapDp
+            components.size <= 9 -> minOf(config.minComponentGapDp, 20f)
+            else -> minOf(config.minComponentGapDp, 16f)
+        }
+        return resolveRelaxed(
+            desired, viewport, config.copy(minComponentGapDp = adaptiveGap)
+        )
+    }
+
+    /**
+     * 防重叠微调（原图布局专用）：迭代把冲突对沿穿透最小的轴推开，
+     * 同行元件主要横向让位、上下行主要纵向让位，尽量保住原图行列关系；
+     * 螺旋找空位会把元件甩到另一行（实测 S2 被甩到上排），故不用。
+     * 收敛后仍冲突（视口实在太小）才回退螺旋保零相交。
+     */
+    private fun resolveRelaxed(
+        desired: List<Desired>,
+        viewport: SceneRect,
+        config: SceneConfig
+    ): Map<String, ComponentPlacement> {
+        val centers = desired.map {
+            clampCenterInside(it.center, sizeFor(it.orientation, config), viewport)
+        }.toMutableList()
+        val sizes = desired.map { sizeFor(it.orientation, config) }
+        val gap = config.minComponentGapDp
+        repeat(400) {
+            var moved = false
+            for (i in desired.indices) for (j in i + 1 until desired.size) {
+                val dx = centers[j].x - centers[i].x
+                val dy = centers[j].y - centers[i].y
+                val needX = (sizes[i].width + sizes[j].width) / 2f + gap
+                val needY = (sizes[i].height + sizes[j].height) / 2f + gap
+                val penX = needX - abs(dx)
+                val penY = needY - abs(dy)
+                if (penX <= 0f || penY <= 0f) continue
+                moved = true
+                if (penX < penY) {
+                    val push = penX / 2f + 0.5f
+                    val dir = if (dx >= 0f) 1f else -1f
+                    centers[i] = centers[i].copy(x = centers[i].x - dir * push)
+                    centers[j] = centers[j].copy(x = centers[j].x + dir * push)
+                } else {
+                    val push = penY / 2f + 0.5f
+                    val dir = if (dy >= 0f) 1f else -1f
+                    centers[i] = centers[i].copy(y = centers[i].y - dir * push)
+                    centers[j] = centers[j].copy(y = centers[j].y + dir * push)
+                }
+                centers[i] = clampCenterInside(centers[i], sizes[i], viewport)
+                centers[j] = clampCenterInside(centers[j], sizes[j], viewport)
+            }
+            if (!moved) return@repeat
+        }
+        val rects = desired.indices.map {
+            SceneRect.fromCenter(centers[it], sizes[it])
+        }
+        val conflict = rects.indices.any { i ->
+            (i + 1 until rects.size).any { j ->
+                rects[i].inflated(gap / 2f).intersects(rects[j].inflated(gap / 2f))
+            }
+        }
+        if (conflict) {
+            // 实在挤不下：螺旋保零相交（宁可偏离原图行列也不重叠）
+            return resolve(
+                desired.mapIndexed { i, d -> d.copy(center = centers[i]) },
+                viewport, config
+            )
+        }
+        return desired.indices.associate { i ->
+            desired[i].id to placement(
+                desired[i].id, centers[i], desired[i].orientation, config
+            )
+        }
     }
 
     /**
@@ -315,9 +444,12 @@ object LayoutEngine {
         // 主回路：首个左中竖直，其余分上/右/下三边（数量尽量均分，上边优先多一个）
         val rest = main.drop(1)
         val m = rest.size
-        val topCount = if (m == 0) 0 else (m + 2) / 3
-        val rightCount = if (m - topCount <= 0) 0 else (m - topCount + 1) / 2
-        val bottomCount = m - topCount - rightCount
+        // 分层排布：上下两行多放（干路/并联支路分行）、右边少放，
+        // 多支路多开关时不再把元件全挤到周长一圈互相贴脸。
+        val topCount = if (m == 0) 0 else maxOf(1, (m * 2 + 4) / 5)
+        val bottomCount = if (m - topCount <= 0) 0
+            else maxOf(1, (m - topCount) * 2 / 3)
+        val rightCount = m - topCount - bottomCount
         // 边内中心距保底 = 元件长边 + 最小净距：等分间距不足时不再挤成一团
         val minSpacing = max(config.componentSize.width, config.componentSize.height) +
             config.minComponentGapDp
@@ -476,12 +608,17 @@ object LayoutEngine {
         }.sortedWith(compareBy({ abs(it.second) + it.first * 3 }, { it.first }, { it.second }))
             .map { (depth, steps) ->
                 val d = dist + depth * (extentInward + config.minComponentGapDp)
-                snap(
-                    ScenePoint(
-                        mc.x + inward.x * d + lateral.x * steps * config.gridStepDp,
-                        mc.y + inward.y * d + lateral.y * steps * config.gridStepDp
-                    ), config.gridStepDp
+                val raw = ScenePoint(
+                    mc.x + inward.x * d + lateral.x * steps * config.gridStepDp,
+                    mc.y + inward.y * d + lateral.y * steps * config.gridStepDp
                 )
+                // 只吸附横移轴：内侧距离吸附会把净距撑大/压小（净距 36 时
+                // 吸附误差可达 12dp），正对面相邻关系随之破坏。
+                if (inward.y != 0f) {
+                    ScenePoint(snapValue(raw.x, config.gridStepDp), raw.y)
+                } else {
+                    ScenePoint(raw.x, snapValue(raw.y, config.gridStepDp))
+                }
             }
         val center = candidates.firstOrNull { c ->
             val rect = SceneRect.fromCenter(c, size)

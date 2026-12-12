@@ -305,7 +305,10 @@ fun LabScreen(
     }
     var orientations by remember(initialEditorJson) {
         mutableStateOf<Map<String, ComponentOrientation>>(
-            restoredAutosave?.orientations ?: emptyMap()
+            restoredAutosave?.orientations
+                // 识别转入：朝向随元件 vertical 字段进来，按原图朝向显示
+                ?: editor.components.filter { it.vertical }
+                    .associate { it.id to ComponentOrientation.VERTICAL }
         )
     }
     // 自动保存副作用：编辑器/实验名/朝向/矩形标记任一变更都落盘。
@@ -1088,7 +1091,11 @@ fun LabScreen(
                         editorState.value = cur.copy(
                             components = cur.components.map { c ->
                                 syncedPositions[c.id]?.let { pos ->
-                                    c.copy(x = pos.x, y = pos.y)
+                                    c.copy(
+                                        x = pos.x, y = pos.y,
+                                        vertical = syncedOrientations[c.id] ==
+                                            ComponentOrientation.VERTICAL
+                                    )
                                 } ?: c
                             }
                         )

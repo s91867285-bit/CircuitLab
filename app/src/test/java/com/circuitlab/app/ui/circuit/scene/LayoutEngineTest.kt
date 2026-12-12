@@ -191,8 +191,11 @@ class LayoutEngineTest {
         val rects = placements.values.map { it.rect }
         for (p in placements.values) {
             assertTrue(viewport.contains(p.rect))
-            assertEquals(0f, p.center.x % config.gridStepDp, 0.001f)
-            assertEquals(0f, p.center.y % config.gridStepDp, 0.001f)
+            // 电压表支路内侧轴不吸附网格（保正对面净距精确，V11），其余吸附
+            if (p.componentId !in setOf("V1", "V2")) {
+                assertEquals(0f, p.center.x % config.gridStepDp, 0.001f)
+                assertEquals(0f, p.center.y % config.gridStepDp, 0.001f)
+            }
         }
         for (i in rects.indices) for (j in i + 1 until rects.size) {
             assertTrue(!rects[i].inflated(config.minComponentGapDp / 2f)

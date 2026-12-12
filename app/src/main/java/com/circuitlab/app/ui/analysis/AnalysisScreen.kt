@@ -799,7 +799,12 @@ fun AnalysisScreen(
                                 highlightedIds = emptySet(),
                                 selectedId = selectedId,
                                 onComponentClick = { id -> selectedId = id },
-                                animationEnabled = false
+                                animationEnabled = false,
+                                // 卡片高度随元件数适配 + 初始铺满，不挤中央
+                                heightDp = analysisCanvasHeightDp(
+                                    compareCircuit.components.size
+                                ),
+                                autoFitOnContentChange = true
                             )
                             Text(
                                 "核对清单",
@@ -893,7 +898,9 @@ fun AnalysisScreen(
                                 solution = solution,
                                 highlightedIds = highlightIds,
                                 selectedId = selectedId,
-                                onComponentClick = { id -> selectedId = id }
+                                onComponentClick = { id -> selectedId = id },
+                                heightDp = analysisCanvasHeightDp(cur.components.size),
+                                autoFitOnContentChange = true
                             )
                             CircuitDiagnosticsOverlay(
                                 circuit = cur,
@@ -1902,4 +1909,12 @@ private fun ComponentQuickEdit(
             }
         }
     }
+}
+
+/** 分析页电路卡片高度：元件越多画布越高，识别结果铺得开、标签不挤。 */
+private fun analysisCanvasHeightDp(componentCount: Int): Float = when {
+    componentCount <= 4 -> 320f
+    componentCount <= 6 -> 400f
+    componentCount <= 9 -> 460f
+    else -> 540f
 }

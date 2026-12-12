@@ -11,7 +11,7 @@ import com.circuitlab.app.ui.editor.terminalLetter
 import kotlin.math.abs
 
 /** 场景布局模式：保留编辑器坐标，或矩形回路自动整理。 */
-enum class SceneLayoutMode { KEEP_POSITIONS, RECTANGULAR_LOOP }
+enum class SceneLayoutMode { KEEP_POSITIONS, RECTANGULAR_LOOP, IMAGE_POSITIONS }
 
 /**
  * 场景构建器（V5 渲染管线入口）：EditorState/Circuit -> [CircuitScene]。
@@ -55,6 +55,8 @@ object CircuitSceneBuilder {
                 LayoutEngine.layoutFromPositions(components, viewport, config, orientations)
             SceneLayoutMode.RECTANGULAR_LOOP ->
                 LayoutEngine.arrangeRectangularLoop(components, wires, viewport, config)
+            SceneLayoutMode.IMAGE_POSITIONS ->
+                LayoutEngine.layoutFromImagePositions(components, viewport, config, orientations)
         }
 
         val sceneComponents = components.map { c ->
