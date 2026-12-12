@@ -3,7 +3,7 @@ package com.circuitlab.app.ui.lab
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
+import com.circuitlab.app.ui.perf.FrameRateManager
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -1036,20 +1036,25 @@ fun LabScreen(
         // ================= BottomSheet 覆盖层（不改变画布尺寸） =================
         // 三档高度：弹簧驱动，State 只在 LabBottomSheet 的 layout 阶段
         // 读取（heightFractionProvider），逐帧不重组整页。
-        val animatedFractionState = animateFloatAsState(
-            targetValue = when (displayedSheet) {
-                LabSheet.PARAM, LabSheet.DETAILS -> when (sheetTier) {
-                    0 -> 0.30f
-                    2 -> 0.95f
-                    else -> 0.50f
+        // 抽屉档位高度：Animatable 过帧门（animateFloatAsState 无法注入帧时钟）
+        val sheetFractionTarget = when (displayedSheet) {
+            LabSheet.PARAM, LabSheet.DETAILS -> when (sheetTier) {
+                0 -> 0.30f
+                2 -> 0.95f
+                else -> 0.50f
+            }
+            LabSheet.TOOLBOX -> 0.55f
+            LabSheet.WIRE -> 0.30f
+            LabSheet.NONE -> 0.50f
+        }
+        val animatedFractionState = remember { Animatable(sheetFractionTarget) }
+        LaunchedEffect(sheetFractionTarget) {
+            runCatching {
+                FrameRateManager.gated {
+                    animatedFractionState.animateTo(sheetFractionTarget, LabSheetTierSpring)
                 }
-                LabSheet.TOOLBOX -> 0.55f
-                LabSheet.WIRE -> 0.30f
-                LabSheet.NONE -> 0.50f
-            },
-            animationSpec = LabSheetTierSpring,
-            label = "sheetFraction"
-        )
+            }
+        }
         // 开合进度 0→1：单个 Animatable 弹簧驱动全部 transform/alpha
         //（graphicsLayer/drawBehind 内读取，逐帧不重组）。收起动画期间
         // 保持挂载（displayedSheet 内容不变），中途反向打开时新
@@ -1058,12 +1063,15 @@ fun LabScreen(
         val sheetProgress = remember { Animatable(0f) }
         var sheetMounted by remember { mutableStateOf(false) }
         LaunchedEffect(sheet) {
-            if (sheet != LabSheet.NONE) {
-                sheetMounted = true
-                sheetProgress.animateTo(1f, LabSheetSpring)
-            } else if (sheetMounted) {
-                sheetProgress.animateTo(0f, LabSheetSpring)
-                sheetMounted = false
+            // 工具箱/详情抽屉弹性开合过帧门
+            FrameRateManager.gated {
+                if (sheet != LabSheet.NONE) {
+                    sheetMounted = true
+                    sheetProgress.animateTo(1f, LabSheetSpring)
+                } else if (sheetMounted) {
+                    sheetProgress.animateTo(0f, LabSheetSpring)
+                    sheetMounted = false
+                }
             }
         }
         if (sheetMounted) {
@@ -3109,7 +3117,11 @@ private fun paramWarnings(
 @Composable
 private fun AnimatedReading(label: String, value: Double?, unit: String, rangeText: String) {
     val target = (value ?: 0.0).toFloat().let { if (it.isFinite()) it else 0f }
-    val animatedState = animateFloatAsState(target, tween(200), label = "meterReading")
+    // 电表读数过渡过帧门（animateFloatAsState 无法注入帧时钟）
+    val animatedState = remember { Animatable(target) }
+    LaunchedEffect(target) {
+        runCatching { FrameRateManager.gated { animatedState.animateTo(target, tween(200)) } }
+    }
     val display by remember {
         derivedStateOf { fmt(animatedState.value.toDouble()) }
     }

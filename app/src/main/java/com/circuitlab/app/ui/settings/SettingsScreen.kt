@@ -58,7 +58,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.runtime.withFrameNanos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import androidx.compose.ui.graphics.Color
@@ -902,16 +901,16 @@ private fun AnimationPerformancePage(onBack: () -> Unit) {
 }
 
 /**
- * 帧率预览：小球按真实时间来回动，经统一帧时钟放行——
+ * 帧率预览：小球按真实时间来回动，经帧门放行——
  * 选低帧率时能直接看出画面一秒刷新变少，实际帧率数它实测。
  */
 @Composable
 private fun FrameRatePreview(accent: Color) {
     var phase by remember { mutableStateOf(0f) }
     LaunchedEffect(Unit) {
-        var last = withFrameNanos { it }
+        var last = FrameRateManager.withThrottledFrameNanos { it }
         while (true) {
-            val now = withFrameNanos { it }
+            val now = FrameRateManager.withThrottledFrameNanos { it }
             val dtSec = ((now - last) / 1_000_000_000f).coerceIn(0f, 0.1f)
             last = now
             phase = (phase + dtSec * 0.9f) % 1f

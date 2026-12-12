@@ -1,6 +1,8 @@
 package com.circuitlab.app.ui.common
 
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.runtime.LaunchedEffect
+import com.circuitlab.app.ui.perf.FrameRateManager
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -232,11 +234,15 @@ private fun BottomNavItem(
         val textWidthDp = with(density) { textWidthPx.toDp() }
         maxOf(textWidthDp, Tokens.Touch.icon) + 28.dp
     }
-    val animatedWidth by animateDpAsState(
-        targetValue = if (isSelected) capsuleWidth else Tokens.Touch.min,
-        animationSpec = tween(220),
-        label = "bottomNavCapsule"
-    )
+    // 选中胶囊宽度过渡过帧门（animateDpAsState 无法注入帧时钟）
+    val widthTargetDp = (if (isSelected) capsuleWidth else Tokens.Touch.min).value
+    val animatedWidthAnim = remember { Animatable(widthTargetDp) }
+    LaunchedEffect(widthTargetDp) {
+        runCatching {
+            FrameRateManager.gated { animatedWidthAnim.animateTo(widthTargetDp, tween(220)) }
+        }
+    }
+    val animatedWidth = animatedWidthAnim.value.dp
     Box(
         modifier.heightIn(min = Tokens.Touch.min)
             .clip(RoundedCornerShape(Tokens.Radius.md))

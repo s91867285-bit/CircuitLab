@@ -2,7 +2,6 @@ package com.circuitlab.app.ui.circuit
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -19,7 +18,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
@@ -320,11 +318,11 @@ fun CircuitCanvas(
         ) {
             return@LaunchedEffect
         }
-        var last = withFrameNanos { it }
+        var last = FrameRateManager.withThrottledFrameNanos { it }
         var parity = 0
         var pendingAdvance = 0f
         while (true) {
-            val now = withFrameNanos { it }
+            val now = FrameRateManager.withThrottledFrameNanos { it }
             val dtMs = ((now - last) / 1_000_000f).coerceIn(0f, 100f)
             last = now
             cache.frameEmaMs = cache.frameEmaMs * 0.92f + dtMs * 0.08f
@@ -353,7 +351,9 @@ fun CircuitCanvas(
         if (stepSignal != lastStep) {
             lastStep = stepSignal
             runCatching {
-                phaseAnim.animateTo(phaseAnim.value + 0.2f, tween(220))
+                FrameRateManager.gated {
+                    phaseAnim.animateTo(phaseAnim.value + 0.2f, tween(220))
+                }
                 phaseAnim.snapTo(phaseAnim.value.mod(600f))
             }
         }
@@ -372,16 +372,24 @@ fun CircuitCanvas(
         if (selectedId != null) {
             runCatching {
                 selectPulse.snapTo(0.9f)
-                selectPulse.animateTo(
-                    1f, spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium)
-                )
+                FrameRateManager.gated {
+                    selectPulse.animateTo(
+                        1f, spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium)
+                    )
+                }
             }
         }
     }
-    val deletingAlpha by animateFloatAsState(
-        if (deletingIds.isEmpty() && deletingWireIds.isEmpty()) 1f else 0.15f,
-        tween(220), label = "deletingAlpha"
-    )
+    // 删除淡出：Animatable 过帧门（animateFloatAsState 无法注入帧时钟）
+    val deletingAlphaAnim = remember { Animatable(1f) }
+    val deletingAlphaTarget =
+        if (deletingIds.isEmpty() && deletingWireIds.isEmpty()) 1f else 0.15f
+    LaunchedEffect(deletingAlphaTarget) {
+        runCatching {
+            FrameRateManager.gated { deletingAlphaAnim.animateTo(deletingAlphaTarget, tween(220)) }
+        }
+    }
+    val deletingAlpha = deletingAlphaAnim.value
     val newestWireId = safeWires?.lastOrNull()?.id
     val wireGrow = remember { Animatable(1f) }
     var lastWireId by remember { mutableStateOf<String?>(null) }
@@ -389,7 +397,7 @@ fun CircuitCanvas(
         if (newestWireId != null && lastWireId != null && newestWireId != lastWireId) {
             runCatching {
                 wireGrow.snapTo(0f)
-                wireGrow.animateTo(1f, tween(320))
+                FrameRateManager.gated { wireGrow.animateTo(1f, tween(320)) }
             }
         }
         lastWireId = newestWireId
@@ -403,11 +411,13 @@ fun CircuitCanvas(
             val startPan = panState.value
             val anim = Animatable(0f)
             runCatching {
-                anim.animateTo(1f, tween(300)) {
-                    scaleState.value = startScale + (1f - startScale) * value
-                    panState.value = Offset(
-                        startPan.x * (1f - value), startPan.y * (1f - value)
-                    )
+                FrameRateManager.gated {
+                    anim.animateTo(1f, tween(300)) {
+                        scaleState.value = startScale + (1f - startScale) * value
+                        panState.value = Offset(
+                            startPan.x * (1f - value), startPan.y * (1f - value)
+                        )
+                    }
                 }
             }
         }
@@ -421,7 +431,7 @@ fun CircuitCanvas(
             lastChangedSignal = changedSignal
             runCatching {
                 changedAlpha.snapTo(1f)
-                changedAlpha.animateTo(0f, tween(300))
+                FrameRateManager.gated { changedAlpha.animateTo(0f, tween(300)) }
             }
         }
     }
@@ -458,12 +468,14 @@ fun CircuitCanvas(
         val startPan = panState.value
         val anim = Animatable(0f)
         runCatching {
-            anim.animateTo(1f, tween(300)) {
-                scaleState.value = startScale + (targetScale - startScale) * value
-                panState.value = Offset(
-                    startPan.x + (targetPan.x - startPan.x) * value,
-                    startPan.y + (targetPan.y - startPan.y) * value
-                )
+            FrameRateManager.gated {
+                anim.animateTo(1f, tween(300)) {
+                    scaleState.value = startScale + (targetScale - startScale) * value
+                    panState.value = Offset(
+                        startPan.x + (targetPan.x - startPan.x) * value,
+                        startPan.y + (targetPan.y - startPan.y) * value
+                    )
+                }
             }
         }
     }
@@ -506,12 +518,14 @@ fun CircuitCanvas(
         val startPan = panState.value
         val anim = Animatable(0f)
         runCatching {
-            anim.animateTo(1f, tween(280)) {
-                scaleState.value = startScale + (targetScale - startScale) * value
-                panState.value = Offset(
-                    startPan.x + (targetPan.x - startPan.x) * value,
-                    startPan.y + (targetPan.y - startPan.y) * value
-                )
+            FrameRateManager.gated {
+                anim.animateTo(1f, tween(280)) {
+                    scaleState.value = startScale + (targetScale - startScale) * value
+                    panState.value = Offset(
+                        startPan.x + (targetPan.x - startPan.x) * value,
+                        startPan.y + (targetPan.y - startPan.y) * value
+                    )
+                }
             }
         }
     }

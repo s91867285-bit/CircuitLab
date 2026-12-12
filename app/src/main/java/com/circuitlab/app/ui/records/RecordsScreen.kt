@@ -2,6 +2,7 @@ package com.circuitlab.app.ui.records
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
+import com.circuitlab.app.ui.perf.FrameRateManager
 import androidx.compose.animation.core.spring
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
@@ -414,7 +415,9 @@ private fun formatTime(millis: Long): String =
 private fun ElasticSecondaryEnter(pageKey: Long, direction: Int, content: @Composable () -> Unit) {
     val progress = remember(pageKey) { Animatable(0f) }
     LaunchedEffect(pageKey) {
-        progress.animateTo(1f, spring(dampingRatio = 0.78f, stiffness = 320f))
+        FrameRateManager.gated {
+            progress.animateTo(1f, spring(dampingRatio = 0.78f, stiffness = 320f))
+        }
     }
     val dir = if (direction < 0) -1 else 1
     Box(

@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 
 /** 帧率状态快照：目标帧率与实际帧率严格分开，实际值来自实测统计。 */
@@ -35,10 +36,15 @@ data class FrameRateState(
 /**
  * 统一帧率管理（自由帧率调节）：
  *
- * - Compose 动画（电流粒子、灯泡亮度、电表读数、页面切换、抽屉
- *   弹性等）全部经 [clock] 这一道帧时钟：MainActivity 把它注入
- *   LocalMonotonicFrameClock，动画按真实流逝时间推进，降帧只是
- *   少画几帧，总时长不变，更不改变 MNA 计算结果。
+ * - Compose 动画经 [clock] 这一道帧时钟：当前 Compose 版本的
+ *   LocalMonotonicFrameClock 是 internal 无法注入，改由各动画驱动
+ *   处显式过门——手写帧循环用 [withThrottledFrameNanos]，
+ *   Animatable.animateTo 用 [gated] 把帧时钟放进协程上下文
+ *   （animate 内部按上下文的 MonotonicFrameClock 取帧）。
+ *   动画按真实流逝时间推进，降帧只是少画几帧，总时长不变，
+ *   更不改变 MNA 计算结果。AnimatedVisibility/AnimatedContent
+ *   等 Compose 内部动画无法注入时钟，不受帧门控制（多为短时
+ *   UI 过渡）；主要动画（粒子/抽屉/转场/读数/玻璃循环）全过门。
  * - 玻璃 View 自有 Choreographer 循环（胶囊/滑杆/滚动条/按压
  *   弹簧）经 [tryAcquireFrame] 过同一道帧门，弹簧按真实 dt 积分。
  * - 只有一个调度入口在数帧：实际帧率由 [ActualFpsMeter] 实测，
@@ -59,8 +65,18 @@ object FrameRateManager {
     private val _state = MutableStateFlow(FrameRateState())
     val state: StateFlow<FrameRateState> = _state.asStateFlow()
 
-    /** 注入 Compose 的统一帧时钟（稳定单例，勿每次重组新建）。 */
+    /** 统一帧时钟（稳定单例，勿每次重组新建）。 */
     val clock: MonotonicFrameClock = ThrottledFrameClock()
+
+    /** 手写帧循环过帧门取下一帧时刻（与 withFrameNanos 同义）。 */
+    suspend fun <R> withThrottledFrameNanos(onFrame: (frameTimeNanos: Long) -> R): R =
+        clock.withFrameNanos(onFrame)
+
+    /**
+     * 把帧时钟放进协程上下文跑 [block]：Animatable.animateTo 等
+     * 按上下文 MonotonicFrameClock 取帧的动画由此过帧门。
+     */
+    suspend fun <R> gated(block: suspend () -> R): R = withContext(clock) { block() }
 
     fun currentTargetFps(): Int = _state.value.targetFps
 

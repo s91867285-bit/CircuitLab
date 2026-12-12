@@ -19,8 +19,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LocalMonotonicFrameClock
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.key
@@ -33,7 +31,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -131,11 +128,9 @@ class MainActivity : ComponentActivity() {
         runCatching { AIService.init(this) }
             .onFailure { CrashLog.record(this, "AIService.init", it) }
         setContent {
-            // 统一帧时钟：Compose 动画（粒子/亮度/读数/切页/抽屉）全走
-            // 目标帧率帧门，按真实时间推进，降帧不改变时长与计算结果
-            CompositionLocalProvider(LocalMonotonicFrameClock provides FrameRateManager.clock) {
-                CircuitLabTheme { DynamicAccentTheme { AppRoot() } }
-            }
+            // 帧率帧门由各动画驱动处显式过门（FrameRateManager.gated /
+            // withThrottledFrameNanos），此处不注入时钟
+            CircuitLabTheme { DynamicAccentTheme { AppRoot() } }
         }
     }
 }
@@ -382,7 +377,8 @@ private fun AppRoot() {
             // 与胶囊 Choreographer 同 vsync 节奏，取消即停。
             var startMs = -1L
             while (true) {
-                val nowMs = withFrameMillis { it }
+                // 点按切页过渡过帧门：按真实时间推进，降帧不改变总时长
+                val nowMs = FrameRateManager.withThrottledFrameNanos { it / 1_000_000L }
                 if (startMs < 0L) startMs = nowMs
                 val p = (nowMs - startMs).toFloat() / totalMs
                 if (p >= 1f) {
@@ -553,20 +549,23 @@ private fun AppRoot() {
     // 实验室二级页弹性转场驱动：目标态变化即以当前进度/速度反向，
     // 进到一半点退出（或反之）速度连续不跳变；退出动画跑完才卸载。
     LaunchedEffect(labOpen) {
-        if (labOpen) {
-            labMounted = true
-            if (degradedTransition()) {
-                labProgress.animateTo(1f, tween(140))
-            } else {
-                labProgress.animateTo(1f, SecondaryEnterSpring)
+        // 实验室二级转场过帧门
+        FrameRateManager.gated {
+            if (labOpen) {
+                labMounted = true
+                if (degradedTransition()) {
+                    labProgress.animateTo(1f, tween(140))
+                } else {
+                    labProgress.animateTo(1f, SecondaryEnterSpring)
+                }
+            } else if (labMounted) {
+                if (degradedTransition()) {
+                    labProgress.animateTo(0f, tween(120))
+                } else {
+                    labProgress.animateTo(0f, SecondaryExitSpring)
+                }
+                labMounted = false
             }
-        } else if (labMounted) {
-            if (degradedTransition()) {
-                labProgress.animateTo(0f, tween(120))
-            } else {
-                labProgress.animateTo(0f, SecondaryExitSpring)
-            }
-            labMounted = false
         }
     }
 
@@ -789,7 +788,7 @@ private fun SecondaryPageHost(
 private fun SecondaryPageHost(pageKey: Int, direction: Int, content: @Composable () -> Unit) {
     val progress = remember(pageKey) { Animatable(0f) }
     LaunchedEffect(pageKey) {
-        progress.animateTo(1f, SecondaryEnterSpring)
+        FrameRateManager.gated { progress.animateTo(1f, SecondaryEnterSpring) }
     }
     SecondaryPageHost(progress = progress, direction = direction) {
         key(pageKey) { content() }
