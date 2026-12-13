@@ -304,6 +304,26 @@ object LiquidGlassMath {
     }
 
     /**
+     * 透镜钳制在胶囊外轮廓内（V21）：动作/单键胶囊透镜静止与
+     * 膨胀都不得冲出胶囊——高/宽上限=胶囊尺寸-2×内缩，中心
+     * 同步钳制使左右不越界；膨胀只在胶囊内长大。结果写入
+     * [out]（cx, w, h）零分配。纯函数供单测。
+     */
+    fun clampLensInsideCapsule(
+        centerX: Float, lensWidth: Float, lensHeight: Float,
+        capsuleWidth: Float, capsuleHeight: Float, inset: Float,
+        out: FloatArray
+    ) {
+        val w = lensWidth.coerceAtMost((capsuleWidth - inset * 2f).coerceAtLeast(0f))
+        val h = lensHeight.coerceAtMost((capsuleHeight - inset * 2f).coerceAtLeast(0f))
+        val minCx = inset + w / 2f
+        val maxCx = capsuleWidth - inset - w / 2f
+        out[0] = if (maxCx >= minCx) centerX.coerceIn(minCx, maxCx) else capsuleWidth / 2f
+        out[1] = w
+        out[2] = h
+    }
+
+    /**
      * 单键胶囊透镜基准宽：与透镜高同为胶囊内缩 4dp/边
      * （宽=胶囊宽-2×内缩），静止/膨胀都与胶囊同形同心；
      * 多段透镜仍为段宽+6dp。纯函数供单测。

@@ -631,6 +631,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
     private val capsuleRect = RectF()
     private val segRect = RectF()
     private val lensRect = RectF()
+    private val lensClampOut = FloatArray(3)
     private val shadowRect = RectF()
     private val clipPath = Path()
     private val lensClipPath = Path()
@@ -1351,6 +1352,26 @@ class GlassCapsuleBar @JvmOverloads constructor(
         val w = lensWidth * stretch * pressScale * sizeScale
         val lensH = (height - dpF(8f)).coerceAtLeast(dpF(24f)) *
             pressScale * LiquidGlassMath.volumeScaleY(stretch) * sizeScale
+        // V21 彻底收进胶囊：动作/单键透镜静止与膨胀都不得超出
+        // 胶囊外轮廓。单键透镜与胶囊完全同形（绘制时只画透镜
+        // 一层，见 onDraw）；多段动作透镜钳制在胶囊内长大，
+        // 按下膨胀到内缩 2dp 为止，不再上下露金边/双层椭圆。
+        if (lensFitsCapsule()) {
+            if (segmentViews.size == 1) {
+                lensRect.set(capsuleRect)
+                return true
+            }
+            LiquidGlassMath.clampLensInsideCapsule(
+                lensCenterX, w, lensH,
+                width.toFloat(), height.toFloat(), dpF(2f), lensClampOut
+            )
+            val cx = lensClampOut[0]
+            val cw = lensClampOut[1]
+            val ch = lensClampOut[2]
+            val top = (height - ch) / 2f
+            lensRect.set(cx - cw / 2f, top, cx + cw / 2f, top + ch)
+            return true
+        }
         val lensTop = (height - lensH) / 2f
         lensRect.set(
             lensCenterX - w / 2f, lensTop,
@@ -1407,10 +1428,14 @@ class GlassCapsuleBar @JvmOverloads constructor(
             GlassTier.FALLBACK
         } else tier
         // 底部栏玻璃（无竖分隔线）
-        drawGlassSurface(
-            canvas, capsuleRect, corner, 1f,
-            isLens = false, settings, tierToUse, backdrop
-        )
+        // V21 单键胶囊只画一层：透镜与胶囊同形时不再先画胶囊底，
+        // 避免内缩透镜+胶囊底叠成双层椭圆；透镜不可见时才画底。
+        if (!(segmentViews.size == 1 && computeLensRect())) {
+            drawGlassSurface(
+                canvas, capsuleRect, corner, 1f,
+                isLens = false, settings, tierToUse, backdrop
+            )
+        }
         canvas.save()
         canvas.clipPath(clipPath)
         val segs = segmentViews
@@ -1418,6 +1443,10 @@ class GlassCapsuleBar @JvmOverloads constructor(
         val segCount = minOf(segs.size, segFill.size)
         for (index in 0 until segCount) {
             if (!segFillPresent[index] && !segStrokePresent[index]) continue
+            // V21 透镜所在段不再画段底/描边：描边上下弧会从透镜
+            // 外露出金边双层；透镜本身就是该段的选中层。
+            if (lensFitsCapsule() && lensAlpha > 0.01f &&
+                index == segmentIndexAt(lensCenterX)) continue
             val v = segs[index]
             val inset = dpF(3f)
             segRect.set(v.left + inset, inset, v.right - inset, height - inset)
@@ -1450,6 +1479,10 @@ class GlassCapsuleBar @JvmOverloads constructor(
         canvas.restore() // 段底/反馈裁切结束，透镜溢出不裁切（V8.3）
         // 滑块 Lens（可超出胶囊溢出绘制；投影先行，按下抬起投影变大）
         if (computeLensRect()) {
+            // V21 动作/单键透镜连投影一起裁在胶囊轮廓内，单层视觉
+            val lensClipSaved = if (lensFitsCapsule()) {
+                val sv = canvas.save(); canvas.clipPath(clipPath); sv
+            } else -1
             val a = lensAlpha.coerceIn(0f, 1f)
             val lift = (pressScale - 1f).coerceIn(0f, 0.24f) / 0.24f
             // 投影两层偏移扩散填充（抬起时扩散/下移/加深）
@@ -1477,6 +1510,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 canvas, lensRect, lensCorner, a,
                 isLens = true, settings, tierToUse, backdrop
             )
+            if (lensClipSaved >= 0) canvas.restoreToCount(lensClipSaved)
         }
         // 触点光：半径 56dp 白 18% 径向渐变，裁切在胶囊内
         canvas.save()
@@ -1587,7 +1621,8 @@ class GlassCapsuleBar @JvmOverloads constructor(
         // V18：透镜内图标/文字随按下抬起动态放大（静止 glassMagnify，
         // 按满约 +0.20），放大清晰且绕透镜中心不漂移。
         val liftNow = (pressScale - 1f).coerceIn(0f, 0.24f) / 0.24f
-        val iconScale = settings.glassMagnify + 0.20f * liftNow
+        val iconScale = if (segmentViews.size == 1) 1f
+            else settings.glassMagnify + 0.20f * liftNow
         canvas.scale(iconScale, iconScale, lensRect.centerX(), lensRect.centerY())
         // 点亮层只覆盖透镜矩形（本地坐标，变换由 canvas 矩阵处理）
         val selectedLayer = canvas.saveLayer(lensRect, selectedTintPaint)
