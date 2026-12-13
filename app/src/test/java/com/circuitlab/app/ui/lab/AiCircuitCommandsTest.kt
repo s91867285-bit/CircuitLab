@@ -240,6 +240,46 @@ class AiCircuitCommandsTest {
         assertTrue(labAiWantsOperation("把电源电压改成3V"))
         assertTrue(labAiWantsOperation("撤销上一步"))
         assertFalse(labAiWantsOperation("这个电路是串联还是并联？"))
+        // V17 口语删除也算操作意图
+        assertTrue(labAiWantsOperation("灯泡去了"))
+        assertTrue(labAiWantsOperation("把灯泡拿掉"))
+        assertTrue(labAiExplicitOperationIntent("灯泡去了"))
+        assertTrue(labAiExplicitOperationIntent("删了那个电阻"))
+        // 假设/询问后果不是指令，不能真删
+        assertFalse(labAiExplicitOperationIntent("如果去掉灯泡会怎样？"))
+        assertFalse(labAiExplicitOperationIntent("灯泡去掉后电流为什么为零？"))
+        assertFalse(labAiExplicitOperationIntent("这个电路是串联还是并联？"))
+    }
+
+    @Test
+    fun localFallbackRemovesByColloquialName() {
+        // 截图场景：AI 只解释后果没给指令时，本地兜底真删灯泡
+        val editor = demoEditor().let { state ->
+            state.copy(
+                components = state.components + PlacedComponent(
+                    "c5", ComponentType.LAMP, 0.8f, 0.5f, label = "L1"
+                )
+            )
+        }
+        val cmds = localFallbackCommands("灯泡去了", editor)
+        assertEquals(1, cmds.size)
+        assertEquals("remove_component", cmds[0].op)
+        val result = executeAiCommands(editor, cmds)
+        assertTrue(result.editor.components.none { it.label == "L1" })
+        assertTrue(result.applied.any { it.contains("已删除 L1") })
+
+        // 按标号删、清空、撤销
+        val byLabel = localFallbackCommands("把 R1 拿掉", editor)
+        assertTrue(
+            executeAiCommands(editor, byLabel).editor.components
+                .none { it.label == "R1" }
+        )
+        assertEquals("clear", localFallbackCommands("清空画布", editor)[0].op)
+        assertEquals("undo", localFallbackCommands("撤销", editor)[0].op)
+        // 假设句不兜底执行；复杂操作不猜
+        assertTrue(localFallbackCommands("如果去掉灯泡会怎样？", editor).isEmpty())
+        assertTrue(localFallbackCommands("把电压改成3V", editor).isEmpty())
+        assertTrue(localFallbackCommands("灯泡为什么不亮？", editor).isEmpty())
     }
 
     @Test

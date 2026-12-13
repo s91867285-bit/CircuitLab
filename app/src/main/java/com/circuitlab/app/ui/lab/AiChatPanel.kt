@@ -3,6 +3,7 @@ package com.circuitlab.app.ui.lab
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -256,21 +257,41 @@ fun LabAiChatOverlay(
     var sendJob by remember { mutableStateOf<Job?>(null)}
     var configState by remember { mutableStateOf<LabAiConfigState>(LabAiConfigState.Checking)}
 
-    // ---- 语音输入（V15）：系统语音识别，中文，转文字填入输入框 ----
+    // ---- 语音输入（V15，V17 修忙碌卡死）：系统语音识别，中文，转文字 ----
+    // V17 根因：旧实现复用同一个 SpeechRecognizer，识别结束/出错后实例
+    // 仍占着识别服务，再点麦克风 startListening 直接报 ERROR_RECOGNIZER_BUSY
+    // 且永远不恢复。改法：每次开始都销毁旧实例、新建实例；出错/出结果后
+    // 立即销毁并清空引用；忙碌错误自动换新实例重试一次；代次号丢弃旧回调。
     var listening by remember { mutableStateOf(false) }
     var voiceHint by remember { mutableStateOf<String?>(null) }
     var speechRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
     var voiceBaseDraft by remember { mutableStateOf("") }
+    var voiceGeneration by remember { mutableStateOf(0) }
+
+    fun destroyRecognizer() {
+        val old = speechRecognizer
+        speechRecognizer = null
+        runCatching { old?.cancel() }
+        runCatching { old?.destroy() }
+    }
 
     fun stopListening(cancel: Boolean = false) {
-        runCatching {
-            if (cancel) speechRecognizer?.cancel()
-            else speechRecognizer?.stopListening()
-        }.onFailure { CrashLog.record(context, "LabAiChat.voice.stop", it) }
+        if (cancel) {
+            // 取消才作废回调；正常停止要等最终结果回填输入框
+            voiceGeneration++
+            destroyRecognizer()
+        } else {
+            // 正常停止：等最终结果回调，回调里再销毁；先复位按钮状态
+            runCatching { speechRecognizer?.stopListening() }
+                .onFailure {
+                    CrashLog.record(context, "LabAiChat.voice.stop", it)
+                    destroyRecognizer()
+                }
+        }
         listening = false
     }
 
-    fun startListening() {
+    fun startListening(retryBusy: Boolean = true) {
         if (listening) {
             stopListening()
             return
@@ -284,26 +305,55 @@ fun LabAiChatOverlay(
         }
         voiceHint = null
         voiceBaseDraft = LabAiChatSession.draft
-        val recognizer = speechRecognizer ?: runCatching {
+        // 每次开始都换全新实例，旧实例的忙碌状态不带进来
+        destroyRecognizer()
+        val generation = ++voiceGeneration
+        val recognizer = runCatching {
             SpeechRecognizer.createSpeechRecognizer(context).also { rec ->
                 rec.setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) {
-                        listening = true
+                        if (generation == voiceGeneration) listening = true
                     }
-                    override fun onBeginningOfSpeech() { listening = true }
+                    override fun onBeginningOfSpeech() {
+                        if (generation == voiceGeneration) listening = true
+                    }
                     override fun onRmsChanged(rmsdB: Float) = Unit
                     override fun onBufferReceived(buffer: ByteArray?) = Unit
-                    override fun onEndOfSpeech() { listening = false }
+                    override fun onEndOfSpeech() {
+                        // 只表示说完了、还在出结果；不提前复位按钮，
+                        // 免得用户再点时撞上仍在处理的识别器报忙碌
+                    }
                     override fun onError(error: Int) {
+                        if (generation != voiceGeneration) return
                         listening = false
-                        voiceHint = voiceErrorText(error)
+                        destroyRecognizer()
+                        if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY &&
+                            retryBusy
+                        ) {
+                            // 识别服务被上一轮占用：稍等后换新实例自动重试一次
+                            voiceHint = "语音识别正忙，正在重试…"
+                            scope.launch {
+                                kotlinx.coroutines.delay(400)
+                                if (open && !listening) {
+                                    startListening(retryBusy = false)
+                                }
+                            }
+                        } else {
+                            voiceHint = voiceErrorText(error)
+                        }
                     }
                     override fun onResults(results: Bundle?) {
+                        if (generation != voiceGeneration) return
                         listening = false
-                        val spoken = results
-                            ?.getStringArrayList(
+                        destroyRecognizer()
+                        val spoken = pickBestRecognition(
+                            results?.getStringArrayList(
                                 SpeechRecognizer.RESULTS_RECOGNITION
-                            )?.firstOrNull().orEmpty()
+                            ),
+                            results?.getFloatArray(
+                                SpeechRecognizer.CONFIDENCE_SCORES
+                            )
+                        )
                         if (spoken.isNotBlank()) {
                             LabAiChatSession.draft =
                                 appendVoiceText(voiceBaseDraft, spoken)
@@ -313,6 +363,7 @@ fun LabAiChatOverlay(
                         }
                     }
                     override fun onPartialResults(partialResults: Bundle?) {
+                        if (generation != voiceGeneration) return
                         val spoken = partialResults
                             ?.getStringArrayList(
                                 SpeechRecognizer.RESULTS_RECOGNITION
@@ -328,7 +379,8 @@ fun LabAiChatOverlay(
         }.onFailure { CrashLog.record(context, "LabAiChat.voice.create", it) }
             .getOrNull()
         if (recognizer == null) {
-            voiceHint = "语音识别启动失败，请打字输入。"
+            listening = false
+            voiceHint = "语音识别启动失败，再点麦克风重试。"
             return
         }
         speechRecognizer = recognizer
@@ -338,8 +390,36 @@ fun LabAiChatOverlay(
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
             )
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "zh-CN")
+            // 实时显示正在说的文字：partial 结果逐字填入输入框
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+            // 优先离线识别（更快、不依赖网络）；无离线包时系统自动走在线
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            // 静音超时调优：说完约 1 秒就出最终结果，不拖沓等待
+            putExtra(
+                RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                1000L
+            )
+            putExtra(
+                RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                600L
+            )
+            if (Build.VERSION.SDK_INT >= 33) {
+                // 电路术语热词提示，提高专业词识别准确率
+                putStringArrayListExtra(
+                    RecognizerIntent.EXTRA_BIASING_STRINGS,
+                    arrayListOf(
+                        "灯泡", "电阻", "滑动变阻器", "串联", "并联", "滑片",
+                        "电流表", "电压表", "开关", "电源", "电动机", "电铃",
+                        "欧姆定律", "去掉", "拿掉", "闭合", "断开", "清空"
+                    )
+                )
+                putExtra(
+                    RecognizerIntent.EXTRA_ENABLE_FORMATTING,
+                    RecognizerIntent.FORMATTING_OPTIMIZE_LATENCY
+                )
+            }
         }
         runCatching {
             recognizer.startListening(intent)
@@ -347,7 +427,8 @@ fun LabAiChatOverlay(
         }.onFailure {
             CrashLog.record(context, "LabAiChat.voice.start", it)
             listening = false
-            voiceHint = "语音识别启动失败，请打字输入。"
+            destroyRecognizer()
+            voiceHint = "语音识别启动失败，再点麦克风重试。"
         }
     }
 
@@ -378,8 +459,8 @@ fun LabAiChatOverlay(
 
     DisposableEffect(Unit) {
         onDispose {
-            runCatching { speechRecognizer?.destroy() }
-            speechRecognizer = null
+            voiceGeneration++
+            destroyRecognizer()
         }
     }
     LaunchedEffect(open) {
@@ -491,6 +572,34 @@ fun LabAiChatOverlay(
                         if (answer.isNotBlank()) parts += answer
                         when {
                             parsed.parseError != null -> parts += parsed.parseError
+                            parsed.commands.isEmpty() &&
+                                labAiExplicitOperationIntent(question) -> {
+                                // V17 本地兜底：学生明确要改电路、AI 却没给
+                                // 指令块（只解释后果）。简单指令本地解析执行；
+                                // 解析不了明确提示没改、换个说法重试，不假装已改。
+                                val fallback = localFallbackCommands(
+                                    question, editorSnap
+                                )
+                                val executor = onExecuteAiCommands
+                                if (fallback.isNotEmpty() && executor != null) {
+                                    val execution = runCatching {
+                                        executor(fallback)
+                                    }.onFailure {
+                                        CrashLog.record(
+                                            context,
+                                            "LabAiChat.fallbackCommands", it
+                                        )
+                                    }.getOrNull()
+                                    if (execution == null) {
+                                        parts += "操作执行失败，电路未改动。"
+                                    } else {
+                                        parts += aiExecutionSummary(execution)
+                                    }
+                                } else {
+                                    parts += "你像是想改电路，但这次没有真正执行，" +
+                                        "电路未改动。请换个说法再试，如「去掉灯泡」。"
+                                }
+                            }
                             parsed.commands.isNotEmpty() -> {
                                 val executor = onExecuteAiCommands
                                 if (executor == null) {
@@ -1148,9 +1257,13 @@ internal const val LAB_AI_SYSTEM_PROMPT: String =
 "严禁 LaTeX（如 $...$、\\frac、\\times、_{}）和 Markdown" +
 "（如 **加粗**、# 标题、表格），App 只按纯文本显示，写了就是乱码。" +
 "电路存在短路、断路、电表接法错误等故障时先指出故障及改法。不要使用 emoji。" +
-"你还能实际操作电路：学生明确要求改动电路时（加/删元件、改参数、开关通断、" +
-"移滑片、连接/断开导线、清空、换排版、撤销），先用一句话说明打算怎么做，" +
-"然后在回复末尾附一个指令块，格式严格如下（指令块外不要再写话）：" +
+"你还能实际操作电路：学生要求改动电路时（加/删元件、改参数、开关通断、" +
+"移滑片、连接/断开导线、清空、换排版、撤销），必须真正执行：先用一句话" +
+"说明打算怎么做，然后在回复末尾附一个指令块，格式严格如下（指令块外不要再写话）。" +
+"口语说法也是指令：「灯泡去了」「把灯泡拿掉」「删了那个电阻」「不要开关了」" +
+"都表示删除对应元件，必须输出 remove_component 指令。" +
+"严禁只解释改动后的后果、只讲道理而不附指令块——学生要的是动手改，不是听后果分析；" +
+"只有假设或询问后果时（如「如果去掉灯泡会怎样」）才只解释、不执行。" +
 "\n```circuit-commands\n{\"commands\":[{\"op\":\"set_param\",\"target\":\"R1\"," +
 "\"param\":\"resistance\",\"value\":20}]}\n```\n" +
 "可用 op：add_component{type,label?,resistance/voltage等参数}、" +
@@ -1169,9 +1282,37 @@ internal const val LAB_AI_SYSTEM_PROMPT: String =
 "不要在回答里声称已经改好（执行结果由 App 确认），不要把指令 JSON 写进正文；" +
 "只是提问、没有要求改动时不要附指令块。"
 
-/** 语音转文字拼到已有草稿后（已有内容不覆盖）。 */
+/** 语音常见误识纠正（电路术语），只改无歧义的同音错词。 */
+internal fun correctCircuitTerms(spoken: String): String {
+    var text = spoken
+    listOf(
+        "串连" to "串联", "并连" to "并联", "划片" to "滑片",
+        "变阻气" to "变阻器", "电组" to "电阻", "灯炮" to "灯泡",
+        "电压镖" to "电压表", "电流镖" to "电流表", "开光" to "开关"
+    ).forEach { (wrong, right) -> text = text.replace(wrong, right) }
+    return text
+}
+
+/** 多个识别候选里按置信度选最靠谱的一条；无置信度时取第一条。 */
+internal fun pickBestRecognition(
+    candidates: List<String>?,
+    confidences: FloatArray?
+): String {
+    val list = candidates.orEmpty().filter { it.isNotBlank() }
+    if (list.isEmpty()) return ""
+    if (confidences == null || confidences.isEmpty()) return list.first()
+    var best = 0
+    for (i in list.indices) {
+        val score = confidences.getOrElse(i) { -1f }
+        val bestScore = confidences.getOrElse(best) { -1f }
+        if (score > bestScore) best = i
+    }
+    return list[best]
+}
+
+/** 语音转文字拼到已有草稿后（已有内容不覆盖），含术语纠错。 */
 internal fun appendVoiceText(base: String, spoken: String): String {
-    val text = spoken.trim()
+    val text = correctCircuitTerms(spoken.trim())
     if (text.isEmpty()) return base
     val prefix = base.trimEnd()
     return (if (prefix.isEmpty()) text else "$prefix $text").take(1000)
@@ -1186,7 +1327,7 @@ internal fun voiceErrorText(error: Int): String = when (error) {
     SpeechRecognizer.ERROR_NETWORK,
     SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
         "语音识别需要网络，现在连不上，请打字输入。"
-    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "语音识别正忙，稍等再试。"
+    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "语音识别正忙，再点麦克风重试。"
     SpeechRecognizer.ERROR_CLIENT -> "语音识别已停止。"
     else -> "语音识别失败，请打字输入。"
 }

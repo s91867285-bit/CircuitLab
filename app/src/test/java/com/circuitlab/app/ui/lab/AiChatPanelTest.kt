@@ -169,6 +169,29 @@ class AiChatPanelTest {
         assertTrue(LAB_AI_SYSTEM_PROMPT.contains("不要在回答里声称已经改好"))
         assertTrue(LAB_AI_SYSTEM_PROMPT.contains("只是提问"))
         assertTrue(LAB_AI_SYSTEM_PROMPT.contains("严禁 A端/B端/C端"))
+        // V17：口语指令必须真执行，禁止只解释后果
+        assertTrue(LAB_AI_SYSTEM_PROMPT.contains("灯泡去了"))
+        assertTrue(LAB_AI_SYSTEM_PROMPT.contains("严禁只解释改动后的后果"))
+        assertTrue(LAB_AI_SYSTEM_PROMPT.contains("必须真正执行"))
+    }
+
+    @Test
+    fun voiceTextCorrectionAndBestCandidate() {
+        // 电路术语同音误识纠正，partial/最终结果都经 appendVoiceText
+        assertEquals("把灯泡去掉", appendVoiceText("", "把灯炮去掉"))
+        assertEquals("串联还是并联", appendVoiceText("", "串连还是并连"))
+        assertEquals("已有 滑片移到中间", appendVoiceText("已有", "划片移到中间"))
+        // 按置信度选候选；无置信度取第一条
+        assertEquals(
+            "去掉灯泡",
+            pickBestRecognition(
+                listOf("去掉灯炮", "去掉灯泡"), floatArrayOf(0.3f, 0.9f)
+            )
+        )
+        assertEquals(
+            "第一条", pickBestRecognition(listOf("第一条", "第二条"), null)
+        )
+        assertEquals("", pickBestRecognition(null, null))
     }
 
     @Test

@@ -112,13 +112,104 @@ fun parseAiCommands(response: String): AiCommandParseResult {
     return AiCommandParseResult(answer, commands)
 }
 
-/** 学生这句话像不像操作指令（决定输出 token 封顶，指令 JSON 需要空间）。 */
-fun labAiWantsOperation(question: String): Boolean = listOf(
-    "加一个", "加上", "添加", "增加", "删除", "去掉", "移除", "清空",
+/** 操作动词（含口语说法）：「灯泡去了」「拿掉」「删了」都算要改电路。 */
+private val AI_OPERATION_WORDS = listOf(
+    "加一个", "加上", "添加", "增加", "删除", "删掉", "删了", "去掉",
+    "拿掉", "拿走", "移除", "清空", "全删", "不要了", "去了",
     "改成", "改为", "调到", "调成", "连接", "接上", "断开", "拆掉",
-    "闭合", "合上开关", "打开开关", "关掉开关", "滑片", "排版",
+    "拆了", "闭合", "合上开关", "打开开关", "关掉开关", "滑片", "排版",
     "横排", "竖排", "撤销", "重做", "帮我搭", "搭一个", "接一个"
-).any { question.contains(it) }
+)
+
+/** 假设/询问后果的说法：问「去掉灯泡会怎样」不是指令，不能真删。 */
+private val AI_QUESTION_WORDS = listOf(
+    "为什么", "会怎样", "会发生", "如果", "假如", "后果", "是不是",
+    "吗", "怎么", "哪", "?", "？"
+)
+
+/** 学生这句话像不像操作指令（决定输出 token 封顶，指令 JSON 需要空间）。 */
+fun labAiWantsOperation(question: String): Boolean =
+    AI_OPERATION_WORDS.any { question.contains(it) }
+
+/**
+ * 明确的操作意图（V17）：有操作动词且不是假设/询问后果。
+ * AI 没给指令块时靠它决定本地兜底执行或提示重试，避免「灯泡去了」
+ * 只被解释成断路后果、电路却没改。
+ */
+fun labAiExplicitOperationIntent(question: String): Boolean {
+    val q = question.trim()
+    if (q.isEmpty()) return false
+    if (AI_QUESTION_WORDS.any { q.contains(it) }) return false
+    return AI_OPERATION_WORDS.any { q.contains(it) }
+}
+
+/** 口语元件名 → 类型（本地兜底解析用，长名优先防「灯」抢「灯泡」）。 */
+private val AI_LOCAL_TYPE_NAMES: List<Pair<String, ComponentType>> = listOf(
+    "滑动变阻器" to ComponentType.RHEOSTAT,
+    "单刀双掷开关" to ComponentType.SPDT_SWITCH,
+    "单刀双掷" to ComponentType.SPDT_SWITCH,
+    "发光二极管" to ComponentType.LED,
+    "定值电阻" to ComponentType.RESISTOR,
+    "电阻箱" to ComponentType.RESISTANCE_BOX,
+    "电流表" to ComponentType.AMMETER,
+    "电压表" to ComponentType.VOLTMETER,
+    "电动机" to ComponentType.MOTOR,
+    "电池组" to ComponentType.BATTERY_PACK,
+    "小灯泡" to ComponentType.LAMP,
+    "变阻器" to ComponentType.RHEOSTAT,
+    "灯泡" to ComponentType.LAMP,
+    "电阻" to ComponentType.RESISTOR,
+    "开关" to ComponentType.SWITCH,
+    "电源" to ComponentType.POWER_SOURCE,
+    "电池" to ComponentType.BATTERY_PACK,
+    "电机" to ComponentType.MOTOR,
+    "电铃" to ComponentType.BELL,
+    "LED" to ComponentType.LED,
+    "灯" to ComponentType.LAMP
+)
+
+private val AI_REMOVE_WORDS = listOf(
+    "去掉", "拿掉", "拿走", "删掉", "删除", "删了", "移除", "拆掉",
+    "拆了", "不要了", "去了"
+)
+
+/**
+ * 本地兜底解析简单指令（V17）：AI 明确收到操作要求却没输出指令块时，
+ * 本地只解析无歧义的简单说法——删某元件（「灯泡去了」「把灯泡去掉」
+ * 「删了 R1」）、清空、撤销/重做。其余复杂操作不猜，返回空由对话窗
+ * 提示换个说法重试。假设/询问后果不执行。
+ */
+fun localFallbackCommands(
+    question: String,
+    editor: EditorState
+): List<AiCircuitCommand> {
+    if (!labAiExplicitOperationIntent(question)) return emptyList()
+    val q = question.trim()
+    fun cmd(op: String, vararg fields: Pair<String, Any?>) =
+        AiCircuitCommand(op, mapOf(*fields))
+
+    if (listOf("撤销", "退回去", "恢复上一步").any { q.contains(it) }) {
+        return listOf(cmd("undo"))
+    }
+    if (q.contains("重做")) return listOf(cmd("redo"))
+    if (listOf("清空", "全删", "全部删", "都去掉", "都删掉").any { q.contains(it) }) {
+        return listOf(cmd("clear"))
+    }
+    if (AI_REMOVE_WORDS.none { q.contains(it) }) return emptyList()
+
+    // 先认标号（R1、L1、电源等，取最长命中防子串误认）
+    val label = editor.components.map { it.label }
+        .filter { it.isNotBlank() && q.contains(it, ignoreCase = true) }
+        .maxByOrNull { it.length }
+    if (label != null) {
+        return listOf(cmd("remove_component", "target" to label))
+    }
+    // 再认口语类型名；同类型多个时把类型名交给执行层拒绝并列标号，不猜
+    val typeName = AI_LOCAL_TYPE_NAMES.firstOrNull { (name, _) ->
+        q.contains(name, ignoreCase = true)
+    }?.first ?: return emptyList()
+    return listOf(cmd("remove_component", "target" to typeName))
+}
 
 /**
  * 逐条校验并执行指令（纯函数）。合法的执行、不合法的拒绝并说明；
