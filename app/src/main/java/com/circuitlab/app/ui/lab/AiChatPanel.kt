@@ -164,9 +164,6 @@ private object LabAiChatSession {
     val messages = mutableStateListOf<LabAiChatMessage>()
     var draft by mutableStateOf("")
     var nextId = 1L
-    /** 待本地二次确认的危险指令（删除/清空），确认前不执行。 */
-    var pendingCommands by mutableStateOf<List<AiCircuitCommand>?>(null)
-    var pendingText by mutableStateOf<String?>(null)
 }
 
 internal sealed interface LabAiConfigState {
@@ -248,7 +245,7 @@ fun LabAiChatOverlay(
     statusText: String,
     onOpenAiSettings: (() -> Unit)?,
     /** 执行 AI 指令（LabScreen 对最新电路执行并入历史栈）；null 时只回答不操作。 */
-    onExecuteAiCommands: ((List<AiCircuitCommand>, Boolean) -> AiCommandExecution)? = null,
+    onExecuteAiCommands: ((List<AiCircuitCommand>) -> AiCommandExecution)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -499,8 +496,9 @@ fun LabAiChatOverlay(
                                 if (executor == null) {
                                     parts += "当前页面不支持 AI 操作电路，未执行。"
                                 } else {
+                                    // V16：删除/清空也直接执行，不再二次确认
                                     val execution = runCatching {
-                                        executor(parsed.commands, false)
+                                        executor(parsed.commands)
                                     }.onFailure {
                                         CrashLog.record(
                                             context, "LabAiChat.executeCommands", it
@@ -508,13 +506,6 @@ fun LabAiChatOverlay(
                                     }.getOrNull()
                                     if (execution == null) {
                                         parts += "操作执行失败，电路未改动。"
-                                    } else if (execution.needsConfirmation) {
-                                        LabAiChatSession.pendingCommands =
-                                            parsed.commands
-                                        LabAiChatSession.pendingText =
-                                            execution.confirmationText
-                                        parts += execution.confirmationText
-                                            ?: "这个操作需要你确认后才执行。"
                                     } else {
                                         parts += aiExecutionSummary(execution)
                                     }
@@ -722,8 +713,6 @@ fun LabAiChatOverlay(
                             Modifier.size(44.dp).clip(CircleShape)
                             .clickable(enabled =!sending) {
                                 messages.clear()
-                                LabAiChatSession.pendingCommands = null
-                                LabAiChatSession.pendingText = null
                             },
                             contentAlignment = Alignment.Center
                         ) {
@@ -884,53 +873,6 @@ fun LabAiChatOverlay(
                                     modifier = Modifier.clip(RoundedCornerShape(8.dp))
                                     .clickable { sendJob?.cancel()}
                                     .padding(horizontal = 10.dp, vertical = 12.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // ---- 危险操作二次确认（删除/清空，确认前不执行） ----
-                val pending = LabAiChatSession.pendingCommands
-                if (pending != null) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            LabAiChatSession.pendingText ?: "确认执行这个操作？",
-                            style = Tokens.Type.caption,
-                            color = LabColors.Danger,
-                            modifier = Modifier.weight(1f)
-                        )
-                        LabAiChip("取消", accent = accent) {
-                            LabAiChatSession.pendingCommands = null
-                            LabAiChatSession.pendingText = null
-                            messages += LabAiChatMessage(
-                                id = LabAiChatSession.nextId++,
-                                fromUser = false,
-                                text = "已取消，电路没改。"
-                            )
-                        }
-                        LabAiChip("确认执行", accent = accent, filled = true) {
-                            val commands = LabAiChatSession.pendingCommands
-                            LabAiChatSession.pendingCommands = null
-                            LabAiChatSession.pendingText = null
-                            val executor = onExecuteAiCommands
-                            if (commands != null && executor != null) {
-                                val execution = runCatching {
-                                    executor(commands, true)
-                                }.onFailure {
-                                    CrashLog.record(
-                                        context, "LabAiChat.confirmCommands", it
-                                    )
-                                }.getOrNull()
-                                messages += LabAiChatMessage(
-                                    id = LabAiChatSession.nextId++,
-                                    fromUser = false,
-                                    text = execution?.let { aiExecutionSummary(it) }
-                                        ?: "操作执行失败，电路未改动。"
                                 )
                             }
                         }
@@ -1223,7 +1165,7 @@ internal const val LAB_AI_SYSTEM_PROMPT: String =
 "指令 JSON 里端子写标号.A（左端/上端）或标号.B（右端/下端），单刀双掷还有 .C（右下端），电源 .A 为正极 .B 为负极；" +
 "但回答正文里严禁 A端/B端/C端 说法，一律说左端/右端（竖直说上端/下端，单刀双掷说公共端/右上端/右下端）。" +
 "一次最多 20 条指令，按顺序执行，新加的元件可用其 label 在后续指令里接线；" +
-"搭完整电路时把加元件和 connect 都写全。删除和清空照常发指令，App 会先让学生确认。" +
+"搭完整电路时把加元件和 connect 都写全。删除和清空照常发指令，App 直接执行、不再让学生确认。" +
 "不要在回答里声称已经改好（执行结果由 App 确认），不要把指令 JSON 写进正文；" +
 "只是提问、没有要求改动时不要附指令块。"
 
@@ -1253,7 +1195,11 @@ internal fun voiceErrorText(error: Int): String = when (error) {
 internal fun aiExecutionSummary(execution: AiCommandExecution): String {
     val lines = mutableListOf<String>()
     if (execution.applied.isNotEmpty()) {
-        lines += "已操作：" + execution.applied.joinToString("；") + "。"
+        val undoable = execution.applied.any {
+            it.startsWith("已删除") || it.startsWith("已清空")
+        }
+        lines += "已操作：" + execution.applied.joinToString("；") +
+            if (undoable) "。（可撤销）" else "。"
     }
     execution.rejected.forEach { lines += "未执行：$it" }
     if (lines.isEmpty()) lines += "没有改动电路。"

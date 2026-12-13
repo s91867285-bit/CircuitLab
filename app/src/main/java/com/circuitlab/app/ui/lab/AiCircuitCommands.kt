@@ -20,7 +20,7 @@ import java.util.Locale
  * ```
  * 指令块与回答分离，本地解析后逐条校验执行，绝不把 JSON 显示给学生。
  * 不合法的指令拒绝并说明原因，其余合法指令照常执行；删除元件/清空
- * 属危险操作，未经本地二次确认（[confirmedDangerous]=false）整批暂缓。
+ * 也直接执行、不再二次确认（袁总 V16 要求），变更入历史栈可撤销。
  * 执行结果由对话窗简短确认改了什么；电路变更走 LabScreen 的 commit
  * 入历史栈，可撤销。排版切换/撤销/重做以副作用形式返回 LabScreen 处理
  * （排版需画布整理回写，撤销需历史栈），本文件只做纯逻辑校验与变换。
@@ -40,15 +40,12 @@ data class AiCommandParseResult(
 )
 
 data class AiCommandExecution(
-    /** 执行后的编辑器状态；无变更/暂缓确认时与输入相同。 */
+    /** 执行后的编辑器状态；无变更时与输入相同。 */
     val editor: EditorState,
     /** 已执行的改动说明（简短中文，逐条）。 */
     val applied: List<String> = emptyList(),
     /** 被拒绝的指令及原因。 */
     val rejected: List<String> = emptyList(),
-    /** 含删除/清空且未确认：整批暂缓，等待本地二次确认。 */
-    val needsConfirmation: Boolean = false,
-    val confirmationText: String? = null,
     /** 排版切换副作用（LabScreen 走画布整理路径）。 */
     val layoutForm: SceneLayoutMode? = null,
     val layoutLabel: String? = null,
@@ -115,12 +112,6 @@ fun parseAiCommands(response: String): AiCommandParseResult {
     return AiCommandParseResult(answer, commands)
 }
 
-/** 危险操作（需本地二次确认）：删除元件、清空。 */
-fun AiCircuitCommand.isDangerous(): Boolean = op in setOf(
-    "remove_component", "delete_component", "remove", "delete",
-    "clear", "clear_all", "clear_canvas"
-)
-
 /** 学生这句话像不像操作指令（决定输出 token 封顶，指令 JSON 需要空间）。 */
 fun labAiWantsOperation(question: String): Boolean = listOf(
     "加一个", "加上", "添加", "增加", "删除", "去掉", "移除", "清空",
@@ -131,28 +122,13 @@ fun labAiWantsOperation(question: String): Boolean = listOf(
 
 /**
  * 逐条校验并执行指令（纯函数）。合法的执行、不合法的拒绝并说明；
- * 含危险操作且未确认时整批暂缓（editor 原样返回）。
+ * 删除/清空同样直接执行，不再二次确认（V16），靠历史栈撤销兜底。
  */
 fun executeAiCommands(
     editor: EditorState,
-    commands: List<AiCircuitCommand>,
-    confirmedDangerous: Boolean
+    commands: List<AiCircuitCommand>
 ): AiCommandExecution {
     if (commands.isEmpty()) return AiCommandExecution(editor)
-    val dangerous = commands.filter { it.isDangerous() }
-    if (dangerous.isNotEmpty() && !confirmedDangerous) {
-        val what = dangerous.joinToString("、") { cmd ->
-            when {
-                cmd.op.startsWith("clear") -> "清空全部元件和导线"
-                else -> "删除 ${cmd.fields.str("target") ?: "元件"}"
-            }
-        }
-        return AiCommandExecution(
-            editor = editor,
-            needsConfirmation = true,
-            confirmationText = "AI 想$what，确认后才执行（执行后仍可撤销）。"
-        )
-    }
     // 撤销/重做必须单独一条，避免与其它改动混批后语义不清
     val undoRedo = commands.filter { it.op in setOf("undo", "redo") }
     if (undoRedo.isNotEmpty()) {

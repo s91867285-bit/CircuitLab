@@ -38,7 +38,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
@@ -152,6 +154,24 @@ fun CircuitCanvas(
     onTerminalClick: ((String, Int) -> Unit)? = null,
     onComponentDrag: ((String, Offset) -> Unit)? = null,
     onComponentDragEnd: ((String) -> Unit)? = null,
+    /**
+     * V16 拖到导线上自动串入：未接线的两端元件拖动中，中心进入某根导线
+     * 约 24dp（屏幕距离）内即预览高亮该导线并振动一次；松手回调
+     * (元件 id, 导线 id, 左右是否对调)，调用方断开原线、两端接元件左右端。
+     * 范围外不触发，严格落点不变。已接线元件/单刀双掷不候选。
+     */
+    onInsertIntoWire: ((String, String, Boolean) -> Unit)? = null,
+    /**
+     * 点选放置拖动松手时落在导线 24dp 内：回调 (导线 id, 左右对调, 归一化落点)
+     * 代替 [onCanvasTapAt]，调用方放置新元件并串入该导线。
+     */
+    onPlacementInsertIntoWire: ((String, Boolean, Offset) -> Unit)? = null,
+    /** 放置/工具箱拖入的类型是否可串入导线（两端元件为 true，单刀双掷/导线为 false）。 */
+    insertPreviewEligible: Boolean = false,
+    /** 工具箱拖入时手指在画布内的屏幕坐标 px（不在拖动为 null）：预览高亮+振动同上。 */
+    externalInsertPoint: Offset? = null,
+    /** 工具箱拖入候选变化回调 (导线 id 或 null, 左右对调)，松手放置时调用方据此串入。 */
+    onExternalInsertCandidate: ((String?, Boolean) -> Unit)? = null,
     onRheostatDrag: ((String, Double) -> Unit)? = null,
     onWireClick: ((String) -> Unit)? = null,
     onTerminalDragConnect: ((String, Int, String, Int) -> Unit)? = null,
@@ -578,6 +598,9 @@ fun CircuitCanvas(
     val componentDragState = remember { mutableStateOf<ComponentDragVisual?>(null) }
     // 放置预览标记（按下/拖动中的手指屏幕位置，只在绘制期读）
     val placementMarkerState = remember { mutableStateOf<Offset?>(null) }
+    // V16 串入导线候选（拖动/放置/工具箱拖入共用，只在绘制期读高亮）
+    val insertCandidateState = remember { mutableStateOf<InsertCandidate?>(null) }
+    val hapticFeedback = LocalHapticFeedback.current
 
     // ---- 适应视图（L05）：内容包围盒（元件 ∪ 导线 ∪ 标签）+ 24dp，缩放钳 0.5–3 ----
     val latestScene by rememberUpdatedState(scene)
@@ -716,6 +739,104 @@ fun CircuitCanvas(
     val latestOnBackgroundClick by rememberUpdatedState(onBackgroundClick)
     val latestWiringMode by rememberUpdatedState(wiringMode)
     val latestPendingTerminal by rememberUpdatedState(pendingTerminal)
+    val latestOnInsertIntoWire by rememberUpdatedState(onInsertIntoWire)
+    val latestOnPlacementInsert by rememberUpdatedState(onPlacementInsertIntoWire)
+    val latestInsertEligible by rememberUpdatedState(insertPreviewEligible)
+    val latestOnExternalCandidate by rememberUpdatedState(onExternalInsertCandidate)
+    val latestConnectedKeys by rememberUpdatedState(connectedKeys)
+
+    /**
+     * V16 串入候选更新：候选导线变化（进入范围/换一根）时振动一次，
+     * 同一根内移动只更新吸附点不重复震；离开范围清候选。
+     */
+    fun updateInsertCandidate(next: InsertCandidate?) {
+        val prev = insertCandidateState.value
+        insertCandidateState.value = next
+        if (next != null && prev?.wireId != next.wireId) {
+            runCatching {
+                hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+            }
+        }
+    }
+
+    /**
+     * 找中心屏幕点 [center] 约 24dp 内最近的导线（小确定范围，屏幕距离
+     * 不随缩放变化手感）；[a]/[b] 为元件左右端屏幕点，按就近决定左右
+     * 是否对调；[excludeCompId] 的相连导线不候选。无候选返回 null。
+     */
+    fun findInsertCandidate(
+        center: Offset, a: Offset, b: Offset,
+        excludeCompId: String?, canvasW: Int, canvasH: Int
+    ): InsertCandidate? {
+        val rs = latestRender ?: return null
+        if (canvasW <= 0 || canvasH <= 0) return null
+        if (!center.x.isFinite() || !center.y.isFinite()) return null
+        val scale = scaleState.value
+        if (!scale.isFinite() || scale <= 0f) return null
+        val canvasCenter = Offset(canvasW / 2f, canvasH / 2f)
+        fun toScreen(base: Offset): Offset =
+            canvasCenter + (base - canvasCenter) * scale + panState.value
+        var best: InsertCandidate? = null
+        var bestDist = InsertSnapRadiusDp * densityValue
+        for (w in rs.wires) {
+            if (w.deleting) continue
+            if (excludeCompId != null &&
+                (w.fromComponentId == excludeCompId || w.toComponentId == excludeCompId)
+            ) continue
+            val fromComp = rs.comps.firstOrNull { it.comp.id == w.fromComponentId }
+                ?: continue
+            val toComp = rs.comps.firstOrNull { it.comp.id == w.toComponentId }
+                ?: continue
+            for (i in 0 until w.pointsBase.size / 2 - 1) {
+                val p1 = toScreen(Offset(w.pointsBase[i * 2], w.pointsBase[i * 2 + 1]))
+                val p2 = toScreen(
+                    Offset(w.pointsBase[i * 2 + 2], w.pointsBase[i * 2 + 3])
+                )
+                val ab = p2 - p1
+                val len2 = ab.x * ab.x + ab.y * ab.y
+                val t = if (len2 > 0f) {
+                    (((center - p1).x * ab.x + (center - p1).y * ab.y) / len2)
+                        .coerceIn(0f, 1f)
+                } else 0f
+                val closest = p1 + ab * t
+                val d = (center - closest).getDistance()
+                if (d <= bestDist) {
+                    val fromTerm = toScreen(fromComp.terminalBase(w.fromTerminalIndex))
+                    val toTerm = toScreen(toComp.terminalBase(w.toTerminalIndex))
+                    val straight = (fromTerm - a).getDistance() +
+                        (toTerm - b).getDistance()
+                    val flipped = (fromTerm - b).getDistance() +
+                        (toTerm - a).getDistance()
+                    bestDist = d
+                    best = InsertCandidate(w.id, flipped < straight, closest)
+                }
+            }
+        }
+        return best
+    }
+
+    // 工具箱拖入预览：手指点变化即重算候选（高亮+振动），并报给调用方
+    // 供松手放置串入；点为 null（拖动结束/取消）清候选。
+    LaunchedEffect(externalInsertPoint, insertPreviewEligible) {
+        val point = externalInsertPoint
+        val candidate = if (point != null && insertPreviewEligible &&
+            latestOnExternalCandidate != null
+        ) {
+            val halfLeadPx = 36f * densityValue * scaleState.value
+            findInsertCandidate(
+                center = point,
+                a = point - Offset(halfLeadPx, 0f),
+                b = point + Offset(halfLeadPx, 0f),
+                excludeCompId = null,
+                canvasW = canvasSizeState.value.width,
+                canvasH = canvasSizeState.value.height
+            )
+        } else {
+            null
+        }
+        updateInsertCandidate(candidate)
+        latestOnExternalCandidate?.invoke(candidate?.wireId, candidate?.flip ?: false)
+    }
 
     val shape = RoundedCornerShape(20.dp)
     var canvasModifier = modifier
@@ -861,6 +982,48 @@ fun CircuitCanvas(
                 return if (f.isFinite()) clampSliderPosition(f.toDouble()) else null
             }
 
+            /** V16 放置预览候选：手指点即新元件中心，左右端按横向引线估。 */
+            fun updatePlacementCandidate(point: Offset) {
+                if (!latestInsertEligible || latestOnPlacementInsert == null) {
+                    updateInsertCandidate(null)
+                    return
+                }
+                val halfLeadPx = 36.dp.toPx() * scaleState.value
+                updateInsertCandidate(
+                    findInsertCandidate(
+                        center = point,
+                        a = point - Offset(halfLeadPx, 0f),
+                        b = point + Offset(halfLeadPx, 0f),
+                        excludeCompId = null,
+                        canvasW = size.width, canvasH = size.height
+                    )
+                )
+            }
+
+            /**
+             * V16 已有元件拖动候选：仅未接线的两端元件（已接线不乱改
+             * 拓扑、单刀双掷无左右端），中心为跟手视觉中心。
+             */
+            fun updateComponentCandidate(id: String, deltaBase: Offset) {
+                val rc = latestRender?.comps?.firstOrNull { it.comp.id == id }
+                val eligible = latestOnInsertIntoWire != null && rc != null &&
+                    rc.comp.type != ComponentType.SPDT_SWITCH &&
+                    latestConnectedKeys.none { it.startsWith("$id#") }
+                if (!eligible || rc == null) {
+                    updateInsertCandidate(null)
+                    return
+                }
+                updateInsertCandidate(
+                    findInsertCandidate(
+                        center = toScreen(rc.centerBase + deltaBase),
+                        a = toScreen(rc.aBase + deltaBase),
+                        b = toScreen(rc.bBase + deltaBase),
+                        excludeCompId = id,
+                        canvasW = size.width, canvasH = size.height
+                    )
+                )
+            }
+
             awaitPointerEventScope {
                 var downPos: Offset? = null
                 var lastPos = Offset.Zero
@@ -889,6 +1052,7 @@ fun CircuitCanvas(
                     lastSliderValue = Double.NaN
                     wireDragState.value = null; sliderDragState.value = null
                     componentDragState.value = null; placementMarkerState.value = null
+                    insertCandidateState.value = null
                 }
 
                 while (true) {
@@ -963,6 +1127,7 @@ fun CircuitCanvas(
                                 }
                                 if (target == GestureTarget.PLACEMENT) {
                                     placementMarkerState.value = change.position
+                                    updatePlacementCandidate(change.position)
                                 }
                             } else {
                                 val delta = change.position - lastPos
@@ -979,8 +1144,10 @@ fun CircuitCanvas(
                                 }
                                 val scale = scaleState.value
                                 when (target) {
-                                    GestureTarget.PLACEMENT ->
+                                    GestureTarget.PLACEMENT -> {
                                         placementMarkerState.value = change.position
+                                        updatePlacementCandidate(change.position)
+                                    }
                                     GestureTarget.TERMINAL -> if (moved) {
                                         if (hitTerm != null &&
                                             latestOnTerminalDragConnect != null
@@ -1031,6 +1198,9 @@ fun CircuitCanvas(
                                             ) {
                                                 componentDragState.value =
                                                     ComponentDragVisual(hitId!!, deltaBase)
+                                                updateComponentCandidate(
+                                                    hitId!!, deltaBase
+                                                )
                                             }
                                         } else if (delta.x.isFinite() && delta.y.isFinite()) {
                                             panState.value = clampPan(
@@ -1084,12 +1254,23 @@ fun CircuitCanvas(
                                                             panState.value.y
                                                         )
                                                     )
-                                                latestOnCanvasTapAt?.invoke(
-                                                    Offset(
-                                                        normalized.x.coerceIn(0f, 1f),
-                                                        normalized.y.coerceIn(0f, 1f)
-                                                    )
+                                                val dropPos = Offset(
+                                                    normalized.x.coerceIn(0f, 1f),
+                                                    normalized.y.coerceIn(0f, 1f)
                                                 )
+                                                val candidate =
+                                                    insertCandidateState.value
+                                                if (candidate != null &&
+                                                    latestOnPlacementInsert != null
+                                                ) {
+                                                    // 落在导线小范围内：放置并串入
+                                                    latestOnPlacementInsert?.invoke(
+                                                        candidate.wireId,
+                                                        candidate.flip, dropPos
+                                                    )
+                                                } else {
+                                                    latestOnCanvasTapAt?.invoke(dropPos)
+                                                }
                                             }
                                         }
                                         GestureTarget.TERMINAL -> {
@@ -1172,6 +1353,14 @@ fun CircuitCanvas(
                                                 ) {
                                                     latestOnComponentDrag?.invoke(
                                                         hitId!!, finalNormalized
+                                                    )
+                                                }
+                                                // V16：松手时中心在导线小范围内
+                                                // 则串入该导线（与移动同一手势、
+                                                // 同一撤销步）；范围外严格落点。
+                                                insertCandidateState.value?.let { cand ->
+                                                    latestOnInsertIntoWire?.invoke(
+                                                        hitId!!, cand.wireId, cand.flip
                                                     )
                                                 }
                                                 latestOnComponentDragEnd?.invoke(hitId!!)
@@ -1329,7 +1518,8 @@ fun CircuitCanvas(
             textMeasurer = textMeasurer,
             compDrag = compDrag,
             placementMarker = placementMarker,
-            terminalClickable = terminalClickable
+            terminalClickable = terminalClickable,
+            insertCandidate = insertCandidateState.value
         )
     }
 }
@@ -1694,6 +1884,19 @@ private class ComponentDragVisual(
     val id: String,
     val deltaBasePx: Offset
 )
+
+/**
+ * V16 串入导线候选：[wireId] 将被断开串入元件，[flip] 左右端是否对调，
+ * [snapScreen] 导线上最近点屏幕坐标（预览吸附环位置）。
+ */
+private class InsertCandidate(
+    val wireId: String,
+    val flip: Boolean,
+    val snapScreen: Offset
+)
+
+/** 拖到导线上自动串入的确定范围半径（屏幕 dp，小范围防误吸）。 */
+private const val InsertSnapRadiusDp = 24f
 
 /** 把 [CircuitScene]（dp）像素化为 [RenderScene]（基础像素）；不做任何几何推算。 */
 private fun buildRenderScene(
@@ -2827,7 +3030,8 @@ private fun DrawScope.drawDynamicScene(
     textMeasurer: TextMeasurer? = null,
     compDrag: ComponentDragVisual? = null,
     placementMarker: Offset? = null,
-    terminalClickable: Boolean = false
+    terminalClickable: Boolean = false,
+    insertCandidate: InsertCandidate? = null
 ) {
     // 用电器状态 dt（子任务 J）：亮度平滑按真实流逝时间（与帧率档/动画
     // 倍速无关，低帧率单步比例自动变大）；电机/电铃运动按相位时间
@@ -3023,6 +3227,30 @@ private fun DrawScope.drawDynamicScene(
                 ),
                 fontSizeSp = 12f, weight = FontWeight.Bold, italic = false,
                 color = SelectedOutline, alpha = 1f
+            )
+        }
+    }
+    // ---- V16 串入预览高亮：将连接的导线发光加粗 + 最近点吸附环 ----
+    if (insertCandidate != null) {
+        val wire = rs.wires.firstOrNull { it.id == insertCandidate.wireId }
+        if (wire != null && !wire.deleting) {
+            val strokeScale = sqrt(camera.scale).coerceIn(0.8f, 1.6f)
+            drawPolyline(
+                wire.pointsBase, camera,
+                SelectedOutline.copy(alpha = 0.30f),
+                9.dp.toPx() * strokeScale, null, cache
+            )
+            drawPolyline(
+                wire.pointsBase, camera, SelectedOutline,
+                3.6.dp.toPx() * strokeScale, null, cache
+            )
+            drawCircle(
+                SelectedOutline, 11.dp.toPx(),
+                insertCandidate.snapScreen, style = Stroke(2.6.dp.toPx())
+            )
+            drawCircle(
+                SelectedOutline, TerminalVisualRadiusDp.toPx(),
+                insertCandidate.snapScreen
             )
         }
     }

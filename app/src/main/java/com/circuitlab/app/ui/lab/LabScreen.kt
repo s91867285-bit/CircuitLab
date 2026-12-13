@@ -378,6 +378,10 @@ fun LabScreen(
     // 不在组合期读取，相机平移/缩放高频回调不触发整页重组。
     val canvasCamera = remember { mutableStateOf(1f to Offset.Zero) }
     var dragHistoryFor by remember { mutableStateOf<String?>(null) }
+    // V16 工具箱拖入串线预览：手指画布内坐标（传画布算候选高亮/振动）
+    // 与画布回报的候选导线（松手放置时据此串入）；拖动结束清掉。
+    var toolboxDragPoint by remember { mutableStateOf<Offset?>(null) }
+    var toolboxDragCandidate by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var lastParamKey by remember { mutableStateOf<String?>(null) }
     var lastParamAt by remember { mutableLongStateOf(0L) }
     var snackText by remember { mutableStateOf<String?>(null) }
@@ -613,18 +617,14 @@ fun LabScreen(
     }
 
     /**
-     * AI 指令执行（V15）：对最新电路逐条校验执行，变更走 commit 入
-     * 历史栈可撤销；排版走与菜单相同的画布整理回写路径；撤销/重做
-     * 走历史栈。删除/清空未确认时整批暂缓，由对话窗二次确认。
+     * AI 指令执行（V15，V16 免确认）：对最新电路逐条校验执行，删除/
+     * 清空也直接执行、不再二次确认；变更走 commit 入历史栈可撤销；
+     * 排版走与菜单相同的画布整理回写路径；撤销/重做走历史栈。
      */
     fun applyAiCommands(
-        commands: List<AiCircuitCommand>,
-        confirmedDangerous: Boolean
+        commands: List<AiCircuitCommand>
     ): AiCommandExecution {
-        val result = executeAiCommands(
-            editorState.value, commands, confirmedDangerous
-        )
-        if (result.needsConfirmation) return result
+        val result = executeAiCommands(editorState.value, commands)
         if (result.undoRequested) {
             if (!history.canUndo) {
                 return result.copy(
@@ -712,7 +712,10 @@ fun LabScreen(
         return (cx / vpW) to (cy / vpH)
     }
 
-    fun addComponentAt(type: ComponentType, preferredX: Float, preferredY: Float) {
+    fun addComponentAt(
+        type: ComponentType, preferredX: Float, preferredY: Float,
+        insertWireId: String? = null, insertFlip: Boolean = false
+    ) {
         // 导线已改连线模式，不再放置导线元件（旧 W 存档仍兼容显示/求解）
         if (type == ComponentType.WIRE) {
             wiringMode = true
@@ -734,7 +737,15 @@ fun LabScreen(
                     it.copy(resistance = it.ratedVoltage * it.ratedVoltage / it.ratedPower)
                 } else it
             }
-        commit(state.copy(components = state.components + placed))
+        // V16：落在导线小范围内则放置并串入（断开原线、左右端接上），
+        // 一次 commit 一步撤销；串入不合资格时退回普通放置不丢元件。
+        val withPlaced = state.copy(components = state.components + placed)
+        val inserted = insertWireId?.let { wireId ->
+            val w1 = nextId(withPlaced.wires.map { it.id }, "w")
+            val w2 = nextId(withPlaced.wires.map { it.id } + w1, "w")
+            withPlaced.insertIntoWire(id, wireId, insertFlip, w1, w2)
+        }
+        commit(inserted ?: withPlaced)
         // 放置（点选点画布/拖入画布共用此入口）只放置+选中高亮，
         // 不自动打开参数 Sheet/详情抽屉；拖放时一并关掉工具箱露出画布。
         // 用户主动点元件（onComponentClick）或点「详情」键才打开。
@@ -744,7 +755,28 @@ fun LabScreen(
         sheet = LabSheet.NONE
         // 「已添加」是一次性回显（TRANSIENT，3 秒淡出）：若用 SELECTION，
         // 上面 sheet 关闭的副作用会把刚发的提示立即清掉（拖放路径）。
-        showHint("已添加${typeName(type)} $label")
+        showHint(
+            if (inserted != null) "已添加${typeName(type)} $label 并串入导线"
+            else "已添加${typeName(type)} $label"
+        )
+    }
+
+    /**
+     * V16 已有未接线元件拖到导线上松手：串入该导线（断开原线、两端接
+     * 元件左右端）。与本次拖动移动同一手势：移动已入历史则不重复入栈，
+     * 一次撤销同时回退位置与接线。
+     */
+    fun insertDraggedIntoWire(id: String, wireId: String, flip: Boolean) {
+        val cur = editorState.value
+        val w1 = nextId(cur.wires.map { it.id }, "w")
+        val w2 = nextId(cur.wires.map { it.id } + w1, "w")
+        val next = cur.insertIntoWire(id, wireId, flip, w1, w2) ?: return
+        if (dragHistoryFor != id) pushHistory()
+        editorState.value = next
+        selectedId = id
+        selectedWireId = null
+        val label = cur.component(id)?.label ?: id
+        showHint("$label 已串入导线，两端已接上")
     }
 
     /** 建线统一入口（点选/拖拽共用）：非法只 Snackbar 警告、不阻止。 */
@@ -1232,6 +1264,22 @@ fun LabScreen(
                         }
                     },
                     onComponentDragEnd = { dragHistoryFor = null },
+                    onInsertIntoWire = { id, wireId, flip ->
+                        insertDraggedIntoWire(id, wireId, flip)
+                    },
+                    onPlacementInsertIntoWire = { wireId, flip, pos ->
+                        placingType?.let { type ->
+                            addComponentAt(type, pos.x, pos.y, wireId, flip)
+                        }
+                    },
+                    insertPreviewEligible = toolboxDragPoint != null ||
+                        (placingType != null &&
+                            placingType != ComponentType.SPDT_SWITCH &&
+                            placingType != ComponentType.WIRE),
+                    externalInsertPoint = toolboxDragPoint,
+                    onExternalInsertCandidate = { wireId, flip ->
+                        toolboxDragCandidate = wireId?.let { it to flip }
+                    },
                     onRheostatDrag = { id, value ->
                         if (dragHistoryFor != id) {
                             pushHistory()
@@ -1326,8 +1374,9 @@ fun LabScreen(
                         }
                     }
                 }
-                // 串并联标识牌（V15）：画布左上、状态胶囊下方，
-                // 拓扑变化实时更新；并联/混联列出并联的支路。
+                // 串并联标识（V15，V16 改小）：画布左上、状态胶囊下方
+                // 的紧凑小胶囊，只一行标题（并联/混联附并联组标号），
+                // 不再带说明文字，避免遮电路；拓扑变化实时更新。
                 run {
                     val topology = remember(circuit) {
                         DynamicAnalyzer.classifyTopology(circuit)
@@ -1339,42 +1388,35 @@ fun LabScreen(
                             CircuitTopology.MIXED -> Tokens.Colors.Accent
                             else -> LabColors.TextSecondary
                         }
-                        val shape = RoundedCornerShape(14.dp)
-                        Column(
+                        val groups = topology.parallelGroups
+                            .joinToString("；") { it.joinToString("、") }
+                        val shape = RoundedCornerShape(999.dp)
+                        Row(
                             Modifier.align(Alignment.TopStart)
-                                .padding(start = 10.dp, top = 52.dp)
-                                .widthIn(max = 240.dp)
+                                .padding(start = 10.dp, top = 50.dp)
+                                .widthIn(max = 210.dp)
                                 .clip(shape)
                                 .background(
-                                    Tokens.Colors.Background.copy(alpha = 0.85f)
+                                    Tokens.Colors.Background.copy(alpha = 0.82f)
                                 )
-                                .border(1.dp, topoColor.copy(alpha = 0.7f), shape)
-                                .padding(horizontal = 11.dp, vertical = 7.dp)
+                                .border(1.dp, topoColor.copy(alpha = 0.65f), shape)
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Text(
-                                topology.title,
-                                color = topoColor,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
+                            Box(
+                                Modifier.size(6.dp).clip(CircleShape)
+                                    .background(topoColor)
                             )
                             Text(
-                                topology.detail,
-                                color = LabColors.TextSecondary,
+                                if (groups.isEmpty()) topology.title
+                                else "${topology.title} · $groups 并联",
+                                color = topoColor,
                                 style = Tokens.Type.caption,
-                                maxLines = 2,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            for (group in topology.parallelGroups) {
-                                Text(
-                                    group.joinToString("、") + " 互相并联",
-                                    color = LabColors.Secondary,
-                                    style = Tokens.Type.caption,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
                         }
                     }
                 }
@@ -1419,8 +1461,8 @@ fun LabScreen(
                     solution = solution,
                     statusText = status.text,
                     onOpenAiSettings = onOpenAiSettings,
-                    onExecuteAiCommands = { commands, confirmed ->
-                        applyAiCommands(commands, confirmed)
+                    onExecuteAiCommands = { commands ->
+                        applyAiCommands(commands)
                     },
                     modifier = Modifier.fillMaxSize()
                 )
@@ -1670,13 +1712,39 @@ fun LabScreen(
                                     camScale,
                                     CanvasVec(camPan.x, camPan.y)
                                 )
-                                addComponentAt(type, normalized.x, normalized.y)
+                                // V16：拖动中预览候选的导线（24dp 内）则串入
+                                val candidate = toolboxDragCandidate
+                                addComponentAt(
+                                    type, normalized.x, normalized.y,
+                                    insertWireId = candidate?.first,
+                                    insertFlip = candidate?.second ?: false
+                                )
                             } else {
                                 // 拖放松手不在画布内 = 取消放置（修复前落到
                                 // 画布中心，与手指位置无关、像随机出现）
                                 showHint("拖到画布上松手放置元件")
                             }
                         },
+                        onDragType = { type, rootPos ->
+                            // V16 串线预览：仅两端元件、手指在画布内（容
+                            // 24dp 边距）时把画布内坐标传画布算候选；
+                            // 其余情况清预览（单刀双掷不串入）。
+                            val margin = 24f * density
+                            toolboxDragPoint = if (rootPos != null &&
+                                type != ComponentType.SPDT_SWITCH &&
+                                type != ComponentType.WIRE &&
+                                canvasSizePx.width > 0 && canvasSizePx.height > 0 &&
+                                rootPos.x >= canvasRootPos.x - margin &&
+                                rootPos.x <= canvasRootPos.x + canvasSizePx.width + margin &&
+                                rootPos.y >= canvasRootPos.y - margin &&
+                                rootPos.y <= canvasRootPos.y + canvasSizePx.height + margin
+                            ) {
+                                rootPos - canvasRootPos
+                            } else {
+                                null
+                            }
+                            if (toolboxDragPoint == null) toolboxDragCandidate = null
+                        }
                     )
                     LabSheet.PARAM -> {
                         val selected = selectedId?.let { editor.component(it) }
@@ -2398,7 +2466,9 @@ private fun ToolboxContent(
     placingType: ComponentType?,
     wiringMode: Boolean,
     onPickType: (ComponentType) -> Unit,
-    onDropType: (ComponentType, Offset) -> Unit
+    onDropType: (ComponentType, Offset) -> Unit,
+    /** V16 拖动中手指根坐标（结束/取消为 null），串线预览用。 */
+    onDragType: (ComponentType, Offset?) -> Unit = { _, _ -> }
 ) {
     Column(
         // 高度跟随抽屉档位（拖把手调大小）：占满内容区、内部滚动，
@@ -2462,7 +2532,8 @@ private fun ToolboxContent(
                             active = placingType == type,
                             modifier = Modifier.weight(1f).height(92.dp),
                             onTap = { onPickType(type) },
-                            onDropAtRoot = { rootPos -> onDropType(type, rootPos) }
+                            onDropAtRoot = { rootPos -> onDropType(type, rootPos) },
+                            onDragAtRoot = { rootPos -> onDragType(type, rootPos) }
                         )
                     }
                     repeat(3 - rowTypes.size) { Spacer(Modifier.weight(1f)) }
@@ -4269,7 +4340,9 @@ private fun ToolItem(
     active: Boolean,
     modifier: Modifier = Modifier,
     onTap: () -> Unit,
-    onDropAtRoot: (Offset) -> Unit
+    onDropAtRoot: (Offset) -> Unit,
+    /** V16 拖动中手指根坐标（结束/取消为 null），串线预览用。 */
+    onDragAtRoot: (Offset?) -> Unit = {}
 ) {
     val density = LocalDensity.current
     var rootTopLeft by remember { mutableStateOf(Offset.Zero) }
@@ -4321,6 +4394,7 @@ private fun ToolItem(
                             dragging = true
                             dragTotal = Offset.Zero
                             grabOffset = offset
+                            runCatching { onDragAtRoot(rootTopLeft + offset) }
                         },
                         onDragEnd = {
                             val total = dragTotal
@@ -4330,14 +4404,22 @@ private fun ToolItem(
                             val threshold = with(density) { 36.dp.toPx() }
                             if (total.getDistance() > threshold) {
                                 suppressTapUntil = System.currentTimeMillis() + 450L
-                                // 落点 = 松手手指根坐标（元件中心对准手指）
+                                // 落点 = 松手手指根坐标（元件中心对准手指）；
+                                // 先放置（读串线候选）再清预览，顺序不可换
                                 runCatching { onDropAtRoot(fingerRoot) }
                             }
+                            runCatching { onDragAtRoot(null) }
                         },
-                        onDragCancel = { dragging = false; dragTotal = Offset.Zero },
+                        onDragCancel = {
+                            dragging = false; dragTotal = Offset.Zero
+                            runCatching { onDragAtRoot(null) }
+                        },
                         onDrag = { change, dragAmount ->
                             change.consume()
                             dragTotal += dragAmount
+                            runCatching {
+                                onDragAtRoot(rootTopLeft + grabOffset + dragTotal)
+                            }
                         }
                     )
                 }

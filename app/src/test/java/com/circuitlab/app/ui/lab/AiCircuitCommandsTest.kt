@@ -45,12 +45,11 @@ class AiCircuitCommandsTest {
 
     private fun parseAndRun(
         editor: EditorState,
-        response: String,
-        confirmed: Boolean = false
+        response: String
     ): AiCommandExecution {
         val parsed = parseAiCommands(response)
         assertNull(parsed.parseError)
-        return executeAiCommands(editor, parsed.commands, confirmed)
+        return executeAiCommands(editor, parsed.commands)
     }
 
     @Test
@@ -172,39 +171,26 @@ class AiCircuitCommandsTest {
     }
 
     @Test
-    fun removeAndClearNeedConfirmation() {
+    fun removeAndClearExecuteDirectly() {
+        // V16：删除/清空直接执行，不再二次确认（靠历史栈撤销）
         val editor = demoEditor()
-        val pending = parseAndRun(
+        val removed = parseAndRun(
             editor,
             "```circuit-commands\n{\"commands\":[" +
                 "{\"op\":\"remove_component\",\"target\":\"R1\"}]}\n```"
         )
-        assertTrue(pending.needsConfirmation)
-        assertEquals(editor, pending.editor)
-        val confirmed = parseAndRun(
-            editor,
-            "```circuit-commands\n{\"commands\":[" +
-                "{\"op\":\"remove_component\",\"target\":\"R1\"}]}\n```",
-            confirmed = true
-        )
-        assertFalse(confirmed.needsConfirmation)
-        assertTrue(confirmed.editor.components.none { it.label == "R1" })
+        assertTrue(removed.editor.components.none { it.label == "R1" })
         // 删除元件同时删其导线
-        assertEquals(2, confirmed.editor.wires.size)
+        assertEquals(2, removed.editor.wires.size)
+        assertTrue(removed.applied.any { it.contains("已删除 R1") })
 
-        val clearPending = parseAndRun(
+        val cleared = parseAndRun(
             editor,
             "```circuit-commands\n{\"commands\":[{\"op\":\"clear\"}]}\n```"
         )
-        assertTrue(clearPending.needsConfirmation)
-        assertEquals(editor, clearPending.editor)
-        val cleared = parseAndRun(
-            editor,
-            "```circuit-commands\n{\"commands\":[{\"op\":\"clear\"}]}\n```",
-            confirmed = true
-        )
         assertTrue(cleared.editor.components.isEmpty())
         assertTrue(cleared.editor.wires.isEmpty())
+        assertTrue(cleared.applied.any { it.contains("已清空") })
     }
 
     @Test
@@ -223,8 +209,7 @@ class AiCircuitCommandsTest {
         val mixed = parseAndRun(
             demoEditor(),
             "```circuit-commands\n{\"commands\":[{\"op\":\"undo\"}," +
-                "{\"op\":\"clear\"}]}\n```",
-            confirmed = true
+                "{\"op\":\"clear\"}]}\n```"
         )
         assertFalse(mixed.undoRequested)
         assertEquals(1, mixed.rejected.size)

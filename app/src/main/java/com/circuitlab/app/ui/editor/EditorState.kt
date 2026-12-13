@@ -204,6 +204,48 @@ data class EditorState(
 
     fun withoutWire(id: String): EditorState = copy(wires = wires.filter { it.id != id })
 
+    /**
+     * 把未接线的两端元件串入一根已有导线（V16 拖放到导线上自动连上）：
+     * 原导线断开，其两端分别接元件左端（序号 0）与右端（序号 1）；
+     * [flip] 为真时左右对调（画布按几何就近决定，避免导线交叉绕行）。
+     * 不合资格返回 null、原状态不变：元件/导线不存在、单刀双掷（三端，
+     * 无左右端语义）、元件已有任何导线（已接线的不乱改拓扑，防误短路）、
+     * 导线端点就是该元件、导线数将超上限（净增一根）。
+     * 新导线 id 由调用方生成（[newWireId1]/[newWireId2]，须互不相同且不撞现有）。
+     */
+    fun insertIntoWire(
+        componentId: String,
+        wireId: String,
+        flip: Boolean,
+        newWireId1: String,
+        newWireId2: String
+    ): EditorState? {
+        val comp = component(componentId) ?: return null
+        if (comp.terminalCount != 2) return null
+        if (wires.any { it.fromComponent == componentId || it.toComponent == componentId }) {
+            return null
+        }
+        val wire = wires.firstOrNull { it.id == wireId } ?: return null
+        if (wire.fromComponent == componentId || wire.toComponent == componentId) return null
+        if (component(wire.fromComponent) == null || component(wire.toComponent) == null) {
+            return null
+        }
+        if (wires.size + 1 > MAX_WIRES) return null
+        if (newWireId1.isBlank() || newWireId2.isBlank() || newWireId1 == newWireId2) return null
+        if (wires.any { it.id == newWireId1 || it.id == newWireId2 }) return null
+        val nearIndex = if (flip) 1 else 0
+        val farIndex = if (flip) 0 else 1
+        val replaced = wires.filter { it.id != wireId } + listOf(
+            WireLink.of(
+                newWireId1, wire.fromComponent, wire.fromIndex, componentId, nearIndex
+            ),
+            WireLink.of(
+                newWireId2, componentId, farIndex, wire.toComponent, wire.toIndex
+            )
+        )
+        return copy(wires = replaced)
+    }
+
     /** 已被导线连接的端子键集合（"元件id#A/B"）。 */
     fun connectedTerminalKeys(): Set<String> {
         val known = components.map { it.id }.toSet()
