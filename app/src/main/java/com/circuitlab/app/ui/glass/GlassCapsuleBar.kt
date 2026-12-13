@@ -955,13 +955,15 @@ class GlassCapsuleBar @JvmOverloads constructor(
      * 纵向阻尼比横向大 0.08，横纵回弹节奏错开；趋向 [target]。
      * 线性模式（移除动画/省电）直接定位无形变。
      */
-    private fun stepPressSegSpring(index: Int, target: Float, dtSec: Float) {
+    private fun stepPressSegSpring(
+        index: Int, target: Float, dtSec: Float, targetY: Float = target
+    ) {
         if (linearMotion) {
             pressSegScale = target
-            pressSegScaleY = target
+            pressSegScaleY = targetY
             pressSegVelocityX = 0f
             pressSegVelocityY = 0f
-            applySegmentScale(index, target, target)
+            applySegmentScale(index, target, targetY)
             return
         }
         val settings = AppSettings.current
@@ -973,7 +975,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
         pressSegScale = springOut[0]
         pressSegVelocityX = springOut[1]
         LiquidGlassMath.springStep(
-            pressSegScaleY, pressSegVelocityY, target,
+            pressSegScaleY, pressSegVelocityY, targetY,
             settings.glassSpringStiffness,
             (settings.glassSpringDamping + 0.08f).coerceAtMost(1f),
             dtSec, springOut
@@ -1098,7 +1100,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
         canvas: Canvas, rect: RectF, corner: Float, alpha: Float,
         isLens: Boolean, settings: Settings, tier: GlassTier, backdrop: Bitmap?
     ) {
-        val lift = if (isLens) (pressScale - 1f).coerceIn(0f, 0.14f) / 0.14f else 0f
+        val lift = if (isLens) (pressScale - 1f).coerceIn(0f, 0.24f) / 0.24f else 0f
         // V4 运动期降档：滑动/弹簧帧折射×0.65、色散关（省两路模糊
         // 采样）、模糊半径×0.6 且走 9 tap 快速模糊；suppress 对比
         // 压制与深色层不降（印字不退化），透镜模糊下限保留。
@@ -1433,7 +1435,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
         // 滑块 Lens（可超出胶囊溢出绘制；投影先行，按下抬起投影变大）
         if (computeLensRect()) {
             val a = lensAlpha.coerceIn(0f, 1f)
-            val lift = (pressScale - 1f).coerceIn(0f, 0.14f) / 0.14f
+            val lift = (pressScale - 1f).coerceIn(0f, 0.24f) / 0.24f
             // 投影两层偏移扩散填充（抬起时扩散/下移/加深）
             val spread = dpF(3f + 6f * lift)
             lensShadowPaint.alpha = (26 + 30 * lift).toInt()
@@ -1566,7 +1568,10 @@ class GlassCapsuleBar @JvmOverloads constructor(
         // 放大只取中心放大倍率：按下抬起已缩放透镜矩形本身，
         // 旧版再乘 pressScale 使内容二次放大、与底层错位更重。
         // 锚点=透镜中心，内容绕中心连续放大不漂移。
-        val iconScale = settings.glassMagnify
+        // V18：透镜内图标/文字随按下抬起动态放大（静止 glassMagnify，
+        // 按满约 +0.20），放大清晰且绕透镜中心不漂移。
+        val liftNow = (pressScale - 1f).coerceIn(0f, 0.24f) / 0.24f
+        val iconScale = settings.glassMagnify + 0.20f * liftNow
         canvas.scale(iconScale, iconScale, lensRect.centerX(), lensRect.centerY())
         // 点亮层只覆盖透镜矩形（本地坐标，变换由 canvas 矩阵处理）
         val selectedLayer = canvas.saveLayer(lensRect, selectedTintPaint)
@@ -1733,7 +1738,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
      */
     private fun stretchForVelocity(velocityX: Float): Float =
         if (linearMotion) 1f
-        else LiquidGlassMath.velocityStretch(velocityX, dpF(1600f))
+        else LiquidGlassMath.velocityStretch(velocityX, dpF(1250f))
 
     /**
      * V7.4 拖动追赶一帧：透镜以弹簧从当前位置连续趋向手指目标，
@@ -1881,7 +1886,10 @@ class GlassCapsuleBar @JvmOverloads constructor(
             // 常驻模式例外：透镜保持在选中段可见不淡出（DOWN 已定位）。
             pressGlow = smooth(pressGlow, 1f, 20f)
             // 被按段非等比弹簧收缩（线性模式无形变）
-            stepPressSegSpring(pressIndex, if (linearMotion) 1f else 0.94f, dtSec)
+            stepPressSegSpring(
+                pressIndex, if (linearMotion) 1f else 1.13f, dtSec,
+                if (linearMotion) 1f else 1.09f
+            )
             if (!persistentSelection && lensAlpha > 0.01f) {
                 lensAlpha = smooth(lensAlpha, 0f, 24f)
                 invalidateLens()
@@ -1892,17 +1900,18 @@ class GlassCapsuleBar @JvmOverloads constructor(
             // 滑块大小扩大未落定同样不停帧。
             val longPressPending = !longPressFired &&
                 (isDisabled(pressIndex) || onSegmentLongPress != null)
-            val segTarget = if (linearMotion) 1f else 0.94f
+            val segTarget = if (linearMotion) 1f else 1.13f
+            val segTargetY = if (linearMotion) 1f else 1.09f
             if (!longPressPending && lensSizeSettled() &&
                 pressGlow > 0.998f && touchLightAlpha > 0.998f &&
                 abs(pressSegScale - segTarget) < 0.002f &&
-                abs(pressSegScaleY - segTarget) < 0.002f &&
+                abs(pressSegScaleY - segTargetY) < 0.002f &&
                 abs(pressSegVelocityX) < 0.02f && abs(pressSegVelocityY) < 0.02f &&
                 (persistentSelection || lensAlpha <= 0.01f)
             ) {
                 pressGlow = 1f
                 pressSegScale = segTarget
-                pressSegScaleY = segTarget
+                pressSegScaleY = segTargetY
                 pressSegVelocityX = 0f
                 pressSegVelocityY = 0f
                 applySegmentScale(pressIndex, pressSegScale, pressSegScaleY)
@@ -1977,12 +1986,13 @@ class GlassCapsuleBar @JvmOverloads constructor(
             return
         }
 
-        stepPressScaleSpring(1f, dtSec) // 松开回落 k=350/ζ=0.55
+        // 松开回落弹簧；点按包络期间由 stepTapAnimation 直接驱动透镜膨胀
+        if (!tapActive) stepPressScaleSpring(1f, dtSec)
         growFactor = smooth(growFactor, 1f, 16f)
         // 到位图标弹跳 1.08（正弦包络 280ms；线性模式不弹）
         if (bounceProgress < 1f && bounceIndex >= 0) {
-            bounceProgress = (bounceProgress + dtSec / 0.28f).coerceAtMost(1f)
-            val bounceScale = 1f + 0.08f *
+            bounceProgress = (bounceProgress + dtSec / 0.34f).coerceAtMost(1f)
+            val bounceScale = 1f + 0.16f *
                 kotlin.math.sin(bounceProgress * Math.PI).toFloat()
             applySegmentScale(bounceIndex, bounceScale)
             invalidateSegment(bounceIndex)
@@ -2096,14 +2106,19 @@ class GlassCapsuleBar @JvmOverloads constructor(
             pressSegScale = 1f
             pressSegScaleY = 1f
         } else {
+            // V18：点按图标放大弹跳 1.0 -> 1.18 -> 1.0（不再先收缩），
+            // 透镜同步膨胀包络后回弹，FlClash 液滴感。
             pressSegScale = if (p < 0.4f) {
                 val t = p / 0.4f
-                0.94f + (1.08f - 0.94f) * (1f - (1f - t) * (1f - t))
+                1f + 0.18f * (1f - (1f - t) * (1f - t))
             } else {
                 val t = (p - 0.4f) / 0.6f
-                1.08f + (1f - 1.08f) * t * t
+                1.18f + (1f - 1.18f) * t * t
             }
-            pressSegScaleY = pressSegScale
+            pressSegScaleY = 1f + (pressSegScale - 1f) * 0.82f
+            pressScale = 1f + 0.20f *
+                kotlin.math.sin(p * Math.PI).toFloat()
+            pressScaleVelocity = 0f
         }
         pressSegVelocityX = 0f
         pressSegVelocityY = 0f

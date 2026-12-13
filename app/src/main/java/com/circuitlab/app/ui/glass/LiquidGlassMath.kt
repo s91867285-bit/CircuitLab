@@ -42,17 +42,17 @@ object LiquidGlassTuning {
     /** 滑块吸附弹簧阻尼比 ζ（0.72 过冲约 3.8%，<6%）。 */
     const val SPRING_DAMPING_RATIO = 0.72f
 
-    /** 按下抬起弹簧：刚度 500、阻尼比 0.6，目标 scale 1.14。 */
-    const val PRESS_LIFT_STIFFNESS = 500f
-    const val PRESS_LIFT_DAMPING = 0.6f
-    const val PRESS_LIFT_SCALE = 1.14f
+    /** 按下抬起弹簧：刚度 560、阻尼比 0.55，目标 scale 1.24（V18 FlClash 式膨胀溢出胶囊）。 */
+    const val PRESS_LIFT_STIFFNESS = 560f
+    const val PRESS_LIFT_DAMPING = 0.55f
+    const val PRESS_LIFT_SCALE = 1.24f
 
     /** 松开回落弹簧：刚度 350、阻尼比 0.55。 */
-    const val PRESS_RELEASE_STIFFNESS = 350f
-    const val PRESS_RELEASE_DAMPING = 0.55f
+    const val PRESS_RELEASE_STIFFNESS = 380f
+    const val PRESS_RELEASE_DAMPING = 0.50f
 
-    /** 速度形变上限：scaleX 最高 1.22。 */
-    const val MAX_VELOCITY_STRETCH = 0.22f
+    /** 速度形变上限：scaleX 最高 1.32（V18 拖动拉伸更明显）。 */
+    const val MAX_VELOCITY_STRETCH = 0.32f
 
     /** 两端橡皮筋系数：越界部分只跟随 55%。 */
     const val RUBBER_BAND_FACTOR = 0.55f

@@ -6,6 +6,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.circuitlab.app.ui.glass.AppSettings
 import com.circuitlab.app.ui.glass.HighRefresh
+import com.circuitlab.app.ui.glass.liquidPress
 import com.circuitlab.app.ui.theme.LabColors
 import com.circuitlab.app.ui.theme.LabTextFormat
 import com.circuitlab.app.ui.theme.Tokens
@@ -78,13 +80,15 @@ fun GlassCard(
     accentBorder: Color? = null,
     content: @Composable () -> Unit
 ) {
+    val pressSource = remember { MutableInteractionSource() }
     var m = modifier
+        .liquidPress(pressSource, pressedScaleX = 1.02f, pressedScaleY = 1.03f)
         .clip(CardShape)
         .background(CardBrush)
         .border(Tokens.Stroke.hairline, accentBorder?.copy(alpha = 0.45f) ?: CardBorder, CardShape)
     if (onClick != null) {
         m = m.heightIn(min = Tokens.Touch.min)
-            .clickable(role = Role.Button) { onClick() }
+            .clickable(interactionSource = pressSource, indication = null, role = Role.Button) { onClick() }
     }
     Box(m.padding(18.dp)) { content() }
 }
@@ -190,10 +194,15 @@ fun ExpandableSection(
 ) {
     GlassCard(modifier.fillMaxWidth(), accentBorder = accent) {
         Column {
+            val headerPress = remember { MutableInteractionSource() }
             Row(
                 Modifier.fillMaxWidth().heightIn(min = Tokens.Touch.comfortable)
+                    .liquidPress(headerPress, pressedScaleX = 1.015f, pressedScaleY = 1.05f)
                     .clip(RoundedCornerShape(Tokens.Radius.md))
-                    .clickable(role = Role.Button) { runCatching { onToggle() } }
+                    .clickable(
+                        interactionSource = headerPress, indication = null,
+                        role = Role.Button
+                    ) { runCatching { onToggle() } }
                     .padding(vertical = Tokens.Spacing.sm),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween

@@ -8,6 +8,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -82,6 +84,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -143,6 +146,7 @@ import com.circuitlab.app.ui.editor.connectionWarning
 import com.circuitlab.app.ui.editor.hasWireBetween
 import com.circuitlab.app.ui.editor.terminalSideName
 import com.circuitlab.app.ui.glass.GlassActionBar
+import com.circuitlab.app.ui.glass.liquidPress
 import com.circuitlab.app.ui.glass.GlassActionIcon
 import com.circuitlab.app.ui.glass.AppSettings
 import com.circuitlab.app.ui.glass.GlassActionSegment
@@ -192,7 +196,7 @@ private enum class LabSheet { NONE, TOOLBOX, PARAM, WIRE, DETAILS }
  * 位移钳制不越过贴底位置，底栏不露幽灵图标。Animatable.animateTo
  * 默认以当前速度为初速度，中途反向打开/收起速度连续、不跳变。
  */
-private val LabSheetSpring = spring<Float>(dampingRatio = 0.72f, stiffness = 340f)
+private val LabSheetSpring = spring<Float>(dampingRatio = 0.58f, stiffness = 380f) // V18 工具箱/抽屉更弹性过冲
 
 /** 三档高度切换弹簧：阻尼更高、几乎无过冲，避免档位间布局弹跳。 */
 private val LabSheetTierSpring = spring<Float>(dampingRatio = 0.88f, stiffness = 420f)
@@ -1953,8 +1957,8 @@ fun LabScreen(
         // 速度三段控件占一行；危险区在分隔线下，清空须二次确认。
         AnimatedVisibility(
             visible = showMoreMenu,
-            enter = fadeIn(tween(160)),
-            exit = fadeOut(tween(120))
+            enter = fadeIn(tween(140)),
+            exit = fadeOut(tween(160))
         ) {
             Box(
                 Modifier.fillMaxSize()
@@ -1963,6 +1967,21 @@ fun LabScreen(
                     .padding(top = 64.dp, end = 12.dp, bottom = 12.dp),
                 contentAlignment = Alignment.TopEnd
             ) {
+                // V18：菜单像液滴从右上三点键处弹性长出（FlClash 式），
+                // 锚点右上、弹簧微过冲，收起缩回按钮处。
+                AnimatedVisibility(
+                    visible = showMoreMenu,
+                    enter = scaleIn(
+                        animationSpec = spring(dampingRatio = 0.58f, stiffness = 420f),
+                        initialScale = 0.55f,
+                        transformOrigin = TransformOrigin(0.92f, 0.02f)
+                    ) + fadeIn(tween(120)),
+                    exit = scaleOut(
+                        animationSpec = tween(160),
+                        targetScale = 0.65f,
+                        transformOrigin = TransformOrigin(0.92f, 0.02f)
+                    ) + fadeOut(tween(140))
+                ) {
                 LabOverflowMenu(
                     showLabels = showLabels,
                     showValues = showValues,
@@ -2017,6 +2036,7 @@ fun LabScreen(
                         showClearConfirm = true
                     }
                 )
+                }
             }
         }
 
@@ -2081,8 +2101,11 @@ fun LabScreen(
         // ================= 改名浮层（不撑高 56dp 顶栏） =================
         AnimatedVisibility(
             visible = editingName,
-            enter = fadeIn(tween(180)),
-            exit = fadeOut(tween(150))
+            enter = scaleIn(
+                animationSpec = spring(dampingRatio = 0.60f, stiffness = 400f),
+                initialScale = 0.82f
+            ) + fadeIn(tween(140)),
+            exit = scaleOut(tween(150), targetScale = 0.88f) + fadeOut(tween(130))
         ) {
             Box(
                 Modifier.fillMaxSize()
@@ -2132,8 +2155,11 @@ fun LabScreen(
         // ================= 图例（视觉状态词表，菜单入口，P3 菜单精修时保留） =================
         AnimatedVisibility(
             visible = showLegend,
-            enter = fadeIn(tween(180)),
-            exit = fadeOut(tween(150))
+            enter = scaleIn(
+                animationSpec = spring(dampingRatio = 0.60f, stiffness = 400f),
+                initialScale = 0.82f
+            ) + fadeIn(tween(140)),
+            exit = scaleOut(tween(150), targetScale = 0.88f) + fadeOut(tween(130))
         ) {
             Box(
                 Modifier.fillMaxSize()
@@ -4817,12 +4843,16 @@ private fun IconCircle(
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
+    val pressSource = remember {
+        androidx.compose.foundation.interaction.MutableInteractionSource()
+    }
     Box(
         Modifier.size(44.dp)
+            .liquidPress(pressSource)
             .clip(CircleShape)
             .background(Tokens.Colors.SurfaceVariant.copy(alpha = if (enabled) 0.92f else 0.45f))
             .border(1.dp, Color.White.copy(alpha = 0.10f), CircleShape)
-            .clickable(enabled = enabled) { runCatching { onClick() } },
+            .clickable(interactionSource = pressSource, indication = null, enabled = enabled) { runCatching { onClick() } },
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -4836,12 +4866,18 @@ private fun IconCircle(
 @Composable
 private fun LabChip(text: String, danger: Boolean = false, onClick: () -> Unit) {
     val shape = RoundedCornerShape(14.dp)
+    val pressSource = remember {
+        androidx.compose.foundation.interaction.MutableInteractionSource()
+    }
     Box(
         Modifier
+            .liquidPress(pressSource, pressedScaleX = 1.10f, pressedScaleY = 1.14f)
             .clip(shape)
             .background(Tokens.Colors.SurfaceVariant.copy(alpha = 0.92f))
             .border(1.dp, Color.White.copy(alpha = 0.12f), shape)
-            .clickable { runCatching { onClick() } }
+            .clickable(interactionSource = pressSource, indication = null) {
+                runCatching { onClick() }
+            }
             .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
         Text(
