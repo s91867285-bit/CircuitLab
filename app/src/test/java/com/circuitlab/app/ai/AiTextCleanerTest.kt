@@ -94,4 +94,16 @@ class AiTextCleanerTest {
         )
         assertEquals(emptyList<String>(), AiTextCleaner.paragraphs("  "))
     }
+
+    @Test
+    fun terminalTermsBecomeSideNames() {
+        assertEquals(
+            "把 R1左端接到电源右端，电流 0.5A 不变",
+            AiTextCleaner.clean("把 R1.A 接到电源 B 端，电流 0.5A 不变")
+        )
+        assertEquals(
+            "公共端接通右下路",
+            AiTextCleaner.clean("公共端接通 C 路")
+        )
+    }
 }

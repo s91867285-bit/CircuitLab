@@ -9,6 +9,13 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <!-- AI 接口（第六阶段，可选；核心计算离线可用） -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- AI 对话语音输入（系统语音识别，按需运行时申请；不用语音不申请） -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
 
     <application
         android:allowBackup="true"

@@ -105,6 +105,21 @@ fun terminalLetter(index: Int): String = when (index) {
 }
 
 /**
+ * 端子易懂说法（V15，界面/AI 文案统一）：不用 A端/B端 术语，
+ * 按朝向说左端/右端（竖直时上端/下端）；单刀双掷说公共端/右上端/右下端。
+ * 内部端子序号与 JSON 协议不变，只改给人看的说法。
+ */
+fun terminalSideName(index: Int, vertical: Boolean = false, spdt: Boolean = false): String =
+    when {
+        spdt && index == 0 -> "公共端"
+        spdt && index == 2 -> "右下端"
+        spdt -> "右上端"
+        index == 0 -> if (vertical) "上端" else "左端"
+        index == 2 -> "右下端"
+        else -> if (vertical) "下端" else "右端"
+    }
+
+/**
  * 导线连接：把 [fromComponent] 的一个端子与 [toComponent] 的一个端子连通（等电势）。
  * 端子以序号为准（0=A、1=B、2=C，C 仅单刀双掷）；[fromTerminalA]/[toTerminalA]
  * 为旧存档兼容字段（序号 0 时为 true），新代码读 [fromIndex]/[toIndex]。

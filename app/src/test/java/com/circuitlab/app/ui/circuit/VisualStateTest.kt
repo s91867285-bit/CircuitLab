@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import kotlin.math.sqrt
+import kotlin.math.pow
 
 /** 精修 P2 / L08–L10：视觉状态词表、灯泡亮度、滑片钳位与气泡。 */
 class VisualStateTest {
@@ -50,7 +50,7 @@ class VisualStateTest {
     @Test
     fun lampBrightnessIsSqrtOfPowerRatio() {
         val quarter = lampVisual(power = 0.75, ratedPower = 3.0)
-        assertEquals(sqrt(0.25f), quarter.brightness, 1e-6f)
+        assertEquals(0.25f.pow(0.72f), quarter.brightness, 1e-6f)
         assertFalse(quarter.overRated)
 
         val full = lampVisual(power = 3.0, ratedPower = 3.0)

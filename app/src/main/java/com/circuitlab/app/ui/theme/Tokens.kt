@@ -44,6 +44,10 @@ object Tokens {
         val WireLive = Color(0xFF35C4B5)
         /** 灯泡亮度暖黄（内填充+柔光，超额定改 [Warning]）。 */
         val LampWarm = Color(0xFFFFC766)
+        /** 开关闭合：琥珀闸刀+底座（与通电导线青绿、未通电灰蓝都不同）。 */
+        val SwitchClosed = Color(0xFFFFB020)
+        /** 开关断开：紫色闸刀+底座，一眼与闭合/导线分清。 */
+        val SwitchOpen = Color(0xFFC792FF)
         /** 电路画布底色。 */
         val CanvasBackground = Color(0xFF0D1526)
         val TextPrimary = Color(0xFFEEF1F8)

@@ -75,6 +75,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -1123,9 +1124,9 @@ fun CircuitCanvas(
                                                 dragStartBase != null &&
                                                 size.width > 0 && size.height > 0
                                             ) {
-                                                // 松手全量整理：吸附 24dp 世界网格
-                                                // （偏移 ≤ 半格）+ 夹回视口内，
-                                                // 回写一次归一化坐标。
+                                                // 松手位置即最终位置：严格等于
+                                                // 手指拖动终点，只夹回视口防出界，
+                                                // 禁止吸附/自动排布改位（V15）。
                                                 val rc = latestRender?.comps
                                                     ?.firstOrNull { it.comp.id == hitId }
                                                 val vpWdp = size.width / density
@@ -1140,11 +1141,9 @@ fun CircuitCanvas(
                                                         CanvasVec(upPos.x, upPos.y),
                                                         scaleState.value
                                                     )
-                                                var world = CanvasCoordinates.snapWorldDp(
-                                                    CanvasVec(
-                                                        centerBase.x / density,
-                                                        centerBase.y / density
-                                                    )
+                                                var world = CanvasVec(
+                                                    centerBase.x / density,
+                                                    centerBase.y / density
                                                 )
                                                 val halfW = (rc?.rectBase?.width ?: 0f) /
                                                     density / 2f
@@ -1906,7 +1905,7 @@ private fun nominalText(c: CircuitComponent): String = when (c.type) {
     ComponentType.LED -> fmtUnit(c.ledForwardVoltage, "V", 1)
     ComponentType.BATTERY_PACK ->
         "${c.batteryCells}节 ${fmtUnit(c.sourceVoltage(), "V", 1)}"
-    ComponentType.SPDT_SWITCH -> if (c.spdtPosition == 1) "接C路" else "接B路"
+    ComponentType.SPDT_SWITCH -> if (c.spdtPosition == 1) "接右下路" else "接右上路"
     ComponentType.SWITCH, ComponentType.AMMETER,
     ComponentType.VOLTMETER, ComponentType.WIRE -> ""
 }
@@ -1919,15 +1918,24 @@ private fun valueText(c: CircuitComponent, solution: CircuitSolution?): String? 
             r?.let { fmtUnit(abs(it.current), "A", 2) }
         ComponentType.AMMETER -> r?.let { fmtUnit(abs(it.current), "A", 2) }
         ComponentType.VOLTMETER -> r?.let { fmtUnit(abs(it.voltage), "V", 2) }
-        ComponentType.RESISTOR, ComponentType.LAMP, ComponentType.MOTOR,
-        ComponentType.BELL, ComponentType.RESISTANCE_BOX -> r?.let {
+        ComponentType.RESISTOR, ComponentType.RESISTANCE_BOX -> r?.let {
             "${fmtUnit(abs(it.voltage), "V", 2)} · ${fmtUnit(abs(it.current), "A", 2)}"
+        }
+        // 用电器读数标签同步强度分档+百分比，与画布效果同源（powerVisual）
+        ComponentType.LAMP, ComponentType.MOTOR, ComponentType.BELL -> r?.let {
+            val v = powerVisual(c, it)
+            val state = if (v != null && v.active) {
+                "${v.tierLabel} ${(v.level * 100).roundToInt()}% · "
+            } else ""
+            state + "${fmtUnit(abs(it.voltage), "V", 2)} · " +
+                fmtUnit(abs(it.current), "A", 2)
         }
         ComponentType.LED -> r?.let {
             // 亮度百分比与画布发光强度同源（powerVisual），反接/截止不亮
             val v = powerVisual(c, it)
             if (v != null && v.active) {
-                "发光 ${(v.level * 100).roundToInt()}% · ${fmtUnit(abs(it.current), "A", 2)}"
+                "${v.tierLabel} ${(v.level * 100).roundToInt()}% · " +
+                    fmtUnit(abs(it.current), "A", 2)
             } else {
                 "截止 ${fmtUnit(abs(it.voltage), "V", 2)}"
             }
@@ -1938,7 +1946,8 @@ private fun valueText(c: CircuitComponent, solution: CircuitSolution?): String? 
             if (r != null) "${fmtUnit(eff, "Ω", 1)} · ${fmtUnit(abs(r.current), "A", 2)}"
             else fmtUnit(eff, "Ω", 1)
         }
-        ComponentType.SWITCH, ComponentType.WIRE -> null
+        ComponentType.SWITCH -> if (c.closed) "已闭合" else "已断开"
+        ComponentType.WIRE -> null
     }
 }
 
@@ -2415,15 +2424,47 @@ private fun DrawScope.drawSymbolHorizontal(
         }
 
         ComponentType.SWITCH -> {
+            // V15 醒目区分：状态色底座+粗闸刀+手柄，闭合琥珀/断开紫色，
+            // 与通电导线青绿、未通电灰蓝、符号白都不混，一眼分清通断
+            val stateColor = (if (c.closed) {
+                Tokens.Colors.SwitchClosed
+            } else {
+                Tokens.Colors.SwitchOpen
+            }).copy(alpha = alpha)
+            val baseSize = Size(58.dp.toPx() * scale, 36.dp.toPx() * scale)
+            val baseTopLeft = center - Offset(baseSize.width / 2, baseSize.height / 2)
+            drawRoundRect(
+                stateColor.copy(alpha = 0.20f * alpha), baseTopLeft, baseSize,
+                CornerRadius(9.dp.toPx() * scale)
+            )
+            drawRoundRect(
+                stateColor, baseTopLeft, baseSize,
+                CornerRadius(9.dp.toPx() * scale),
+                style = Stroke(1.8.dp.toPx() * strokeScale)
+            )
             leads()
-            drawCircle(ink, 3.dp.toPx() * strokeScale, left)
-            drawCircle(ink, 3.dp.toPx() * strokeScale, right)
             val bladeEnd = if (c.closed) {
                 right
             } else {
                 left + Offset((right.x - left.x) * 0.9f, -26.dp.toPx() * scale)
             }
-            drawLine(ink, left, bladeEnd, 2.6.dp.toPx() * strokeScale, StrokeCap.Round)
+            drawLine(
+                stateColor, left, bladeEnd,
+                4.2.dp.toPx() * strokeScale, StrokeCap.Round
+            )
+            // 触点：状态色实心大圆+白环；手柄圆钮在闸刀末端
+            for (contact in listOf(left, right)) {
+                drawCircle(stateColor, 5.dp.toPx() * strokeScale, contact)
+                drawCircle(
+                    ink, 5.dp.toPx() * strokeScale, contact,
+                    style = Stroke(1.4.dp.toPx() * strokeScale)
+                )
+            }
+            drawCircle(stateColor, 5.5.dp.toPx() * strokeScale, bladeEnd)
+            drawCircle(
+                ink, 5.5.dp.toPx() * strokeScale, bladeEnd,
+                style = Stroke(1.4.dp.toPx() * strokeScale)
+            )
         }
 
         ComponentType.RESISTOR, ComponentType.RHEOSTAT -> {
@@ -2592,7 +2633,20 @@ private fun DrawScope.drawSymbolHorizontal(
         }
 
         ComponentType.SPDT_SWITCH -> {
-            // 单刀双掷：A 公共端（左）闸刀切换接通 B（右上）/ C（右下）触点
+            // 单刀双掷：公共端（左）闸刀切换接通右上/右下触点；
+            // V15 同普通开关：琥珀底座+粗闸刀，接通触点实心、未接通空心灰
+            val stateColor = Tokens.Colors.SwitchClosed.copy(alpha = alpha)
+            val baseSize = Size(62.dp.toPx() * scale, 52.dp.toPx() * scale)
+            val baseTopLeft = center - Offset(baseSize.width / 2, baseSize.height / 2)
+            drawRoundRect(
+                stateColor.copy(alpha = 0.16f * alpha), baseTopLeft, baseSize,
+                CornerRadius(9.dp.toPx() * scale)
+            )
+            drawRoundRect(
+                stateColor, baseTopLeft, baseSize,
+                CornerRadius(9.dp.toPx() * scale),
+                style = Stroke(1.8.dp.toPx() * strokeScale)
+            )
             drawLine(lead, a, left, w, StrokeCap.Round)
             val contactB = right + Offset(0f, -18.dp.toPx() * scale)
             val contactC = right + Offset(0f, 18.dp.toPx() * scale)
@@ -2604,11 +2658,31 @@ private fun DrawScope.drawSymbolHorizontal(
                 lead, contactC,
                 center + Offset(halfPx, 18.dp.toPx() * scale), w, StrokeCap.Round
             )
-            drawCircle(ink, 3.dp.toPx() * strokeScale, left)
-            drawCircle(ink, 3.dp.toPx() * strokeScale, contactB)
-            drawCircle(ink, 3.dp.toPx() * strokeScale, contactC)
             val bladeEnd = if (c.spdtPosition == 1) contactC else contactB
-            drawLine(ink, left, bladeEnd, 2.6.dp.toPx() * strokeScale, StrokeCap.Round)
+            drawLine(
+                stateColor, left, bladeEnd,
+                4.2.dp.toPx() * strokeScale, StrokeCap.Round
+            )
+            drawCircle(stateColor, 5.dp.toPx() * strokeScale, left)
+            drawCircle(
+                ink, 5.dp.toPx() * strokeScale, left,
+                style = Stroke(1.4.dp.toPx() * strokeScale)
+            )
+            for (contact in listOf(contactB, contactC)) {
+                if (contact == bladeEnd) {
+                    drawCircle(stateColor, 5.5.dp.toPx() * strokeScale, contact)
+                    drawCircle(
+                        ink, 5.5.dp.toPx() * strokeScale, contact,
+                        style = Stroke(1.4.dp.toPx() * strokeScale)
+                    )
+                } else {
+                    drawCircle(
+                        IdleWireColor.copy(alpha = alpha),
+                        4.5.dp.toPx() * strokeScale, contact,
+                        style = Stroke(1.8.dp.toPx() * strokeScale)
+                    )
+                }
+            }
         }
 
         ComponentType.BATTERY_PACK -> {
@@ -2960,14 +3034,8 @@ private fun DrawScope.drawDynamicScene(
         if (rc != null) {
             val delta = compDrag.deltaBasePx
             val strokeScale = sqrt(camera.scale).coerceIn(0.8f, 1.6f)
-            // 吸附落点幽灵框：松手将吸附到的 24dp 网格中心（偏移 ≤ 半格）
-            val snappedCenterBase = CanvasCoordinates.snapWorldDp(
-                CanvasVec(
-                    (rc.centerBase.x + delta.x) / density,
-                    (rc.centerBase.y + delta.y) / density
-                )
-            ).let { Offset(it.x * density, it.y * density) }
-            val ghostDelta = snappedCenterBase - rc.centerBase
+            // 落点框：与手指拖动终点严格一致（不吸附），松手就落在这里
+            val ghostDelta = delta
             val ghostTl = camera.toScreen(
                 Offset(rc.rectBase.left + ghostDelta.x, rc.rectBase.top + ghostDelta.y)
             )
@@ -3040,16 +3108,15 @@ private fun DrawScope.drawDynamicScene(
         }
     }
 
-    // ---- 放置预览标记：手指十字 + 吸附后元件占位框（中心对准落点） ----
+    // ---- 放置预览标记：手指十字 + 元件占位框（中心严格对准手指） ----
     if (placementMarker != null) {
         val world = CanvasCoordinates.screenToWorldDp(
             CanvasVec(placementMarker.x, placementMarker.y),
             size.width, size.height, density, camera.scale,
             CanvasVec(camera.pan.x, camera.pan.y)
         )
-        val snapped = CanvasCoordinates.snapWorldDp(world)
         val snappedScreen = CanvasCoordinates.worldDpToScreen(
-            snapped, size.width, size.height, density, camera.scale,
+            world, size.width, size.height, density, camera.scale,
             CanvasVec(camera.pan.x, camera.pan.y)
         ).let { Offset(it.x, it.y) }
         val boxW = 72.dp.toPx() * camera.scale
@@ -3136,20 +3203,47 @@ private fun DrawScope.drawApplianceStates(
         when (rc.comp.type) {
             ComponentType.LAMP -> {
                 if (level > 0.01f) {
-                    val warm = if (target.overRated && !rs.shortCircuit) {
-                        Tokens.Colors.Warning
-                    } else Tokens.Colors.LampWarm
-                    // 柔光（实色填充表达，画布禁 blur）+ 暖黄内填充 + 灯丝着色
+                    val over = target.overRated && !rs.shortCircuit
+                    val warm = if (over) Tokens.Colors.Danger
+                    else Tokens.Colors.LampWarm
+                    // V15 改明显：三层光晕半径/透明度随功率大幅变化，
+                    // 低功率只有微光、高功率强光扩散，过载变红并闪烁
+                    val flash = if (over) warningFlashAlpha(phase) else 1f
                     drawCircle(
-                        warm.copy(alpha = 0.22f * level * alpha),
-                        (20f + 10f * level).dp.toPx() * compScale, center
+                        warm.copy(alpha = 0.16f * level * flash * alpha),
+                        (24f + 30f * level).dp.toPx() * compScale, center
+                    )
+                    drawCircle(
+                        warm.copy(alpha = 0.28f * level * flash * alpha),
+                        (20f + 16f * level).dp.toPx() * compScale, center
                     )
                     val r = 18.dp.toPx() * compScale
                     drawCircle(
-                        warm.copy(alpha = (0.12f + 0.45f * level) * alpha), r, center
+                        warm.copy(
+                            alpha = (0.08f + 0.80f * level) * flash * alpha
+                        ), r, center
                     )
+                    // 强光光芒：亮度过半后出现，长度/粗细随功率长
+                    if (level > 0.45f) {
+                        val rayIn = 21.dp.toPx() * compScale
+                        val rayOut = rayIn +
+                            (6f + 16f * (level - 0.45f) / 0.55f)
+                                .dp.toPx() * compScale
+                        val rayW = (1.6f + 1.6f * level).dp.toPx() * strokeScale
+                        for (k in 0 until 8) {
+                            val ang = k * PI.toFloat() / 4f + PI.toFloat() / 8f
+                            val dir = Offset(cos(ang), sin(ang))
+                            drawLine(
+                                warm.copy(
+                                    alpha = (0.35f + 0.60f * level) * flash * alpha
+                                ),
+                                center + dir * rayIn, center + dir * rayOut,
+                                rayW, StrokeCap.Round
+                            )
+                        }
+                    }
                     val d = r * 0.68f
-                    val w = 2.dp.toPx() * strokeScale * 0.95f
+                    val w = (1.6f + 1.8f * level).dp.toPx() * strokeScale
                     drawLine(
                         warm.copy(alpha = alpha),
                         center + Offset(-d, -d), center + Offset(d, d),
@@ -3164,11 +3258,11 @@ private fun DrawScope.drawApplianceStates(
                 // 超额定警告环：目标即时判定 + 呼吸闪烁（暂停时冻结常显）
                 if (target.overRated && !rs.shortCircuit) {
                     drawCircle(
-                        Tokens.Colors.Warning.copy(
-                            alpha = 0.9f * warningFlashAlpha(phase) * alpha
+                        Tokens.Colors.Danger.copy(
+                            alpha = warningFlashAlpha(phase) * alpha
                         ),
-                        23.dp.toPx() * compScale, center,
-                        style = Stroke(2.2.dp.toPx())
+                        24.dp.toPx() * compScale, center,
+                        style = Stroke(3.dp.toPx())
                     )
                 }
             }
@@ -3176,11 +3270,18 @@ private fun DrawScope.drawApplianceStates(
                 // 反接/截止 target.level=0：平滑熄灭后不叠加任何发光
                 if (level > 0.01f) {
                     val warm = if (target.overRated) {
-                        Tokens.Colors.Warning
+                        Tokens.Colors.Danger
                     } else Tokens.Colors.LampWarm
+                    val flash = if (target.overRated) {
+                        warningFlashAlpha(phase)
+                    } else 1f
                     drawCircle(
-                        warm.copy(alpha = 0.20f * level * alpha),
-                        (16f + 12f * level).dp.toPx() * compScale, center
+                        warm.copy(alpha = 0.18f * level * flash * alpha),
+                        (18f + 24f * level).dp.toPx() * compScale, center
+                    )
+                    drawCircle(
+                        warm.copy(alpha = 0.32f * level * flash * alpha),
+                        (15f + 12f * level).dp.toPx() * compScale, center
                     )
                     val drawLedLit: DrawScope.() -> Unit = {
                         val triHalf = 13.dp.toPx() * compScale
@@ -3194,7 +3295,7 @@ private fun DrawScope.drawApplianceStates(
                         path.close()
                         drawPath(
                             path,
-                            warm.copy(alpha = (0.15f + 0.50f * level) * alpha)
+                            warm.copy(alpha = (0.10f + 0.80f * level) * flash * alpha)
                         )
                         // 发光箭头着色随亮度（静态层为墨色底图）
                         val w = 2.dp.toPx() * strokeScale * 0.9f
@@ -3225,11 +3326,11 @@ private fun DrawScope.drawApplianceStates(
                 }
                 if (target.overRated && !rs.shortCircuit) {
                     drawCircle(
-                        Tokens.Colors.Warning.copy(
-                            alpha = 0.9f * warningFlashAlpha(phase) * alpha
+                        Tokens.Colors.Danger.copy(
+                            alpha = warningFlashAlpha(phase) * alpha
                         ),
-                        21.dp.toPx() * compScale, center,
-                        style = Stroke(2.dp.toPx())
+                        22.dp.toPx() * compScale, center,
+                        style = Stroke(2.8.dp.toPx())
                     )
                 }
             }
@@ -3241,12 +3342,13 @@ private fun DrawScope.drawApplianceStates(
                     anim.motorAngleDeg, revPerSec, dtMotion
                 )
                 if (level > 0.02f) {
-                    val r = 23.dp.toPx() * compScale
-                    val sweep = 50f + 40f * level
-                    val width = (1.8f + 1.0f * level).dp.toPx()
+                    // V15：弧半径/扫角/粗细随功率明显长大，转速本身也拉开
+                    val r = (22f + 7f * level).dp.toPx() * compScale
+                    val sweep = 40f + 110f * level
+                    val width = (2f + 2.4f * level).dp.toPx()
                     drawArc(
                         color = LabColors.Primary.copy(
-                            alpha = (0.45f + 0.50f * level) * alpha
+                            alpha = (0.35f + 0.65f * level) * alpha
                         ),
                         startAngle = anim.motorAngleDeg, sweepAngle = sweep,
                         useCenter = false,
@@ -3256,7 +3358,7 @@ private fun DrawScope.drawApplianceStates(
                     )
                     drawArc(
                         color = LabColors.Primary.copy(
-                            alpha = (0.22f + 0.28f * level) * alpha
+                            alpha = (0.18f + 0.45f * level) * alpha
                         ),
                         startAngle = anim.motorAngleDeg + 180f, sweepAngle = sweep,
                         useCenter = false,
@@ -3276,26 +3378,26 @@ private fun DrawScope.drawApplianceStates(
                         // 振动偏移：声波弧心随相位左右摆，幅度随强度
                         val shake = sin(
                             anim.bellPhaseCycles * 2f * PI.toFloat()
-                        ) * 2.5f * level
+                        ) * 6f * level
                         val waveCenter = center + Offset(
                             shake.dp.toPx() * compScale, 0f
                         )
-                        for (i in 0..1) {
-                            val frac = (anim.bellPhaseCycles + i * 0.5f) % 1f
-                            // 扩散幅度随强度：弱响弧小而淡，强响弧大而亮
-                            val r = (19f + frac * (6f + 10f * level))
+                        for (i in 0..2) {
+                            val frac = (anim.bellPhaseCycles + i / 3f) % 1f
+                            // 扩散幅度随强度：弱响弧小而淡，强响三重弧大而亮
+                            val r = (18f + frac * (8f + 26f * level))
                                 .dp.toPx() * compScale
                             drawArc(
                                 color = LabColors.Primary.copy(
                                     alpha = (1f - frac) *
-                                        (0.25f + 0.65f * level) * alpha
+                                        (0.20f + 0.80f * level) * alpha
                                 ),
                                 startAngle = -55f, sweepAngle = 110f,
                                 useCenter = false,
                                 topLeft = waveCenter - Offset(r, r),
                                 size = Size(r * 2, r * 2),
                                 style = Stroke(
-                                    (1.6f + 1.2f * level).dp.toPx(),
+                                    (1.8f + 2.2f * level).dp.toPx(),
                                     cap = StrokeCap.Round
                                 )
                             )

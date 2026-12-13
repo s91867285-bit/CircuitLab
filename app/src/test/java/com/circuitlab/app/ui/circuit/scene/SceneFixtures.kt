@@ -12,8 +12,9 @@ import org.junit.Assert.assertTrue
 import kotlin.math.abs
 
 /**
- * V5 场景测试夹具：6 个测试电路（编辑器状态形态，位置故意给得随意/拥挤，
- * 布局必须自己整理到零相交）+ 场景不变量断言 + 旧存档 JSON 样例。
+ * V5 场景测试夹具：6 个测试电路 + 场景不变量断言 + 旧存档 JSON 样例。
+ * V15 起保留坐标严格落点（不吸附不推开），夹具位置本身须不重叠；
+ * 排版形式仍须整理到零相交。
  */
 object SceneFixtures {
 
@@ -33,11 +34,11 @@ object SceneFixtures {
     private fun wire(id: String, from: String, fromA: Boolean, to: String, toA: Boolean) =
         WireLink(id, from, fromA, to, toA)
 
-    /** 1 单电阻串联：6V / 10Ω = 0.6A。位置故意重叠，考验消解。 */
+    /** 1 单电阻串联：6V / 10Ω = 0.6A。保留坐标严格落点，位置本身不重叠。 */
     fun singleResistor() = EditorState(
         components = listOf(
-            placed("P", ComponentType.POWER_SOURCE, 0.5f, 0.5f, "电源"),
-            placed("R1", ComponentType.RESISTOR, 0.52f, 0.5f, "R1", resistance = 10.0)
+            placed("P", ComponentType.POWER_SOURCE, 0.25f, 0.75f, "电源"),
+            placed("R1", ComponentType.RESISTOR, 0.75f, 0.25f, "R1", resistance = 10.0)
         ),
         wires = listOf(
             wire("w1", "P", true, "R1", true),

@@ -65,11 +65,12 @@ object LayoutEngine {
     }
 
     /**
-     * 按编辑器归一化坐标（0..1）布局：映射到视口 dp、吸附网格、夹回视口内，
-     * 再逐个消解重叠（先到者保留位置，后到者螺旋推开）。
-     * 朝向缺省横向（A 左 B 右，与编辑器语义一致）；[orientations] 可为指定元件
-     * 给出竖直朝向（A 上 B 下）——存档格式不含朝向，矩形回路整理后由接入层
-     * 持有朝向表传入，拖动/重开画布时符号朝向不丢失。返回 id -> 放置。
+     * 按编辑器归一化坐标（0..1）布局：严格等于保存/手指松开位置，
+     * 只做防出界钳制（中心夹回视口内半个元件），禁止网格吸附、
+     * 禁止防重叠推开——用户把元件放哪就显示在哪，重叠也照原样
+     * （V15 袁总视频反馈：拖放落点与手指不一致、元件自己跳走，
+     * 根因正是此处吸附+螺旋推开）。排版形式（矩形/横排等）是
+     * 用户主动点选的整理，不走本路径，不受影响。
      */
     fun layoutFromPositions(
         components: List<PlacedComponent>,
@@ -77,19 +78,21 @@ object LayoutEngine {
         config: SceneConfig = SceneConfig(),
         orientations: Map<String, ComponentOrientation> = emptyMap()
     ): Map<String, ComponentPlacement> {
-        val desired = components.map { c ->
+        return components.associate { c ->
             val safe = c.sanitized()
-            val center = ScenePoint(
-                viewport.left + safe.x * viewport.width,
-                viewport.top + safe.y * viewport.height
+            val orientation = orientations[c.id]
+                ?: if (c.vertical) ComponentOrientation.VERTICAL
+                else ComponentOrientation.HORIZONTAL
+            val center = clampCenterInside(
+                ScenePoint(
+                    viewport.left + safe.x * viewport.width,
+                    viewport.top + safe.y * viewport.height
+                ),
+                sizeFor(orientation, config),
+                viewport
             )
-            Desired(
-                c.id, snap(center, config.gridStepDp),
-                orientations[c.id] ?: if (c.vertical) ComponentOrientation.VERTICAL
-                    else ComponentOrientation.HORIZONTAL
-            )
+            c.id to placement(c.id, center, orientation, config)
         }
-        return resolve(desired, viewport, config)
     }
 
     /**

@@ -7,7 +7,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.sin
-import kotlin.math.sqrt
+import kotlin.math.pow
 
 /**
  * 用电器功率状态统一模型（子任务 J）：引擎实时求解结果 -> 视觉状态量。
@@ -16,10 +16,12 @@ import kotlin.math.sqrt
  * 保证「画布亮度/转速/振动」与「面板百分比」永远同源、不各算各的。
  *
  * 模型（初中电学口径，均为相对指示而非真实标定）：
- * - 灯泡：ratio = P实际 / P额定，亮度 level = sqrt(min(ratio,1))
- *   （感知亮度近似；ratio > 1.05 超额定，警告色 + 闪烁，留 5% 余量防临界闪）；
+ * - 灯泡：ratio = P实际 / P额定，亮度 level = ratio^0.72（钳 0..1）
+ *   （V15 改明显：旧 sqrt 把中高段压得太近，功率变了亮度看不出；
+ *   0.72 次幂拉开分档差距，低功率微光、高功率强光；
+ *   ratio > 1.05 超额定，变红 + 闪烁，留 5% 余量防临界闪）；
  * - LED：只认正向电流（A->B > 0），反接/截止 level = 0 不亮；
- *   ratio = I / 0.02A（常用工作电流），level = sqrt(min(ratio,1))，
+ *   ratio = I / 0.02A（常用工作电流），level = ratio^0.72，
  *   I > 0.05A 视为过流警告（与参数面板提示阈值一致）；
  * - 电动机：ratio = P实际 / P参考（额定字段，缺省 3W），
  *   转速指示 revPerSec 随 level 单调增（功率越大转得越快）；
@@ -41,7 +43,11 @@ data class PowerVisual(
     /** 电动机转速指示（转/秒，仅 MOTOR 有意义，其余 0）。 */
     val revPerSec: Float = 0f,
     /** 电铃声波扩散频率（Hz，仅 BELL 有意义，其余 0）。 */
-    val bellHz: Float = 0f
+    val bellHz: Float = 0f,
+    /** 强度分档 0..5：0 未工作、1 微弱、2 较弱、3 中等、4 强劲、5 过载。 */
+    val tier: Int = 0,
+    /** 分档中文（读数标签/面板与画布同源显示）。 */
+    val tierLabel: String = "未工作"
 )
 
 object PowerVocab {
@@ -58,7 +64,7 @@ object PowerVocab {
     const val DEFAULT_REF_POWER: Double = 3.0
 
     /** 电动机满功率转速指示（转/秒，上限防闪烁感）。 */
-    const val MOTOR_MAX_REV_PER_SEC: Float = 1.6f
+    const val MOTOR_MAX_REV_PER_SEC: Float = 3.0f
 
     /** 电动机起转电流门槛 A（与参数面板「转动中」判定一致）。 */
     const val MOTOR_MIN_CURRENT: Double = 0.01
@@ -66,8 +72,8 @@ object PowerVocab {
     /** 电铃起响电流门槛 A（与参数面板「响铃中」判定一致）。 */
     const val BELL_MIN_CURRENT: Double = 0.02
 
-    /** 视觉平滑时间常数 s：约 3τ≈135ms 收敛到 95%，拖动跟随不拖沓。 */
-    const val SMOOTH_TAU_SEC: Float = 0.045f
+    /** 视觉平滑时间常数 s：约 3τ≈270ms 收敛到 95%，变化过程看得见又不拖沓。 */
+    const val SMOOTH_TAU_SEC: Float = 0.09f
 
     /** 平滑吸附阈：差小于此直接达目标（保证停拖/低帧率下必达，不停在旧值）。 */
     const val SMOOTH_SNAP_EPS: Float = 0.005f
@@ -84,7 +90,22 @@ private fun saneRef(ratedPower: Double): Double =
     else PowerVocab.DEFAULT_REF_POWER
 
 private fun levelOf(ratio: Float): Float =
-    sqrt(ratio.coerceIn(0f, 1f))
+    ratio.coerceIn(0f, 1f).pow(0.72f)
+
+/** 强度分档：按 ratio 切 6 档，画布效果与读数标签共用。 */
+fun powerTier(ratio: Float, active: Boolean, overRated: Boolean): Pair<Int, String> = when {
+    overRated -> 5 to "过载"
+    !active || ratio <= 0.01f -> 0 to "未工作"
+    ratio < 0.12f -> 1 to "微弱"
+    ratio < 0.40f -> 2 to "较弱"
+    ratio < 0.75f -> 3 to "中等"
+    else -> 4 to "强劲"
+}
+
+private fun PowerVisual.withTier(): PowerVisual {
+    val (tier, label) = powerTier(ratio, active, overRated)
+    return copy(tier = tier, tierLabel = label)
+}
 
 /**
  * 由引擎结果算用电器目标状态；非用电器（电源/开关/电表/电阻等）返回 null。
@@ -94,6 +115,13 @@ private fun levelOf(ratio: Float): Float =
  * @param ratedPower 额定/参考功率 W（灯泡额定；电机/电铃参考；LED 不用）
  */
 fun powerVisual(
+    type: ComponentType,
+    power: Double?,
+    currentFromAToB: Double,
+    ratedPower: Double
+): PowerVisual? = powerVisualRaw(type, power, currentFromAToB, ratedPower)?.withTier()
+
+private fun powerVisualRaw(
     type: ComponentType,
     power: Double?,
     currentFromAToB: Double,
@@ -215,18 +243,20 @@ fun advanceBellPhase(phaseCycles: Float, bellHz: Float, dtSec: Float): Float {
 fun warningFlashAlpha(phaseSec: Float): Float {
     if (!phaseSec.isFinite()) return 1f
     val s = sin(2f * PI.toFloat() * phaseSec / PowerVocab.WARNING_FLASH_PERIOD_SEC)
-    return 0.675f + 0.325f * s
+    // V15 改明显：明暗差拉大（0.15..1），过载一眼可见
+    return 0.575f + 0.425f * s
 }
 
 /** 电动机转速指示（转/秒）随强度：起转最低可见转速，满强度钳上限防闪烁。 */
 fun motorRevPerSec(level: Float): Float {
     val l = if (level.isFinite()) level.coerceIn(0f, 1f) else 0f
+    // 转速随强度加速拉开：弱转慢、高功率明显快（上限 3 转/秒）
     return if (l <= 0f) 0f
-    else 0.12f + (PowerVocab.MOTOR_MAX_REV_PER_SEC - 0.12f) * l
+    else 0.25f + (PowerVocab.MOTOR_MAX_REV_PER_SEC - 0.25f) * l.pow(1.3f)
 }
 
 /** 电铃声波扩散频率（Hz）随强度：弱响慢而疏、强响快而密。 */
 fun bellHzForLevel(level: Float): Float {
     val l = if (level.isFinite()) level.coerceIn(0f, 1f) else 0f
-    return if (l <= 0f) 0f else 0.9f + 1.5f * l
+    return if (l <= 0f) 0f else 1.2f + 3.3f * l.pow(1.2f)
 }

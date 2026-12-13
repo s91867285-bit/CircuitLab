@@ -195,6 +195,14 @@ class GlassCapsuleBar @JvmOverloads constructor(
      * 不改变触发语义：滑到哪松手立即触发该段（容差横 ±24dp/
      * 纵 ±28dp），不等弹簧落定、不需停留，弹簧与触发并行。
      */
+    /**
+     * 常驻动作透镜（V15，实验室胶囊）：与 [persistentSelection] 同开时
+     * 透镜默认常驻可见（静止 90%、拖动弹簧扩大、松手立即触发该段并
+     * 停在该段），但底层/透镜内保留各段语义色，不像导航常驻那样
+     * 强制未选中白 + 选中 accent 染色（警示红绿/AI 色不被洗掉）。
+     */
+    var residentActionLens: Boolean = false
+
     var lensDualLayerFollow: Boolean = false
         set(value) {
             if (field == value) return
@@ -1501,7 +1509,8 @@ class GlassCapsuleBar @JvmOverloads constructor(
         val settings = AppSettings.current
         // V7.5：悬浮窗（非常驻）底层保留各段语义色不失色，
         // 只有常驻导航底层才强制未选中白 72%。
-        baseTintPaint.colorFilter = if (persistentSelection) baseTintFilter else null
+        baseTintPaint.colorFilter =
+            if (persistentSelection && !residentActionLens) baseTintFilter else null
         // V8.5 子内容先合成到独立图层：透镜内挖空底层副本再画点亮层。
         // 旧版底层整幅保留、点亮层放大叠加，同一图标文字出现两份
         // 错位重影（透镜越大越明显）；挖空后透镜内只有一份放大内容，
@@ -1522,7 +1531,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
             canvas.restoreToCount(compositeLayer)
             return
         }
-        if (persistentSelection) {
+        if (persistentSelection && !residentActionLens) {
             val accent = accentColor ?: settings.accentColor
             if (accent != selectedTintColor) {
                 selectedTintColor = accent

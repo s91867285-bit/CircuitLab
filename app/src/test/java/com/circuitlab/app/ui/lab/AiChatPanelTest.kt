@@ -46,7 +46,7 @@ class AiChatPanelTest {
         val summary = buildCircuitSummary(editor, circuit, solution, "通电")
         assertTrue(summary.contains("电源（电源）：电压 6V"))
         assertTrue(summary.contains("R1（定值电阻）：电阻 10Ω"))
-        assertTrue(summary.contains("电源.A—R1.A"))
+        assertTrue(summary.contains("电源左端—R1左端"))
         assertTrue(summary.contains("串联"))
         // 6V / (10+20)Ω = 0.2A，本地引擎读数必须原样进入摘要
         assertTrue(summary.contains("I=0.2A"))
@@ -159,6 +159,16 @@ class AiChatPanelTest {
         assertFalse(labAiWantsDetail("这个电路是串联还是并联？为什么？"))
         assertTrue(labAiWantsDetail("详细讲一下滑片移动的影响"))
         assertTrue(labAiWantsDetail("展开说说"))
+    }
+
+    @Test
+    fun promptDocumentsCommandProtocol() {
+        assertTrue(LAB_AI_SYSTEM_PROMPT.contains("circuit-commands"))
+        assertTrue(LAB_AI_SYSTEM_PROMPT.contains("add_component"))
+        assertTrue(LAB_AI_SYSTEM_PROMPT.contains("remove_component"))
+        assertTrue(LAB_AI_SYSTEM_PROMPT.contains("不要在回答里声称已经改好"))
+        assertTrue(LAB_AI_SYSTEM_PROMPT.contains("只是提问"))
+        assertTrue(LAB_AI_SYSTEM_PROMPT.contains("严禁 A端/B端/C端"))
     }
 
     @Test

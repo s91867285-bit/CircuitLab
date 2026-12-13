@@ -216,9 +216,12 @@ fun GlassActionBar(
         factory = { context ->
             val view: View = runCatching<View> {
                 GlassCapsuleBar(context).apply {
-                    // 非常驻：透镜滑动时出现、落定淡出；双层裁切让
-                    // 透镜内图标文字放大点亮且保留各段语义色。
+                    // V15 常驻滑块：透镜默认常驻可见（静止 90%、
+                    // 拖动弹簧扩大到调节值、松手立即触发并停在该段），
+                    // 双层裁切保留各段语义色。
                     lensDualLayerFollow = true
+                    residentActionLens = true
+                    persistentSelection = true
                     accentColor = themeAccent
                     onSegmentLongPress = { longPressSafely(it) }
                     addView(
@@ -341,7 +344,11 @@ fun GlassIconCapsule(
         factory = { context ->
             val view: View = runCatching<View> {
                 GlassCapsuleBar(context).apply {
+                    // V15 常驻滑块：同底部操作栏，透镜默认常驻可见，
+                    // 静止 90%、拖动扩大、松手立即触发，保留语义色。
                     lensDualLayerFollow = true
+                    residentActionLens = true
+                    persistentSelection = true
                     accentColor = themeAccent
                     addView(buildIconRow(context, segments) { selectSafely(it) })
                     applyIconSegments(this, segments)

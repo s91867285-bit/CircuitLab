@@ -167,9 +167,12 @@ object WireRouter {
     ): List<ScenePoint> {
         if (samePoint(from, to)) return listOf(from)
         val step = config.routeStepDp.coerceAtLeast(1f)
-        // 端子不在 lattice 上时先正交引出到 lattice，保证全程正交
-        val startLattice = latticePoint(from, step)
-        val goalLattice = latticePoint(to, step)
+        // 端子不在 lattice 上时先正交引出到 lattice，保证全程正交。
+        // V15 严格落点后中心不再吸附网格，端子取整可能落进元件
+        // 矩形内部使 A* 目标不可达、退化 L 形穿障；故 lattice 点
+        // 必须选在所有元件矩形之外且引出桩不穿障（向外引出）。
+        val startLattice = latticePointOutside(from, step, obstacles)
+        val goalLattice = latticePointOutside(to, step, obstacles)
         val prefix = orthogonalStub(from, startLattice)
         val suffix = orthogonalStub(to, goalLattice).reversed()
 
@@ -197,6 +200,34 @@ object WireRouter {
         (p.x / step).roundToInt() * step,
         (p.y / step).roundToInt() * step
     )
+
+    /**
+     * 端子附近的 lattice 点：四角候选（floor/ceil 组合）中选不在
+     * 任一元件矩形内部、且正交引出桩不穿矩形内部、距离最近者；
+     * 都不满足时退回最近取整（极端围死情况由 A* 外扩/L 形兜底）。
+     */
+    private fun latticePointOutside(
+        p: ScenePoint,
+        step: Float,
+        obstacles: List<SceneRect>
+    ): ScenePoint {
+        val xs = listOf(
+            floor(p.x / step).toInt() * step,
+            ceil(p.x / step).toInt() * step
+        ).distinct()
+        val ys = listOf(
+            floor(p.y / step).toInt() * step,
+            ceil(p.y / step).toInt() * step
+        ).distinct()
+        val candidates = xs.flatMap { x -> ys.map { y -> ScenePoint(x, y) } }
+            .sortedBy { abs(it.x - p.x) + abs(it.y - p.y) }
+        return candidates.firstOrNull { cand ->
+            obstacles.none { it.containsStrict(cand) } &&
+                orthogonalStub(p, cand).zipWithNext().all { (a, b) ->
+                    obstacles.none { segmentIntersectsRectInterior(a, b, it) }
+                }
+        } ?: latticePoint(p, step)
+    }
 
     /**
      * A* 本体：节点为 lattice 点，状态 = (节点, 进入方向)，方向 0..3，起点方向 4。

@@ -223,7 +223,7 @@ object CircuitSceneBuilder {
             ComponentType.LED -> "${trimNum(c.ledForwardVoltage)}V"
             ComponentType.BATTERY_PACK -> "${c.batteryCells}节 ${trimNum(c.batteryCells * 1.5)}V"
             ComponentType.RESISTANCE_BOX -> "${trimNum(c.resistance)}Ω"
-            ComponentType.SPDT_SWITCH -> if (c.spdtPosition == 1) "接C路" else "接B路"
+            ComponentType.SPDT_SWITCH -> if (c.spdtPosition == 1) "接右下路" else "接右上路"
             else -> ""
         }
         return if (value.isEmpty()) name else "$name $value"

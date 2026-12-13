@@ -98,6 +98,22 @@ object AiTextCleaner {
         s = s.replace(Regex("(?m)^\\s*\\|[\\s:|-]+\\|\\s*$"), "")
         s = s.replace("|", " ")
 
+        // 端子术语兜底（V15）：A端/B端/C端、标号.A 等改易懂说法，
+        // 提示词已禁止，模型仍写时客户端替换（不误伤电流单位 A）
+        s = s.replace(Regex("([A-Za-z][A-Za-z0-9]*)\\.A(?![A-Za-z0-9])"), "$1左端")
+        s = s.replace(Regex("([A-Za-z][A-Za-z0-9]*)\\.B(?![A-Za-z0-9])"), "$1右端")
+        s = s.replace(Regex("([A-Za-z][A-Za-z0-9]*)\\.C(?![A-Za-z0-9])"), "$1右下端")
+        s = s.replace(Regex("A\\s*端"), "左端")
+            .replace(Regex("B\\s*端"), "右端")
+            .replace(Regex("C\\s*端"), "右下端")
+            .replace(Regex("A\\s*—\\s*B\\s*路"), "左—右路")
+            .replace(Regex("A\\s*—\\s*C\\s*路"), "公共端—右下路")
+            .replace(Regex("(?<![A-Za-z])B\\s*路"), "右上路")
+            .replace(Regex("(?<![A-Za-z])C\\s*路"), "右下路")
+
+        s = s.replace(Regex("\\s+([，。；：、])"), "$1")
+        s = s.replace(Regex("(?<=[\\u4e00-\\u9fff])\\s+(?=[\\u4e00-\\u9fff])"), "")
+
         // 空白整理：行尾空格、连续空行最多一个、公式两侧多余空格
         s = s.lines().joinToString("\n") { it.trimEnd() }
         s = s.replace(Regex("\n{3,}"), "\n\n")

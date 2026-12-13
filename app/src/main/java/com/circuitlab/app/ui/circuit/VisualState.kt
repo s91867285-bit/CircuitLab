@@ -14,7 +14,7 @@ import java.util.Locale
  * - 端子：空闲空心环、已连接实心、待连橙色脉冲环、可吸附目标放大、
  *   灰蓝 = 已连接但无电流（未连接端子不再橙色警告化）；
  * - 导线：未通电灰蓝、通电青绿、选中青蓝加粗、短路红；
- * - 灯泡：暖黄内填充 + 柔光，亮度 sqrt(P/Prated)，超额定转警告橙。
+ * - 灯泡：暖黄内填充 + 柔光，亮度 (P/Prated)^0.72，超额定变红闪烁。
  */
 object VisualVocab {
     /** 选中外框描边宽 dp。 */
@@ -70,7 +70,7 @@ fun terminalVisual(
     else -> TerminalVisual.IDLE_HOLLOW
 }
 
-/** 灯泡亮度视觉：[brightness] 为 sqrt(P/Prated) 钳 0–1，[overRated] 转警告色。 */
+/** 灯泡亮度视觉：[brightness] 为 (P/Prated)^0.72 钳 0–1，[overRated] 变红闪烁。 */
 data class LampVisual(val brightness: Float, val overRated: Boolean, val ratio: Float)
 
 /**

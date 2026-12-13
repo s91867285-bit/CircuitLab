@@ -115,6 +115,7 @@ import com.circuitlab.app.data.LabAutosave
 import com.circuitlab.app.data.LabAutosaveStore
 import com.circuitlab.app.common.CrashLog
 import com.circuitlab.app.domain.analysis.CircuitDiagnostics
+import com.circuitlab.app.domain.analysis.CircuitTopology
 import com.circuitlab.app.domain.analysis.DynamicAnalyzer
 import com.circuitlab.app.domain.engine.CachingCircuitEngine
 import com.circuitlab.app.domain.engine.MnaCircuitEngine
@@ -140,7 +141,7 @@ import com.circuitlab.app.ui.editor.PlacedComponent
 import com.circuitlab.app.ui.editor.WireLink
 import com.circuitlab.app.ui.editor.connectionWarning
 import com.circuitlab.app.ui.editor.hasWireBetween
-import com.circuitlab.app.ui.editor.terminalLetter
+import com.circuitlab.app.ui.editor.terminalSideName
 import com.circuitlab.app.ui.glass.GlassActionBar
 import com.circuitlab.app.ui.glass.GlassActionIcon
 import com.circuitlab.app.ui.glass.AppSettings
@@ -611,6 +612,65 @@ fun LabScreen(
         validateSelection()
     }
 
+    /**
+     * AI 指令执行（V15）：对最新电路逐条校验执行，变更走 commit 入
+     * 历史栈可撤销；排版走与菜单相同的画布整理回写路径；撤销/重做
+     * 走历史栈。删除/清空未确认时整批暂缓，由对话窗二次确认。
+     */
+    fun applyAiCommands(
+        commands: List<AiCircuitCommand>,
+        confirmedDangerous: Boolean
+    ): AiCommandExecution {
+        val result = executeAiCommands(
+            editorState.value, commands, confirmedDangerous
+        )
+        if (result.needsConfirmation) return result
+        if (result.undoRequested) {
+            if (!history.canUndo) {
+                return result.copy(
+                    applied = emptyList(),
+                    rejected = listOf("没有可撤销的操作。"),
+                    undoRequested = false
+                )
+            }
+            undo()
+            return result
+        }
+        if (result.redoRequested) {
+            if (!history.canRedo) {
+                return result.copy(
+                    applied = emptyList(),
+                    rejected = listOf("没有可重做的操作。"),
+                    redoRequested = false
+                )
+            }
+            redo()
+            return result
+        }
+        if (result.editor != editorState.value) {
+            commit(result.editor)
+            validateSelection()
+        }
+        val form = result.layoutForm
+        if (form != null) {
+            if (editorState.value.components.isEmpty()) {
+                return result.copy(
+                    applied = result.applied.filterNot {
+                        it.startsWith("排版换成")
+                    },
+                    rejected = result.rejected + "画布上还没有元件，不用换排版。",
+                    layoutForm = null
+                )
+            }
+            currentLayoutForm = form
+            pushHistory()
+            pendingArrangeMode = form
+            rectangularLayout = true
+            viewportResetSignal++
+        }
+        return result
+    }
+
     /** 参数修改：同一滑杆连续拖动只入一次历史；触发画布 300ms 变化高亮。 */
     fun updateParam(id: String, key: String, transform: (PlacedComponent) -> PlacedComponent) {
         val cur = editorState.value.component(id) ?: return
@@ -626,64 +686,30 @@ fun LabScreen(
     }
 
     /**
-     * 放置落点裁决：手指落点（归一化）换算到世界 dp 后吸附 24dp 网格
-     * （偏移 ≤ 半格 12dp），空位则精确落在该网格中心；被占时按网格环
-     * 由近到远找最近空位。修复前 findFreePosition 用归一化椭圆
-     * （0.16×0.18，约 58×90dp）判重叠且候选步长粗，落点常跳离手指
-     * 数十 dp；此处判重叠口径与 LayoutEngine 一致（72×48dp 矩形 +
-     * 24dp 最小净距），已有元件中心以归一化坐标近似（scene 吸附后
-     * 偏差 ≤12dp，极端贴边时 LayoutEngine 螺旋兜底保零相交）。
+     * 放置落点（V15 严格落点）：等于手指松开位置，只做防出界钳制
+     * （中心离画布边至少半个元件），禁止网格吸附、禁止找空位改位
+     * ——被占也照放（重叠由用户自己挪），元件不许自己跳到别处。
+     * preferred 为经相机逆变换（缩放/平移）的归一化世界坐标。
      */
     fun resolvePlacement(
         state: EditorState, preferredX: Float, preferredY: Float
     ): Pair<Float, Float> {
-        if (canvasSizePx.width <= 0 || canvasSizePx.height <= 0 || density <= 0f ||
-            !preferredX.isFinite() || !preferredY.isFinite()
-        ) {
-            return state.findFreePosition(preferredX, preferredY)
+        val px = if (preferredX.isFinite()) preferredX else 0.5f
+        val py = if (preferredY.isFinite()) preferredY else 0.5f
+        if (canvasSizePx.width <= 0 || canvasSizePx.height <= 0 || density <= 0f) {
+            return px.coerceIn(0f, 1f) to py.coerceIn(0f, 1f)
         }
         val vpW = canvasSizePx.width / density
         val vpH = canvasSizePx.height / density
         val halfW = 36f
         val halfH = 24f
-        val snapped = CanvasCoordinates.snapWorldDp(
-            CanvasVec(preferredX * vpW, preferredY * vpH)
-        )
-        fun clampInside(cx: Float, cy: Float): CanvasVec = CanvasVec(
-            if (halfW * 2f < vpW) cx.coerceIn(halfW, vpW - halfW) else vpW / 2f,
-            if (halfH * 2f < vpH) cy.coerceIn(halfH, vpH - halfH) else vpH / 2f
-        )
-        fun isFree(cx: Float, cy: Float): Boolean = state.components.none { c ->
-            val vertical = orientations[c.id] == ComponentOrientation.VERTICAL
-            val otherHalfW = if (vertical) 24f else 36f
-            val otherHalfH = if (vertical) 36f else 24f
-            abs(c.x * vpW - cx) < halfW + otherHalfW + 24f &&
-                abs(c.y * vpH - cy) < halfH + otherHalfH + 24f
-        }
-        val start = clampInside(snapped.x, snapped.y)
-        if (isFree(start.x, start.y)) return (start.x / vpW) to (start.y / vpH)
-        val step = CanvasCoordinates.GRID_STEP_DP
-        for (ring in 1..16) {
-            val offsets = mutableListOf<Pair<Int, Int>>()
-            for (ox in -ring..ring) {
-                offsets += ox to -ring
-                offsets += ox to ring
-            }
-            for (oy in -ring + 1 until ring) {
-                offsets += -ring to oy
-                offsets += ring to oy
-            }
-            offsets.sortBy { (ox, oy) -> ox * ox + oy * oy }
-            for ((ox, oy) in offsets) {
-                val cx = snapped.x + ox * step
-                val cy = snapped.y + oy * step
-                if (cx < halfW || cx > vpW - halfW || cy < halfH || cy > vpH - halfH) {
-                    continue
-                }
-                if (isFree(cx, cy)) return (cx / vpW) to (cy / vpH)
-            }
-        }
-        return state.findFreePosition(preferredX, preferredY)
+        val cx = if (halfW * 2f < vpW) {
+            (px * vpW).coerceIn(halfW, vpW - halfW)
+        } else vpW / 2f
+        val cy = if (halfH * 2f < vpH) {
+            (py * vpH).coerceIn(halfH, vpH - halfH)
+        } else vpH / 2f
+        return (cx / vpW) to (cy / vpH)
     }
 
     fun addComponentAt(type: ComponentType, preferredX: Float, preferredY: Float) {
@@ -746,9 +772,18 @@ fun LabScreen(
                 if (warning != null) {
                     showSnack(warning, action = "撤销")
                 } else {
+                    val fromComp = state.component(fromId)
+                    val toComp = state.component(toId)
                     showHint(
-                        "已连接 $fromLabel.${terminalLetter(fromIndex)}—" +
-                            "$toLabel.${terminalLetter(toIndex)}"
+                        "已连接 $fromLabel" + terminalSideName(
+                            fromIndex,
+                            orientations[fromId] == ComponentOrientation.VERTICAL,
+                            fromComp?.type == ComponentType.SPDT_SWITCH
+                        ) + "—$toLabel" + terminalSideName(
+                            toIndex,
+                            orientations[toId] == ComponentOrientation.VERTICAL,
+                            toComp?.type == ComponentType.SPDT_SWITCH
+                        )
                     )
                 }
             }
@@ -771,8 +806,13 @@ fun LabScreen(
         when {
             pending == null -> {
                 pendingTerminal = componentId to index
+                val tappedComp = editorState.value.component(componentId)
                 showHint(
-                    "已选 $tappedLabel.${terminalLetter(index)}：请选择另一个端子",
+                    "已选 $tappedLabel" + terminalSideName(
+                        index,
+                        orientations[componentId] == ComponentOrientation.VERTICAL,
+                        tappedComp?.type == ComponentType.SPDT_SWITCH
+                    ) + "：请选择另一个端子",
                     LabHintScope.PENDING,
                     pendingHintOwner(componentId, index)
                 )
@@ -1179,9 +1219,8 @@ fun LabScreen(
                         if (pos.x.isFinite() && pos.y.isFinite()) {
                             val cur = editorState.value.component(id)
                             if (cur != null) {
-                                // 画布松手时已按 24dp 世界网格吸附并夹回视口，
-                                // 此处不再做归一化二次吸附（旧 0.025 步长与
-                                // 世界网格叠加会把落点再推偏一截）。
+                                // 画布松手位置即最终位置（仅防出界钳制），
+                                // 此处原样回写，不吸附不改位。
                                 val nx = pos.x.coerceIn(0.02f, 0.98f)
                                 val ny = pos.y.coerceIn(0.02f, 0.98f)
                                 if (nx != cur.x || ny != cur.y) {
@@ -1287,6 +1326,58 @@ fun LabScreen(
                         }
                     }
                 }
+                // 串并联标识牌（V15）：画布左上、状态胶囊下方，
+                // 拓扑变化实时更新；并联/混联列出并联的支路。
+                run {
+                    val topology = remember(circuit) {
+                        DynamicAnalyzer.classifyTopology(circuit)
+                    }
+                    if (topology.kind != CircuitTopology.NONE) {
+                        val topoColor = when (topology.kind) {
+                            CircuitTopology.SERIES -> LabColors.Primary
+                            CircuitTopology.PARALLEL -> LabColors.Secondary
+                            CircuitTopology.MIXED -> Tokens.Colors.Accent
+                            else -> LabColors.TextSecondary
+                        }
+                        val shape = RoundedCornerShape(14.dp)
+                        Column(
+                            Modifier.align(Alignment.TopStart)
+                                .padding(start = 10.dp, top = 52.dp)
+                                .widthIn(max = 240.dp)
+                                .clip(shape)
+                                .background(
+                                    Tokens.Colors.Background.copy(alpha = 0.85f)
+                                )
+                                .border(1.dp, topoColor.copy(alpha = 0.7f), shape)
+                                .padding(horizontal = 11.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                topology.title,
+                                color = topoColor,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                            Text(
+                                topology.detail,
+                                color = LabColors.TextSecondary,
+                                style = Tokens.Type.caption,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            for (group in topology.parallelGroups) {
+                                Text(
+                                    group.joinToString("、") + " 互相并联",
+                                    color = LabColors.Secondary,
+                                    style = Tokens.Type.caption,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
                 // 右下适应/网格两键玻璃连体胶囊：与顶栏/底部栏同
                 // GlassCapsuleBar 真透镜（跟手滑动、静止 90% 拖动
                 // 扩大、松手缩回、点按弹性弹跳、松手立即触发），
@@ -1328,6 +1419,9 @@ fun LabScreen(
                     solution = solution,
                     statusText = status.text,
                     onOpenAiSettings = onOpenAiSettings,
+                    onExecuteAiCommands = { commands, confirmed ->
+                        applyAiCommands(commands, confirmed)
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -1641,8 +1735,19 @@ fun LabScreen(
                                 ) {
                                     Column(Modifier.weight(1f)) {
                                         Text(
-                                            "导线 $fromLabel.${terminalLetter(selectedWire.fromIndex)} — " +
-                                                "$toLabel.${terminalLetter(selectedWire.toIndex)}",
+                                            "导线 $fromLabel" + terminalSideName(
+                                                selectedWire.fromIndex,
+                                                orientations[selectedWire.fromComponent] ==
+                                                    ComponentOrientation.VERTICAL,
+                                                editor.component(selectedWire.fromComponent)
+                                                    ?.type == ComponentType.SPDT_SWITCH
+                                            ) + " — $toLabel" + terminalSideName(
+                                                selectedWire.toIndex,
+                                                orientations[selectedWire.toComponent] ==
+                                                    ComponentOrientation.VERTICAL,
+                                                editor.component(selectedWire.toComponent)
+                                                    ?.type == ComponentType.SPDT_SWITCH
+                                            ),
                                             color = LabColors.TextPrimary,
                                             style = MaterialTheme.typography.titleMedium,
                                             maxLines = 1,
@@ -2705,7 +2810,7 @@ private fun ReadingsTable(
                                     ComponentType.SWITCH ->
                                         if (c.closed) "已闭合" else "已断开"
                                     ComponentType.SPDT_SWITCH ->
-                                        if (c.spdtPosition == 1) "公共端接 C 路" else "公共端接 B 路"
+                                        if (c.spdtPosition == 1) "公共端接右下路" else "公共端接右上路"
                                     ComponentType.MOTOR -> r?.let {
                                         if (abs(it.current) > 0.01) {
                                             "转动中 · 转速与电流相关"
@@ -2858,8 +2963,17 @@ private fun ExplanationCards(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            "$fromLabel.${terminalLetter(wire.fromIndex)} ─ " +
-                                "$toLabel.${terminalLetter(wire.toIndex)}",
+                            "$fromLabel" + terminalSideName(
+                                wire.fromIndex,
+                                editor.component(wire.fromComponent)?.vertical == true,
+                                editor.component(wire.fromComponent)?.type ==
+                                    ComponentType.SPDT_SWITCH
+                            ) + " ─ $toLabel" + terminalSideName(
+                                wire.toIndex,
+                                editor.component(wire.toComponent)?.vertical == true,
+                                editor.component(wire.toComponent)?.type ==
+                                    ComponentType.SPDT_SWITCH
+                            ),
                             color = LabColors.TextSecondary,
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.weight(1f)
@@ -3429,7 +3543,7 @@ private fun ParameterPanel(
                     "阻值", "${fmt(c.resistance)} Ω", Modifier.weight(1f)
                 )
                 ComponentType.SPDT_SWITCH -> ReadingTile(
-                    "接通", if (c.spdtPosition == 1) "A—C 路" else "A—B 路",
+                    "接通", if (c.spdtPosition == 1) "公共端—右下路" else "公共端—右上路",
                     Modifier.weight(1f)
                 )
                 else -> Unit
@@ -3525,12 +3639,14 @@ private fun ParameterPanel(
                     abs(resultPower) / c.ratedPower
                 } else 0.0
                 // 亮度百分比与画布柔光同源（powerVisual，子任务 J）
-                val brightnessPct = powerVisual(
+                val lampVisual = powerVisual(
                     c.type, resultPower, resultCurrent ?: 0.0, c.ratedPower
-                )?.let { (it.level * 100).toInt() } ?: 0
+                )
+                val brightnessPct = lampVisual?.let { (it.level * 100).toInt() } ?: 0
+                val lampTier = lampVisual?.tierLabel ?: "未工作"
                 Text(
                     "当前功率 ${resultPower?.let { fmt(abs(it)) } ?: "—"} W，" +
-                        "是额定功率的 ${(ratio * 100).toInt()}%，亮度约 $brightnessPct%" +
+                        "是额定功率的 ${(ratio * 100).toInt()}%，亮度$lampTier 约 $brightnessPct%" +
                         "（实际功率越大，灯泡越亮${if (ratio > 1.05) "，已经超过正常功率了！" else ""}）；" +
                         "灯丝电阻 R=U额²/P额=${fmt(c.resistance)} Ω",
                     color = if (ratio > 1.05) LabColors.Danger else LabColors.TextSecondary,
@@ -3621,13 +3737,15 @@ private fun ParameterPanel(
                     }
                 }
                 val i = resultCurrent?.let { abs(it) } ?: 0.0
-                val speedPct = powerVisual(
+                val motorVisual = powerVisual(
                     c.type, resultPower, resultCurrent ?: 0.0, c.ratedPower
-                )?.let { (it.level * 100).toInt() } ?: 0
+                )
+                val speedPct = motorVisual?.let { (it.level * 100).toInt() } ?: 0
+                val motorTier = motorVisual?.tierLabel ?: "未工作"
                 Text(
                     if (i > 0.01) {
                         "转动中：电流 ${fmt(i)} A，实际功率越大转得越快" +
-                            "（画布转速指示约 $speedPct%，相对指示非真实标定）。" +
+                            "（转速$motorTier，画布指示约 $speedPct%，相对指示非真实标定）。" +
                             "等效电阻模型：电能一部分转化为机械能。"
                     } else {
                         "未转动：电路未通电或电流过小。等效电阻模型，通电后功率越大转得越快。"
@@ -3666,15 +3784,15 @@ private fun ParameterPanel(
                     }
                 }
                 val i = resultCurrent ?: 0.0
-                val ledPct = powerVisual(
-                    c.type, resultPower, i, c.ratedPower
-                )?.let { (it.level * 100).toInt() } ?: 0
+                val ledVisual = powerVisual(c.type, resultPower, i, c.ratedPower)
+                val ledPct = ledVisual?.let { (it.level * 100).toInt() } ?: 0
+                val ledTier = ledVisual?.tierLabel ?: "未工作"
                 Text(
                     "简化模型：正向电压超过导通电压（约 2 V）才导通发光，" +
                         "电流 I=(U−${fmt(c.ledForwardVoltage)} V)/${fmt(c.resistance)} Ω；" +
-                        "反向或电压不足时截止，电流为 0。长脚为正极（A 端）。" +
+                        "反向或电压不足时截止，电流为 0。长脚为正极（左端）。" +
                         if (i > 1e-6) {
-                            "当前正向导通，电流 ${fmt(i)} A，亮度约 $ledPct%（电流越大越亮）。"
+                            "当前正向导通，电流 ${fmt(i)} A，亮度$ledTier 约 $ledPct%（电流越大越亮）。"
                         } else "当前截止，不发光（检查正负极方向与电压）。",
                     color = LabColors.TextSecondary,
                     style = MaterialTheme.typography.bodyMedium
@@ -3695,13 +3813,15 @@ private fun ParameterPanel(
                     }
                 }
                 val i = resultCurrent?.let { abs(it) } ?: 0.0
-                val bellPct = powerVisual(
+                val bellVisual = powerVisual(
                     c.type, resultPower, resultCurrent ?: 0.0, c.ratedPower
-                )?.let { (it.level * 100).toInt() } ?: 0
+                )
+                val bellPct = bellVisual?.let { (it.level * 100).toInt() } ?: 0
+                val bellTier = bellVisual?.tierLabel ?: "未工作"
                 Text(
                     if (i > 0.02) {
                         "响铃中：电流 ${fmt(i)} A，实际功率越大振动和声波越强" +
-                            "（画布强度指示约 $bellPct%；等效电阻模型，电流过小则不响）。"
+                            "（振动$bellTier，画布强度约 $bellPct%；等效电阻模型，电流过小则不响）。"
                     } else {
                         "未响铃：电流 ${fmt(i)} A 过小或电路未接通（等效电阻模型）。"
                     },
@@ -3717,19 +3837,19 @@ private fun ParameterPanel(
                 ) {
                     Text(
                         if (c.spdtPosition == 1) {
-                            "公共端 A 接通 C 路（B 路断开）"
+                            "公共端接通右下路（右上路断开）"
                         } else {
-                            "公共端 A 接通 B 路（C 路断开）"
+                            "公共端接通右上路（右下路断开）"
                         },
                         color = LabColors.Primary,
                         style = MaterialTheme.typography.bodyLarge
                     )
                     LabChip(
-                        if (c.spdtPosition == 1) "切换到 B 路" else "切换到 C 路"
+                        if (c.spdtPosition == 1) "切换到右上路" else "切换到右下路"
                     ) { onToggleSwitch() }
                 }
                 Text(
-                    "三端元件：A 为公共端，B/C 为两路触点，任一时刻只接通一路。" +
+                    "三端元件：左边是公共端，右边上下两个触点是两路，任一时刻只接通一路。" +
                         "把两路分别接不同用电器，点按切换即可比较两条支路。",
                     color = LabColors.TextSecondary,
                     style = MaterialTheme.typography.bodyMedium

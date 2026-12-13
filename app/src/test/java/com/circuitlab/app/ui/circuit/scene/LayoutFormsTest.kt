@@ -246,9 +246,12 @@ class LayoutFormsTest {
                 state.components.map { it.id }.toSet(),
                 scene.components.map { it.id }.toSet()
             )
-            val rects = scene.components.map { it.rect }
-            for (i in rects.indices) for (j in i + 1 until rects.size) {
-                assertTrue("$mode 场景零重叠", !rects[i].intersects(rects[j]))
+            // 排版形式零重叠；保留坐标严格落点，用户放哪显示哪，不推开
+            if (mode != SceneLayoutMode.KEEP_POSITIONS) {
+                val rects = scene.components.map { it.rect }
+                for (i in rects.indices) for (j in i + 1 until rects.size) {
+                    assertTrue("$mode 场景零重叠", !rects[i].intersects(rects[j]))
+                }
             }
             // 导线集合不变（连接关系不变）
             assertEquals(state.wires.map { it.id }.toSet(), scene.wires.map { it.id }.toSet())

@@ -284,6 +284,7 @@ class AiTutorImpl : AiTutor {
                 "电流是电荷定向移动形成的，电阻表示导体对电流的阻碍作用，支路是并联电路中每一条分支电路，" +
                 "干路是各支路汇合前的主干部分，串联是各元件首尾相接、只有一条电流路径，并联是各元件两端分别相连。" +
                 "不用幼儿化比喻；较难的概念可用一句话简短解释，但不得改变物理含义。讲解正文中不出现 JSON、模型、参数等词。" +
+                "端子一律说左端/右端（竖直放置说上端/下端，单刀双掷说公共端/右上端/右下端），严禁 A端/B端/C端 这类说法。" +
                 "每步简洁：1~2 句、80 字以内，先结论后一句理由，不要长篇大论。" +
                 "公式只写纯文本，如 I=U/R、R总=R1+R2，下标直接写 R1、U2 或用 R₁、U₂；" +
                 "严禁 LaTeX（如 $...$、\\frac、\\times、_{}）和 Markdown（如 **加粗**、# 标题），" +
@@ -332,7 +333,7 @@ class AiTutorImpl : AiTutor {
             ComponentType.LED ->
                 "导通电压约 ${fmt(c.ledForwardVoltage)}V，等效电阻 ${fmt(c.resistance)}Ω（简化模型）"
             ComponentType.SPDT_SWITCH ->
-                if (c.spdtPosition == 1) "公共端接通 C 路" else "公共端接通 B 路"
+                if (c.spdtPosition == 1) "公共端接通右下路" else "公共端接通右上路"
             ComponentType.BATTERY_PACK -> "${c.batteryCells} 节干电池，${fmt(c.sourceVoltage())}V"
             else -> ""
         }

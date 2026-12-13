@@ -22,28 +22,27 @@ class LayoutEngineTest {
         assertEquals(0f, LayoutEngine.snapValue(Float.NaN), 0.001f)
     }
 
-    @Test fun layoutFromPositionsSnapsAndSeparates() {
-        // 三个元件挤在同一点：输出中心都在网格上、矩形零相交且净距达标、在视口内
-        val comps = listOf("A", "B", "C").map {
-            PlacedComponent(it, ComponentType.RESISTOR, 0.5f, 0.5f, it)
-        }
+    @Test fun layoutFromPositionsExactNoSnapNoPushApart() {
+        // V15 严格落点：保存坐标原样显示，不吸附网格、不防重叠推开，
+        // 只防出界钳制。三个元件挤同一点也照原样（用户放哪显示哪）。
+        val comps = listOf(
+            PlacedComponent("A", ComponentType.RESISTOR, 0.513f, 0.487f, "A"),
+            PlacedComponent("B", ComponentType.RESISTOR, 0.513f, 0.487f, "B"),
+            PlacedComponent("C", ComponentType.RESISTOR, 0.0f, 1.0f, "C")
+        )
         val placements = LayoutEngine.layoutFromPositions(comps, viewport, config)
         assertEquals(3, placements.size)
-        for (p in placements.values) {
-            assertEquals(0f, p.center.x % config.gridStepDp, 0.001f)
-            assertEquals(0f, p.center.y % config.gridStepDp, 0.001f)
-            assertTrue(viewport.contains(p.rect))
-            assertEquals(ComponentOrientation.HORIZONTAL, p.orientation)
-            // 端子在矩形左右边中点
-            assertEquals(p.rect.left, p.terminalA.x, 0.001f)
-            assertEquals(p.rect.right, p.terminalB.x, 0.001f)
-            assertEquals(p.center.y, p.terminalA.y, 0.001f)
+        val expectedX = viewport.left + 0.513f * viewport.width
+        val expectedY = viewport.top + 0.487f * viewport.height
+        for (id in listOf("A", "B")) {
+            assertEquals(expectedX, placements.getValue(id).center.x, 0.001f)
+            assertEquals(expectedY, placements.getValue(id).center.y, 0.001f)
         }
-        val rects = placements.values.map { it.rect }
-        for (i in rects.indices) for (j in i + 1 until rects.size) {
-            assertTrue(!rects[i].inflated(config.minComponentGapDp / 2f)
-                .intersects(rects[j].inflated(config.minComponentGapDp / 2f)))
-        }
+        // 出界只钳到视口内半个元件，不跳到别处
+        val c = placements.getValue("C")
+        assertTrue(viewport.contains(c.rect))
+        assertEquals(viewport.left + c.rect.width / 2f, c.center.x, 0.001f)
+        assertEquals(viewport.bottom - c.rect.height / 2f, c.center.y, 0.001f)
     }
 
     @Test fun findFreePositionSpiralsOut() {

@@ -7,7 +7,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
-import kotlin.math.sqrt
+import kotlin.math.pow
 
 /**
  * 子任务 J：用电器功率状态统一模型离线测试。
@@ -27,7 +27,7 @@ class PowerStateTest {
 
         val half = lamp(1.5) // 半额定功率
         assertEquals(0.5f, half.ratio, 1e-6f)
-        assertEquals(sqrt(0.5f), half.level, 1e-6f)
+        assertEquals(0.5f.pow(0.72f), half.level, 1e-6f)
         assertTrue(half.active)
         assertFalse(half.overRated)
 
@@ -73,8 +73,8 @@ class PowerStateTest {
         assertEquals(0f, led(0.0).level, 0f)
         assertFalse(led(0.0).active)
 
-        // 半参考电流 0.01A -> sqrt(0.5)；参考 0.02A -> 满亮
-        assertEquals(sqrt(0.5f), led(0.01).level, 1e-6f)
+        // 半参考电流 0.01A -> 0.5^0.72；参考 0.02A -> 满亮
+        assertEquals(0.5f.pow(0.72f), led(0.01).level, 1e-6f)
         assertEquals(1f, led(0.02).level, 1e-6f)
         assertTrue(led(0.02).active)
         assertFalse(led(0.02).overRated)
@@ -119,7 +119,7 @@ class PowerStateTest {
         assertTrue(weak.active && strong.active)
         assertTrue(weak.level < strong.level)
         assertTrue(weak.bellHz < strong.bellHz)
-        assertEquals(sqrt(0.6f), strong.level, 1e-6f)
+        assertEquals(0.6f.pow(0.72f), strong.level, 1e-6f)
     }
 
     @Test
@@ -135,19 +135,19 @@ class PowerStateTest {
 
     @Test
     fun smoothingConvergesAtLowFpsAndSnaps() {
-        // 24fps 低档（帧率设置下限）：每帧 dt≈41.7ms，3 帧到 90% 以上，
-        // 6 帧（250ms，时钟收敛尾巴 300ms 内）吸附目标
+        // 24fps 低档：τ=90ms 平滑过渡看得见，6 帧（250ms）到 90% 以上，
+        // 约 12 帧吸附目标（时钟收敛尾巴保帧）
         var level = 0f
-        repeat(3) { level = smoothLevel(level, 1f, 1f / 24f) }
+        repeat(6) { level = smoothLevel(level, 1f, 1f / 24f) }
         assertTrue(level > 0.9f)
-        repeat(3) { level = smoothLevel(level, 1f, 1f / 24f) }
+        repeat(6) { level = smoothLevel(level, 1f, 1f / 24f) }
         assertEquals(1f, level, 0f)
 
-        // 60fps：单帧明显跟随（不滞后一帧以上），约 15 帧收敛吸附
+        // 60fps：单帧明显跟随，约 30 帧（500ms）收敛吸附
         val oneFrame = smoothLevel(0f, 1f, 1f / 60f)
-        assertTrue(oneFrame > 0.25f)
+        assertTrue(oneFrame > 0.15f)
         var l60 = 0f
-        repeat(15) { l60 = smoothLevel(l60, 1f, 1f / 60f) }
+        repeat(30) { l60 = smoothLevel(l60, 1f, 1f / 60f) }
         assertEquals(1f, l60, 0f)
 
         // 停拖后目标不变：任意帧率下最终必达，不停在旧值
@@ -166,7 +166,7 @@ class PowerStateTest {
             drag = next
             prevTarget = target
         }
-        assertTrue(prevTarget - drag < 0.2f) // 跟随滞后有限
+        assertTrue(prevTarget - drag < 0.35f) // 跟随滞后有限（τ=90ms）
 
         // dt 异常不崩、不乱跳
         assertEquals(0.5f, smoothLevel(0.5f, 1f, 0f), 0f)
@@ -197,15 +197,39 @@ class PowerStateTest {
         assertEquals(0.5f, phase, 0.02f) // 1s × 1.5Hz = 1.5 周
         assertEquals(phase, advanceBellPhase(phase, 0f, 1f / 60f), 0f)
 
-        // 闪烁透明度恒在 0.35..1（不刺眼、不消失），周期内有明暗交替
+        // 闪烁透明度 0.15..1，明暗差明显，周期内有交替
         var min = 1f
         var max = 0f
         for (i in 0..90) {
             val a = warningFlashAlpha(i * 0.01f)
-            assertTrue(a in 0.35f..1f)
+            assertTrue(a in 0.15f..1f)
             min = minOf(min, a); max = maxOf(max, a)
         }
         assertTrue(max - min > 0.4f)
         assertEquals(1f, warningFlashAlpha(Float.NaN), 0f)
+    }
+
+    @Test
+    fun tiersAndSpreadAreObvious() {
+        // 分档随功率明显跳档，读数标签与画布同源
+        assertEquals(0, lamp(0.0).tier)
+        assertEquals("微弱", lamp(0.15).tierLabel)   // ratio 0.05
+        assertEquals("较弱", lamp(0.75).tierLabel)   // ratio 0.25
+        assertEquals("中等", lamp(1.65).tierLabel)   // ratio 0.55
+        assertEquals("强劲", lamp(2.7).tierLabel)    // ratio 0.9
+        assertEquals("过载", lamp(4.5).tierLabel)
+        // 低/中/高亮度差距拉开（旧 sqrt 时 0.25->0.5、1->1 挤在一起）
+        assertTrue(lamp(2.7).level - lamp(0.75).level > 0.45f)
+        assertTrue(lamp(0.75).level - lamp(0.15).level > 0.2f)
+        // 电机转速/电铃频率高低档差距明显
+        assertTrue(motorRevPerSec(1f) > motorRevPerSec(0.3f) * 3f)
+        assertTrue(bellHzForLevel(1f) > bellHzForLevel(0.3f) * 2f)
+        // 过载闪烁明暗差拉大
+        var mn = 1f; var mx = 0f
+        for (i in 0..90) {
+            val a = warningFlashAlpha(i * 0.01f)
+            mn = minOf(mn, a); mx = maxOf(mx, a)
+        }
+        assertTrue(mx - mn > 0.8f)
     }
 }

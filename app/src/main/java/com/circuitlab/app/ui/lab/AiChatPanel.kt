@@ -1,7 +1,21 @@
 package com.circuitlab.app.ui.lab
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -34,6 +48,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -41,6 +56,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -83,7 +99,7 @@ import com.circuitlab.app.domain.model.ComponentType
 import com.circuitlab.app.domain.model.isSource
 import com.circuitlab.app.ui.editor.EditorState
 import com.circuitlab.app.ui.editor.PlacedComponent
-import com.circuitlab.app.ui.editor.terminalLetter
+import com.circuitlab.app.ui.editor.terminalSideName
 import com.circuitlab.app.ui.glass.AppSettings
 import com.circuitlab.app.ui.perf.FrameRateManager
 import com.circuitlab.app.ui.theme.LabColors
@@ -148,6 +164,9 @@ private object LabAiChatSession {
     val messages = mutableStateListOf<LabAiChatMessage>()
     var draft by mutableStateOf("")
     var nextId = 1L
+    /** 待本地二次确认的危险指令（删除/清空），确认前不执行。 */
+    var pendingCommands by mutableStateOf<List<AiCircuitCommand>?>(null)
+    var pendingText by mutableStateOf<String?>(null)
 }
 
 internal sealed interface LabAiConfigState {
@@ -228,6 +247,8 @@ fun LabAiChatOverlay(
     solution: CircuitSolution,
     statusText: String,
     onOpenAiSettings: (() -> Unit)?,
+    /** 执行 AI 指令（LabScreen 对最新电路执行并入历史栈）；null 时只回答不操作。 */
+    onExecuteAiCommands: ((List<AiCircuitCommand>, Boolean) -> AiCommandExecution)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -237,6 +258,136 @@ fun LabAiChatOverlay(
     var sending by remember { mutableStateOf(false)}
     var sendJob by remember { mutableStateOf<Job?>(null)}
     var configState by remember { mutableStateOf<LabAiConfigState>(LabAiConfigState.Checking)}
+
+    // ---- 语音输入（V15）：系统语音识别，中文，转文字填入输入框 ----
+    var listening by remember { mutableStateOf(false) }
+    var voiceHint by remember { mutableStateOf<String?>(null) }
+    var speechRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
+    var voiceBaseDraft by remember { mutableStateOf("") }
+
+    fun stopListening(cancel: Boolean = false) {
+        runCatching {
+            if (cancel) speechRecognizer?.cancel()
+            else speechRecognizer?.stopListening()
+        }.onFailure { CrashLog.record(context, "LabAiChat.voice.stop", it) }
+        listening = false
+    }
+
+    fun startListening() {
+        if (listening) {
+            stopListening()
+            return
+        }
+        val available = runCatching {
+            SpeechRecognizer.isRecognitionAvailable(context)
+        }.getOrDefault(false)
+        if (!available) {
+            voiceHint = "这台手机没有可用的语音识别服务，请打字输入。"
+            return
+        }
+        voiceHint = null
+        voiceBaseDraft = LabAiChatSession.draft
+        val recognizer = speechRecognizer ?: runCatching {
+            SpeechRecognizer.createSpeechRecognizer(context).also { rec ->
+                rec.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        listening = true
+                    }
+                    override fun onBeginningOfSpeech() { listening = true }
+                    override fun onRmsChanged(rmsdB: Float) = Unit
+                    override fun onBufferReceived(buffer: ByteArray?) = Unit
+                    override fun onEndOfSpeech() { listening = false }
+                    override fun onError(error: Int) {
+                        listening = false
+                        voiceHint = voiceErrorText(error)
+                    }
+                    override fun onResults(results: Bundle?) {
+                        listening = false
+                        val spoken = results
+                            ?.getStringArrayList(
+                                SpeechRecognizer.RESULTS_RECOGNITION
+                            )?.firstOrNull().orEmpty()
+                        if (spoken.isNotBlank()) {
+                            LabAiChatSession.draft =
+                                appendVoiceText(voiceBaseDraft, spoken)
+                            voiceHint = null
+                        } else {
+                            voiceHint = "没听清，再点麦克风说一次。"
+                        }
+                    }
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val spoken = partialResults
+                            ?.getStringArrayList(
+                                SpeechRecognizer.RESULTS_RECOGNITION
+                            )?.firstOrNull().orEmpty()
+                        if (spoken.isNotBlank()) {
+                            LabAiChatSession.draft =
+                                appendVoiceText(voiceBaseDraft, spoken)
+                        }
+                    }
+                    override fun onEvent(eventType: Int, params: Bundle?) = Unit
+                })
+            }
+        }.onFailure { CrashLog.record(context, "LabAiChat.voice.create", it) }
+            .getOrNull()
+        if (recognizer == null) {
+            voiceHint = "语音识别启动失败，请打字输入。"
+            return
+        }
+        speechRecognizer = recognizer
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+            )
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+        }
+        runCatching {
+            recognizer.startListening(intent)
+            listening = true
+        }.onFailure {
+            CrashLog.record(context, "LabAiChat.voice.start", it)
+            listening = false
+            voiceHint = "语音识别启动失败，请打字输入。"
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) startListening()
+        else voiceHint = "没有麦克风权限，不能语音输入；可在系统设置里允许后重试。"
+    }
+
+    fun onMicClick() {
+        if (listening) {
+            stopListening()
+            return
+        }
+        val granted = runCatching {
+            context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+        if (granted) startListening()
+        else runCatching {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }.onFailure {
+            CrashLog.record(context, "LabAiChat.voice.permission", it)
+            voiceHint = "麦克风权限申请失败，请打字输入。"
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { speechRecognizer?.destroy() }
+            speechRecognizer = null
+        }
+    }
+    LaunchedEffect(open) {
+        if (!open && listening) stopListening(cancel = true)
+    }
 
     // 弹性开合：与工具箱抽屉同参数弹簧；收起动画期间保持挂载，
     // 中途反向打开 Animatable 继承当前值与速度，不跳变。
@@ -320,22 +471,57 @@ fun LabAiChatOverlay(
                 // 回答简洁：默认短答封顶 300 token（提示词限 2~4 短句），
                 // 学生明确说详细讲/展开讲时才放宽，避免长篇大论
                 val detailed = labAiWantsDetail(question)
+                // 操作指令的 JSON 需要输出空间，封顶放宽到 700
+                val wantsOp = labAiWantsOperation(question)
                 val result = AIService.chat(
                     AIRequest(
                         systemPrompt = LAB_AI_SYSTEM_PROMPT,
                         userPrompt = buildLabAiUserPrompt(summary, history, question),
                         jsonMode = false,
-                        maxTokensCap = if (detailed) 700 else 300,
+                        maxTokensCap = if (detailed || wantsOp) 700 else 300,
                         timeoutSecOverride = 60L
                     )
                 )
                 result.fold(
                     onSuccess = { response ->
-                        // LaTeX/Markdown 兜底清洗 + 限长后入库：超长在
-                        // 句末截断，结论在最前（提示词要求先结论）得以保留
-                        val text = AiTextCleaner.cleanAndLimit(
-                            response.text, if (detailed) 1200 else 400
+                        // 先分离结构化指令块（不显示 JSON），回答部分
+                        // 再做 LaTeX/Markdown 清洗 + 限长入库
+                        val parsed = parseAiCommands(response.text)
+                        val answer = AiTextCleaner.cleanAndLimit(
+                            parsed.answer, if (detailed) 1200 else 400
                         )
+                        val parts = mutableListOf<String>()
+                        if (answer.isNotBlank()) parts += answer
+                        when {
+                            parsed.parseError != null -> parts += parsed.parseError
+                            parsed.commands.isNotEmpty() -> {
+                                val executor = onExecuteAiCommands
+                                if (executor == null) {
+                                    parts += "当前页面不支持 AI 操作电路，未执行。"
+                                } else {
+                                    val execution = runCatching {
+                                        executor(parsed.commands, false)
+                                    }.onFailure {
+                                        CrashLog.record(
+                                            context, "LabAiChat.executeCommands", it
+                                        )
+                                    }.getOrNull()
+                                    if (execution == null) {
+                                        parts += "操作执行失败，电路未改动。"
+                                    } else if (execution.needsConfirmation) {
+                                        LabAiChatSession.pendingCommands =
+                                            parsed.commands
+                                        LabAiChatSession.pendingText =
+                                            execution.confirmationText
+                                        parts += execution.confirmationText
+                                            ?: "这个操作需要你确认后才执行。"
+                                    } else {
+                                        parts += aiExecutionSummary(execution)
+                                    }
+                                }
+                            }
+                        }
+                        val text = parts.joinToString("\n\n").trim()
                         if (text.isBlank()) {
                             markFailed(userMsgId, "AI 无响应，请重试。")
                         } else {
@@ -534,7 +720,11 @@ fun LabAiChatOverlay(
                     if (messages.isNotEmpty()) {
                         Box(
                             Modifier.size(44.dp).clip(CircleShape)
-                            .clickable(enabled =!sending) { messages.clear()},
+                            .clickable(enabled =!sending) {
+                                messages.clear()
+                                LabAiChatSession.pendingCommands = null
+                                LabAiChatSession.pendingText = null
+                            },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -634,8 +824,9 @@ fun LabAiChatOverlay(
                                         "画布上还没有元件。先放几个元件连成电路，" +
                                         "再来问我这个电路；也可以直接问初中电学问题。"
                                     } else {
-                                        "可以问当前电路的串并联、各元件读数、" +
-                                        "灯为什么不亮、滑片移动后各量怎样变化等。" +
+                                        "可以问当前电路，也可以直接让我操作：" +
+                                        "加元件、改参数、开关通断、移滑片、" +
+                                        "连接或断开导线、换排版、撤销。" +
                                         "回答中的数值以本地计算为准。"
                                     },
                                     style = Tokens.Type.bodySmall,
@@ -644,8 +835,11 @@ fun LabAiChatOverlay(
                                 if (configState is LabAiConfigState.Ready) {
                                     listOf(
                                         "这个电路是串联还是并联？为什么？",
-                                        "各元件的电压、电流分别是多少？",
-                                        "如果移动滑动变阻器的滑片，各量怎样变化？"
+                                        "把电源电压改成 3V",
+                                        "滑片移到最左端",
+                                        "加一个 20Ω 电阻",
+                                        "换成横排排版",
+                                        "撤销上一步"
                                     ).forEach { suggestion ->
                                         LabAiChip(suggestion, accent = accent) {
                                             LabAiChatSession.draft = suggestion
@@ -696,6 +890,63 @@ fun LabAiChatOverlay(
                     }
                 }
 
+                // ---- 危险操作二次确认（删除/清空，确认前不执行） ----
+                val pending = LabAiChatSession.pendingCommands
+                if (pending != null) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            LabAiChatSession.pendingText ?: "确认执行这个操作？",
+                            style = Tokens.Type.caption,
+                            color = LabColors.Danger,
+                            modifier = Modifier.weight(1f)
+                        )
+                        LabAiChip("取消", accent = accent) {
+                            LabAiChatSession.pendingCommands = null
+                            LabAiChatSession.pendingText = null
+                            messages += LabAiChatMessage(
+                                id = LabAiChatSession.nextId++,
+                                fromUser = false,
+                                text = "已取消，电路没改。"
+                            )
+                        }
+                        LabAiChip("确认执行", accent = accent, filled = true) {
+                            val commands = LabAiChatSession.pendingCommands
+                            LabAiChatSession.pendingCommands = null
+                            LabAiChatSession.pendingText = null
+                            val executor = onExecuteAiCommands
+                            if (commands != null && executor != null) {
+                                val execution = runCatching {
+                                    executor(commands, true)
+                                }.onFailure {
+                                    CrashLog.record(
+                                        context, "LabAiChat.confirmCommands", it
+                                    )
+                                }.getOrNull()
+                                messages += LabAiChatMessage(
+                                    id = LabAiChatSession.nextId++,
+                                    fromUser = false,
+                                    text = execution?.let { aiExecutionSummary(it) }
+                                        ?: "操作执行失败，电路未改动。"
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (listening || voiceHint != null) {
+                    Text(
+                        if (listening) "正在听…说完再点麦克风停止"
+                        else voiceHint.orEmpty(),
+                        style = Tokens.Type.caption,
+                        color = if (listening) accent else LabColors.Danger,
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    )
+                }
+
                 // ---- 输入行 ----
                 Row(
                     Modifier.fillMaxWidth(),
@@ -709,7 +960,7 @@ fun LabAiChatOverlay(
                         placeholder = {
                             Text(
                                 if (configState is LabAiConfigState.Ready) {
-                                    "问这个电路…"
+                                    "问电路，或让我改电路…"
                                 } else {
                                     "完成 AI 配置后可提问"
                                 },
@@ -734,6 +985,52 @@ fun LabAiChatOverlay(
                             cursorColor = accent
                         )
                     )
+                    // 语音开关：点按开始说话转文字填入输入框，再点停止；
+                    // 识别中麦克风呼吸脉动。无识别服务/无权限只提示不闪退。
+                    val micTransition = rememberInfiniteTransition(
+                        label = "micPulse"
+                    )
+                    val micPulseRaw = micTransition.animateFloat(
+                        initialValue = 1f,
+                        targetValue = 1.18f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(450),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "micPulseScale"
+                    ).value
+                    val micPulse = if (listening) micPulseRaw else 1f
+                    Box(
+                        Modifier.size(48.dp)
+                        .graphicsLayer {
+                            scaleX = micPulse
+                            scaleY = micPulse
+                        }
+                        .clip(CircleShape)
+                        .background(
+                            if (listening) LabColors.Danger
+                            else Tokens.Colors.SurfaceVariant.copy(alpha = 0.8f)
+                        )
+                        .border(
+                            1.dp,
+                            if (listening) LabColors.Danger
+                            else Color.White.copy(alpha = 0.14f),
+                            CircleShape
+                        )
+                        .clickable { onMicClick() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Filled.Mic,
+                            contentDescription = if (listening) {
+                                "停止语音输入"
+                            } else "语音输入",
+                            tint = if (listening) {
+                                Color.White
+                            } else LabColors.TextPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                     val canSend = configState is LabAiConfigState.Ready &&
                     !sending && LabAiChatSession.draft.isNotBlank()
                     Box(
@@ -908,7 +1205,60 @@ internal const val LAB_AI_SYSTEM_PROMPT: String =
 "公式只写纯文本，如 I=U/R、R总=R1+R2、P=UI，下标直接写 R1、U2 或用 R₁、U₂；" +
 "严禁 LaTeX（如 $...$、\\frac、\\times、_{}）和 Markdown" +
 "（如 **加粗**、# 标题、表格），App 只按纯文本显示，写了就是乱码。" +
-"电路存在短路、断路、电表接法错误等故障时先指出故障及改法。不要使用 emoji。"
+"电路存在短路、断路、电表接法错误等故障时先指出故障及改法。不要使用 emoji。" +
+"你还能实际操作电路：学生明确要求改动电路时（加/删元件、改参数、开关通断、" +
+"移滑片、连接/断开导线、清空、换排版、撤销），先用一句话说明打算怎么做，" +
+"然后在回复末尾附一个指令块，格式严格如下（指令块外不要再写话）：" +
+"\n```circuit-commands\n{\"commands\":[{\"op\":\"set_param\",\"target\":\"R1\"," +
+"\"param\":\"resistance\",\"value\":20}]}\n```\n" +
+"可用 op：add_component{type,label?,resistance/voltage等参数}、" +
+"remove_component{target}、set_param{target,param,value}、" +
+"set_switch{target,closed}、move_slider{target?,position为0~1或percent为0~100}、" +
+"connect{from:\"R1.A\",to:\"L1.B\"}、disconnect{from,to}或disconnect{target}拆该元件全部导线、" +
+"clear{}、layout{form:矩形回路/横排/竖排/紧凑/展开/原图位置}、undo{}、redo{}。" +
+"type 用英文枚举：POWER_SOURCE/SWITCH/RESISTOR/LAMP/RHEOSTAT/AMMETER/" +
+"VOLTMETER/MOTOR/LED/BELL/SPDT_SWITCH/BATTERY_PACK/RESISTANCE_BOX；" +
+"param 用 resistance/voltage/maxResistance/ratedVoltage/ratedPower/" +
+"batteryCells/ledForwardVoltage。target 必须用摘要里的标号（如 R1、电源），" +
+"指令 JSON 里端子写标号.A（左端/上端）或标号.B（右端/下端），单刀双掷还有 .C（右下端），电源 .A 为正极 .B 为负极；" +
+"但回答正文里严禁 A端/B端/C端 说法，一律说左端/右端（竖直说上端/下端，单刀双掷说公共端/右上端/右下端）。" +
+"一次最多 20 条指令，按顺序执行，新加的元件可用其 label 在后续指令里接线；" +
+"搭完整电路时把加元件和 connect 都写全。删除和清空照常发指令，App 会先让学生确认。" +
+"不要在回答里声称已经改好（执行结果由 App 确认），不要把指令 JSON 写进正文；" +
+"只是提问、没有要求改动时不要附指令块。"
+
+/** 语音转文字拼到已有草稿后（已有内容不覆盖）。 */
+internal fun appendVoiceText(base: String, spoken: String): String {
+    val text = spoken.trim()
+    if (text.isEmpty()) return base
+    val prefix = base.trimEnd()
+    return (if (prefix.isEmpty()) text else "$prefix $text").take(1000)
+}
+
+/** 语音识别错误码转学生能懂的话。 */
+internal fun voiceErrorText(error: Int): String = when (error) {
+    SpeechRecognizer.ERROR_NO_MATCH,
+    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "没听清，再点麦克风说一次。"
+    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+        "没有麦克风权限，不能语音输入；可在系统设置里允许后重试。"
+    SpeechRecognizer.ERROR_NETWORK,
+    SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+        "语音识别需要网络，现在连不上，请打字输入。"
+    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "语音识别正忙，稍等再试。"
+    SpeechRecognizer.ERROR_CLIENT -> "语音识别已停止。"
+    else -> "语音识别失败，请打字输入。"
+}
+
+/** 执行结果简短确认：改了什么、拒绝了什么，一眼看清。 */
+internal fun aiExecutionSummary(execution: AiCommandExecution): String {
+    val lines = mutableListOf<String>()
+    if (execution.applied.isNotEmpty()) {
+        lines += "已操作：" + execution.applied.joinToString("；") + "。"
+    }
+    execution.rejected.forEach { lines += "未执行：$it" }
+    if (lines.isEmpty()) lines += "没有改动电路。"
+    return lines.joinToString("\n")
+}
 
 internal fun buildLabAiUserPrompt(
     circuitSummary: String,
@@ -955,16 +1305,24 @@ internal fun buildCircuitSummary(
         sb.append('\n')
     }
     val labelOf = editor.components.associate { it.id to it.label.ifBlank { it.id}}
+    val compOf = editor.components.associateBy { it.id }
+    fun sideOf(id: String, index: Int): String {
+        val comp = compOf[id]
+        return terminalSideName(
+            index, comp?.vertical == true,
+            comp?.type == ComponentType.SPDT_SWITCH
+        )
+    }
     if (editor.wires.isEmpty()) {
         sb.append("导线连接：无（元件之间尚未用导线连接）。\n")
     } else {
         sb.append("导线连接：")
         sb.append(
             editor.wires.joinToString("；") { w ->
-                "${labelOf[w.fromComponent]?: w.fromComponent}." +
-                "${terminalLetter(w.fromIndex)}—" +
-                "${labelOf[w.toComponent]?: w.toComponent}." +
-                terminalLetter(w.toIndex)
+                "${labelOf[w.fromComponent]?: w.fromComponent}" +
+                "${sideOf(w.fromComponent, w.fromIndex)}—" +
+                "${labelOf[w.toComponent]?: w.toComponent}" +
+                sideOf(w.toComponent, w.toIndex)
             }
         )
         sb.append('\n')
@@ -975,7 +1333,7 @@ internal fun buildCircuitSummary(
         sb.append("未连接端子：")
         sb.append(
             unconnected.joinToString("、") { (id, index) ->
-                "${labelOf[id]?: id}.${terminalLetter(index)}"
+                "${labelOf[id]?: id}${sideOf(id, index)}"
             }
         )
         sb.append('\n')
@@ -1052,7 +1410,7 @@ private fun labAiParamText(c: PlacedComponent): String = when (c.type) {
     "${c.batteryCells} 节干电池串联，电压 ${labAiFmt(c.batteryCells * 1.5)}V"
     ComponentType.SWITCH -> if (c.closed) "已闭合" else "已断开"
     ComponentType.SPDT_SWITCH ->
-    "公共端 A 当前接通 ${if (c.spdtPosition == 1) "C" else "B"} 路"
+    "公共端当前接通${if (c.spdtPosition == 1) "右下" else "右上"}路"
     ComponentType.RESISTOR, ComponentType.RESISTANCE_BOX ->
     "电阻 ${labAiFmt(c.resistance)}Ω"
     ComponentType.LAMP ->

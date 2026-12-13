@@ -386,7 +386,8 @@ class CircuitDiagnosticsTest {
         val c = circuit(
             power(),
             comp("S1", ComponentType.SWITCH, "pos", "n1", closed = false),
-            comp("A1", ComponentType.AMMETER, "n1", "gnd"),
+            // 电流表直接并联在电源两端 = 真故障（短路风险）
+            comp("A1", ComponentType.AMMETER, "pos", "gnd"),
             comp("R9", ComponentType.RESISTOR, "x1", "x2", resistance = 10.0)
         )
         val issues = CircuitDiagnostics.diagnose(c, engine.solve(c))

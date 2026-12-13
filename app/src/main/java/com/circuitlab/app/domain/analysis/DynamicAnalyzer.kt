@@ -20,7 +20,98 @@ import kotlin.math.abs
  *   → 接入电阻变化 → 总电阻变化 → 欧姆定律 I=U/R → 电流变化
  *   → 各元件电压 / 灯泡亮度变化 → 电表示数变化 → 故障判断。
  */
+/** 电路连接方式（画布标识用）。 */
+enum class CircuitTopology { NONE, INCOMPLETE, SERIES, PARALLEL, MIXED }
+
+/** 串并联标识：标题 + 一句易懂说明 + 并联组（标号列表）。 */
+data class TopologyInfo(
+    val kind: CircuitTopology,
+    val title: String,
+    val detail: String,
+    val parallelGroups: List<List<String>> = emptyList()
+)
+
 object DynamicAnalyzer {
+
+    /**
+     * 实时判断串联/并联/混联（V15 画布标识）：只看连接关系，
+     * 拓扑一变即重算。没接成回路时明确说还没接通，不硬判串并联；
+     * 搭建中必然的未闭合不报故障，只说明状态。
+     */
+    fun classifyTopology(circuit: Circuit): TopologyInfo {
+        val comps = circuit.components
+        val loads = comps.filter { it.type.isLoad }
+        val sources = comps.filter { it.type.isSource }
+        if (comps.isEmpty() || loads.isEmpty()) {
+            return TopologyInfo(
+                CircuitTopology.NONE, "还没搭电路",
+                "放上电源和用电器，再用导线连起来"
+            )
+        }
+        // 导通支路建图（电压表/断开开关视为断开，同 analyzeStructure 口径）
+        val conducting = comps.filter { it.effectiveResistance() != null }
+        val degree = HashMap<String, Int>()
+        val adjacency = HashMap<String, MutableSet<String>>()
+        for (c in conducting) {
+            val other = if (c.type == ComponentType.SPDT_SWITCH) {
+                c.spdtConnectedNode() ?: continue
+            } else c.nodeB
+            degree[c.nodeA] = (degree[c.nodeA] ?: 0) + 1
+            degree[other] = (degree[other] ?: 0) + 1
+            adjacency.getOrPut(c.nodeA) { mutableSetOf() } += other
+            adjacency.getOrPut(other) { mutableSetOf() } += c.nodeA
+        }
+        // 回路是否接通：电源两端经导通支路连通，且每个用电器两端都接了线
+        val source = sources.firstOrNull()
+        val loopClosed = source != null && run {
+            val seen = mutableSetOf(source.nodeA)
+            val queue = ArrayDeque(listOf(source.nodeA))
+            while (queue.isNotEmpty()) {
+                val node = queue.removeFirst()
+                for (next in adjacency[node].orEmpty()) {
+                    if (seen.add(next)) queue.addLast(next)
+                }
+            }
+            source.nodeB in seen
+        }
+        val danglingLoad = loads.any {
+            (degree[it.nodeA] ?: 0) < 2 || (degree[it.nodeB] ?: 0) < 2
+        }
+        if (source == null || !loopClosed || danglingLoad) {
+            return TopologyInfo(
+                CircuitTopology.INCOMPLETE, "还没接成回路",
+                if (source == null) "先放上电源，再把用电器连成一圈"
+                else "导线还没连成一圈，连通后这里会显示串联还是并联"
+            )
+        }
+        val branchNodes = degree.filterValues { it >= 3 }.keys
+        val parallelGroups = loads.groupBy { setOf(it.nodeA, it.nodeB) }
+            .values.filter { it.size >= 2 }
+        val groupLabels = parallelGroups.map { g -> g.map { name(it) } }
+        return when {
+            loads.size == 1 -> TopologyInfo(
+                CircuitTopology.SERIES, "串联电路",
+                "只有一个用电器，电流只有一条路，各处电流相等"
+            )
+            branchNodes.isEmpty() -> TopologyInfo(
+                CircuitTopology.SERIES, "串联电路",
+                "首尾相接，电流只有一条路，各处电流相等"
+            )
+            parallelGroups.isNotEmpty() &&
+                loads.all {
+                    setOf(it.nodeA, it.nodeB) == setOf(loads[0].nodeA, loads[0].nodeB)
+                } -> TopologyInfo(
+                CircuitTopology.PARALLEL, "并联电路",
+                "各支路两端电压相等，干路电流等于各支路之和",
+                groupLabels
+            )
+            else -> TopologyInfo(
+                CircuitTopology.MIXED, "混联电路",
+                "既有串联又有并联，先看并联部分再看串联部分",
+                groupLabels
+            )
+        }
+    }
 
     private const val EPS = 1e-9
 
@@ -304,7 +395,7 @@ object DynamicAnalyzer {
         }
         for (s in comps.filter { it.type == ComponentType.SPDT_SWITCH }) {
             lines += "${prefixedName(s, "单刀双掷开关")}公共端接通" +
-                "${if (s.spdtPosition == 1) "C" else "B"}路，另一路断开无电流。"
+                "${if (s.spdtPosition == 1) "右下" else "右上"}路，另一路断开无电流。"
         }
         for (led in comps.filter { it.type == ComponentType.LED }) {
             lines += "${prefixedName(led, "LED")}为单向导通元件（简化模型：" +
