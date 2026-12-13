@@ -26,7 +26,7 @@ import java.util.Locale
  * （排版需画布整理回写，撤销需历史栈），本文件只做纯逻辑校验与变换。
  */
 
-internal data class AiCircuitCommand(
+data class AiCircuitCommand(
     val op: String,
     val fields: Map<String, Any?>
 )
