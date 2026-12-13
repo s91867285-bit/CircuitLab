@@ -15,6 +15,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import com.circuitlab.app.ui.glass.liquidPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -417,12 +419,14 @@ private fun SubPageScaffold(title: String, onBack: () -> Unit, preview: @Composa
             verticalAlignment = Alignment.CenterVertically
         ) {
             // FlClash 式圆形返回钮（44dp 全圆，语义同「返回」）
+            val backPress = remember { MutableInteractionSource() }
             Box(
                 Modifier.size(Tokens.Touch.min)
+                    .liquidPress(backPress, pressedScaleX = 1.16f, pressedScaleY = 1.14f)
                     .clip(CircleShape)
                     .background(Tokens.Colors.SurfaceVariant)
                     .border(Tokens.Stroke.hairline, Tokens.Colors.Outline, CircleShape)
-                    .clickable { safeSettingsAction(onBack) },
+                    .clickable(interactionSource = backPress, indication = null) { safeSettingsAction(onBack) },
                 contentAlignment = Alignment.Center
             ) {
                 Text("‹", color = accent, style = MaterialTheme.typography.titleLarge)

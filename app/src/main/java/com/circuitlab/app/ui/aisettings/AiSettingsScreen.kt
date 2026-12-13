@@ -7,6 +7,8 @@ import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import com.circuitlab.app.ui.glass.liquidPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -442,7 +444,18 @@ private fun AiSettingsForm(
     ) {
         if (onBack != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onBack, modifier = Modifier.heightIn(min = 52.dp).widthIn(min = 88.dp)) { Text("‹ 返回", color = accent, style = MaterialTheme.typography.titleMedium) }
+                val backPress = remember { MutableInteractionSource() }
+                Box(
+                    Modifier.heightIn(min = 52.dp).widthIn(min = 88.dp)
+                        .liquidPress(backPress, pressedScaleX = 1.12f, pressedScaleY = 1.14f)
+                        .clip(RoundedCornerShape(Tokens.Radius.pill))
+                        .background(Tokens.Colors.SurfaceVariant)
+                        .border(1.dp, Tokens.Colors.Outline, RoundedCornerShape(Tokens.Radius.pill))
+                        .clickable(interactionSource = backPress, indication = null) { onBack() }
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) { Text("‹ 返回", color = accent, style = MaterialTheme.typography.titleMedium) }
+                Spacer(Modifier.size(10.dp))
                 Text("AI 设置", style = MaterialTheme.typography.titleLarge, color = LabColors.TextPrimary)
             }
         } else {

@@ -3,6 +3,8 @@ package com.circuitlab.app.ui.circuit
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import com.circuitlab.app.ui.glass.liquidPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -218,11 +220,14 @@ fun CircuitDiagnosticsPanel(
                 modifier = Modifier.weight(1f),
                 maxLines = 1
             )
+            val closePress = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .size(Tokens.Touch.min)
+                    .liquidPress(closePress, pressedScaleX = 1.16f, pressedScaleY = 1.14f)
                     .clip(CircleShape)
-                    .clickable(role = Role.Button) { onDismiss() }
+                    .background(Tokens.Colors.SurfaceVariant)
+                    .clickable(interactionSource = closePress, indication = null, role = Role.Button) { onDismiss() }
                     .semantics { contentDescription = "关闭电路检查面板" },
                 contentAlignment = Alignment.Center
             ) {

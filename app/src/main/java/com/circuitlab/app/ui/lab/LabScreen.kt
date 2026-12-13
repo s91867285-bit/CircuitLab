@@ -3499,13 +3499,7 @@ private fun CoachMarkOverlay(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
                 )
-                Text(
-                    "跳过",
-                    color = LabColors.TextSecondary,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.clickable { onSkip() }
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                )
+                LabChip("跳过") { onSkip() }
             }
             Text(
                 def.body,

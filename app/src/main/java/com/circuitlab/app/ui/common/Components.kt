@@ -371,7 +371,7 @@ fun CircularIconButton(
     val pressSource = remember { MutableInteractionSource() }
     Box(
         modifier.size(Tokens.Touch.min)
-            .liquidPress(pressSource, pressedScaleX = 1.06f, pressedScaleY = 1.06f)
+            .liquidPress(pressSource, pressedScaleX = 1.14f, pressedScaleY = 1.12f)
             .clip(CircleShape)
             .background(container)
             .border(Tokens.Stroke.hairline, CardBorder, CircleShape)

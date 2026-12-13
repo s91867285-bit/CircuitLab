@@ -11,6 +11,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import com.circuitlab.app.ui.glass.liquidPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -333,10 +335,14 @@ private fun ProblemReview(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            val backPress = remember { MutableInteractionSource() }
             Box(
                 Modifier.heightIn(min = Tokens.Touch.topBar).widthIn(min = 104.dp).zIndex(2f)
+                    .liquidPress(backPress, pressedScaleX = 1.10f, pressedScaleY = 1.14f)
                     .clip(RoundedCornerShape(Tokens.Radius.pill))
-                    .clickable { runCatching { onBack() } }
+                    .background(Tokens.Colors.SurfaceVariant)
+                    .border(1.dp, Tokens.Colors.Outline, RoundedCornerShape(Tokens.Radius.pill))
+                    .clickable(interactionSource = backPress, indication = null) { runCatching { onBack() } }
                     .padding(horizontal = 12.dp),
                 contentAlignment = Alignment.CenterStart
             ) { Text("‹ 返回列表", color = accent, style = MaterialTheme.typography.titleMedium) }

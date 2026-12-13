@@ -7,6 +7,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import com.circuitlab.app.ui.glass.liquidPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -144,12 +146,14 @@ fun AppTopBar(
     ) {
         if (onBack != null) {
             // FlClash 式圆形返回钮：全圆实色底 + 粗箭头，触控 44dp
+            val backPress = remember { MutableInteractionSource() }
             Box(
                 Modifier.size(Tokens.Touch.min)
+                    .liquidPress(backPress, pressedScaleX = 1.16f, pressedScaleY = 1.14f)
                     .clip(CircleShape)
                     .background(Tokens.Colors.SurfaceVariant)
                     .border(Tokens.Stroke.hairline, Tokens.Colors.Outline, CircleShape)
-                    .clickable(role = Role.Button) { runCatching { onBack() } }
+                    .clickable(interactionSource = backPress, indication = null, role = Role.Button) { runCatching { onBack() } }
                     .semantics { contentDescription = "返回" },
                 contentAlignment = Alignment.Center
             ) {

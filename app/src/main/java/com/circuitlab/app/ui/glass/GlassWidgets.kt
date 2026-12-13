@@ -131,7 +131,8 @@ fun GlassBottomBar(
             }
             view
         },
-        modifier = modifier,
+        // V22 整颗胶囊液态按压（退出键/五键/右下键统一反馈）
+        modifier = modifier.liquidTouchPress(),
         update = { view ->
             if (view is GlassCapsuleBar) {
                 // 改色即时刷新透镜/选中色（setter 内已 invalidate）

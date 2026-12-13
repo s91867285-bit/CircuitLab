@@ -22,6 +22,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import com.circuitlab.app.ui.glass.liquidPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -818,9 +819,13 @@ fun LabAiChatOverlay(
                         )
                     }
                     if (messages.isNotEmpty()) {
+                        val clearPress = remember { MutableInteractionSource() }
                         Box(
-                            Modifier.size(44.dp).clip(CircleShape)
-                            .clickable(enabled =!sending) {
+                            Modifier.size(44.dp)
+                            .liquidPress(clearPress, pressedScaleX = 1.16f, pressedScaleY = 1.14f)
+                            .clip(CircleShape)
+                            .background(Tokens.Colors.SurfaceVariant)
+                            .clickable(interactionSource = clearPress, indication = null, enabled =!sending) {
                                 messages.clear()
                             },
                             contentAlignment = Alignment.Center
@@ -833,9 +838,13 @@ fun LabAiChatOverlay(
                             )
                         }
                     }
+                    val closePress = remember { MutableInteractionSource() }
                     Box(
-                        Modifier.size(44.dp).clip(CircleShape)
-                        .clickable { onClose()},
+                        Modifier.size(44.dp)
+                        .liquidPress(closePress, pressedScaleX = 1.16f, pressedScaleY = 1.14f)
+                        .clip(CircleShape)
+                        .background(Tokens.Colors.SurfaceVariant)
+                        .clickable(interactionSource = closePress, indication = null) { onClose()},
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
