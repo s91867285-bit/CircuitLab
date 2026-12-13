@@ -95,6 +95,7 @@ import com.circuitlab.app.ui.common.LabSwitch
 import com.circuitlab.app.ui.common.PageTitle
 import com.circuitlab.app.ui.common.SectionTitle
 import com.circuitlab.app.ui.theme.LabColors
+import com.circuitlab.app.ui.theme.Tokens
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
