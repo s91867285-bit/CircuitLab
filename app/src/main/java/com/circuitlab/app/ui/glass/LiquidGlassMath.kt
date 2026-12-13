@@ -34,7 +34,7 @@ object LiquidGlassTuning {
     const val TINT_AMOUNT = 0.07f
 
     /** 滑块中心放大倍率。 */
-    const val MAGNIFY = 1.08f
+    const val MAGNIFY = 1.11f
 
     /** 滑块吸附弹簧刚度 k。 */
     const val SPRING_STIFFNESS = 380f
@@ -52,7 +52,7 @@ object LiquidGlassTuning {
     const val PRESS_RELEASE_DAMPING = 0.50f
 
     /** 速度形变上限：scaleX 最高 1.32（V18 拖动拉伸更明显）。 */
-    const val MAX_VELOCITY_STRETCH = 0.32f
+    const val MAX_VELOCITY_STRETCH = 0.26f
 
     /** 两端橡皮筋系数：越界部分只跟随 55%。 */
     const val RUBBER_BAND_FACTOR = 0.55f
@@ -203,7 +203,7 @@ object LiquidGlassMath {
         val base = dampingRatio.coerceIn(0.35f, 1f)
         val scale = clampedInertia(inertia)
         val adjusted = if (scale <= 1f) {
-            base + (1f - base) * (1f - scale) * 0.65f
+            base + (1f - base) * (1f - scale) * 0.38f
         } else {
             base - (scale - 1f) * 0.20f
         }

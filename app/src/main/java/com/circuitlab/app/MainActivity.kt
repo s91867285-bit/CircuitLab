@@ -9,7 +9,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.material3.MaterialTheme
@@ -55,6 +54,11 @@ import com.circuitlab.app.ui.editor.EditorState
 import com.circuitlab.app.ui.glass.AppSettings
 import com.circuitlab.app.ui.glass.GlassBottomBar
 import com.circuitlab.app.ui.glass.ThemeAccent
+import com.circuitlab.app.ui.glass.components.GlassSweepOverlay
+import com.circuitlab.app.ui.glass.components.GlassToast
+import com.circuitlab.app.ui.glass.components.GlassToastHost
+import com.circuitlab.app.ui.glass.engine.GlassMorphMath
+import com.circuitlab.app.ui.glass.engine.GlassSpringKind
 import com.circuitlab.app.ui.home.HomeEntry
 import com.circuitlab.app.ui.home.HomeScreen
 import com.circuitlab.app.ui.lab.LabScreen
@@ -69,6 +73,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlin.math.floor
+import com.circuitlab.app.ui.glass.components.glassSpring
 
 /**
  * 单 Activity + Compose；底部导航为英语助手移植的玻璃连体胶囊
@@ -579,7 +584,20 @@ private fun AppRoot() {
     Box(Modifier.fillMaxSize().background(LabColors.Background)) {
         // 一级页内容区统一留 100dp（悬浮胶囊高 68 + 上下各 16，FlClash 档）；
         // 实验室为二级页盖在上方（全高，含其玻璃操作栏），不占此区。
-        Box(Modifier.fillMaxSize().padding(bottom = 100.dp)) {
+        // Toast 出现时页面向底部一处微倾靠（视频 Toast 语义），
+        // 倾靠量只在 graphicsLayer 绘制期读，不逐帧重组。
+        Box(
+            Modifier.fillMaxSize().padding(bottom = 100.dp)
+                .graphicsLayer {
+                    val lean = GlassMorphMath.toastPageLean(
+                        GlassToast.leanProgress.value
+                    )
+                    // lean 为 0..0.006 的倾靠量：内容微缩并向底部靠
+                    scaleX = 1f - lean
+                    scaleY = 1f - lean
+                    translationY = lean * 3000f
+                }
+        ) {
             // 五页宿主：擦洗页对交叉 / 点按 fade-through / 保活隐藏
             PageHost(
                 tab = tab,
@@ -729,14 +747,28 @@ private fun AppRoot() {
             onSettleFinished = { onSettleFinished(it) },
             onScrubInterrupted = { onScrubInterrupted() }
         )
+        // Sweep 转场：点按切页与实验室进出时色彩波横扫（scrub 擦洗
+        // 期不叠加，避免与透镜 scrub 打架）；只绘制不拦截触摸。
+        if (!scrubActive) {
+            GlassSweepOverlay(progress = { tapProgress.floatValue })
+        }
+        GlassSweepOverlay(progress = { labProgress.value })
+        // 全局玻璃 Toast：底部居中，避开主胶囊（100dp）与实验室操作栏
+        GlassToastHost(
+            modifier = Modifier.align(Alignment.BottomCenter)
+                .padding(bottom = if (labMounted) 96.dp else 100.dp)
+                .zIndex(10f)
+        )
     }
 }
 
 /** 二级页进入弹簧：阻尼 0.72 弹性微过冲（FlClash 式），与玻璃抽屉弹性同级质感。 */
-private val SecondaryEnterSpring = spring<Float>(dampingRatio = 0.72f, stiffness = 300f)
+private val SecondaryEnterSpring: androidx.compose.animation.core.SpringSpec<Float>
+    get() = glassSpring(GlassSpringKind.PAGE_ENTER)
 
 /** 二级页退出弹簧：阻尼更高、收得利落，不拖泥带水。 */
-private val SecondaryExitSpring = spring<Float>(dampingRatio = 0.86f, stiffness = 380f)
+private val SecondaryExitSpring: androidx.compose.animation.core.SpringSpec<Float>
+    get() = glassSpring(GlassSpringKind.PAGE_EXIT)
 
 /**
  * 二级页统一弹性转场宿主（实验室/记录页共用，设置二级页同参数）：

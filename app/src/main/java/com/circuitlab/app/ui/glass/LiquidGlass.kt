@@ -1,5 +1,8 @@
 package com.circuitlab.app.ui.glass
 
+import com.circuitlab.app.ui.glass.engine.GlassEngine
+import com.circuitlab.app.ui.glass.engine.GlassRole
+import com.circuitlab.app.ui.glass.engine.GlassSpringKind
 import com.circuitlab.app.ui.perf.FrameRateManager
 
 import android.app.Activity
@@ -16,18 +19,22 @@ import java.util.WeakHashMap
 import kotlin.math.abs
 
 /**
- * 按压反馈（V7.0）：按下收缩、松手弹簧过冲回弹。刚度/阻尼读
- * 设置 glassSpringStiffness/glassSpringDamping（默认 380/0.72，
- * 过冲 <6%），非等比形变纵向阻尼比横向大 0.08，横纵回弹节奏
- * 不同步产生液态果冻感。纯 scale 变换，静止零动画零重绘，
- * 不消费触摸事件，点击照常触发。移除动画/省电时 120ms 线性
- * 无形变（只做等比缩放过渡）。玻璃栏见 [GlassCapsuleBar]。
+ * View 侧按压适配层（V23 收编）：按下膨胀（视频 Button「swells
+ * under the pointer」，旧版 0.94 收缩已废弃）、松手弹簧过冲回弹。
+ * 膨胀倍率与弹簧全部由单一 [GlassEngine] 按 [GlassRole] 派生，
+ * 本文件不再散调参。纯 scale 变换，静止零动画零重绘，不消费
+ * 触摸事件，点击松手立即触发。移除动画/省电时 120ms 线性。
+ * Compose 控件走 components/GlassPress，玻璃栏见 [GlassCapsuleBar]。
  */
-fun View.attachLiquidPress(pressedScale: Float = 0.94f) {
+fun View.attachLiquidPress(role: GlassRole = GlassRole.BUTTON) {
+    val recipe = GlassEngine.recipe(role)
     setOnTouchListener { view, event ->
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> view.springPressTo(pressedScale)
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> view.springPressTo(1f)
+            MotionEvent.ACTION_DOWN -> view.springPressTo(
+                recipe.pressScaleX, recipe.pressScaleY
+            )
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                view.springPressTo(1f, 1f)
         }
         false
     }
@@ -48,7 +55,8 @@ private fun applyToButtons(view: View) {
 
 /** 单个 View 的按压弹簧状态（横纵独立速度，非等比形变）。 */
 private class PressSpringState {
-    var target = 1f
+    var targetX = 1f
+    var targetY = 1f
     var velocityX = 0f
     var velocityY = 0f
     var running = false
@@ -64,20 +72,21 @@ private class PressSpringState {
 private val pressSprings = WeakHashMap<View, PressSpringState>()
 
 /**
- * 把 View 的 scaleX/scaleY 以液态弹簧趋向 [target]（按下 <1 收缩、
+ * 把 View 的 scaleX/scaleY 以液态弹簧趋向目标（按下 >1 膨胀、
  * 松手 1.0 过冲回弹）。帧循环只在弹簧未落定时运行，落定即停，
  * 静止零重绘；View detach 时停循环并复位，避免残留缩放。
  */
-fun View.springPressTo(target: Float) {
+fun View.springPressTo(targetX: Float, targetY: Float = targetX) {
     animate().cancel()
     val state = pressSprings.getOrPut(this) { PressSpringState() }
-    state.target = target
+    state.targetX = targetX
+    state.targetY = targetY
     if (reducedMotionEnabled() || powerSaveEnabled()) {
         // 移除动画/省电：120ms 线性等比过渡，无弹簧形变
         state.running = false
         state.velocityX = 0f
         state.velocityY = 0f
-        animate().scaleX(target).scaleY(target)
+        animate().scaleX(targetX).scaleY(targetY)
             .setDuration(120L).setInterpolator(LinearInterpolator()).start()
         return
     }
@@ -113,30 +122,38 @@ private fun stepPressSpring(view: View, state: PressSpringState, frameNanos: Lon
     }
     state.lastFrameNanos = frameNanos
     val settings = AppSettings.current
+    val pressing = state.targetX > 1f || state.targetY > 1f
+    val specX = GlassEngine.spring(
+        if (pressing) GlassSpringKind.PRESS_IN else GlassSpringKind.PRESS_OUT,
+        settings
+    )
+    val specY = GlassEngine.springY(
+        if (pressing) GlassSpringKind.PRESS_IN else GlassSpringKind.PRESS_OUT,
+        settings
+    )
     LiquidGlassMath.springStep(
-        view.scaleX, state.velocityX, state.target,
-        settings.glassSpringStiffness, settings.glassSpringDamping,
+        view.scaleX, state.velocityX, state.targetX,
+        specX.stiffness, specX.dampingRatio,
         dtSec, state.out
     )
     view.scaleX = state.out[0]
     state.velocityX = state.out[1]
     LiquidGlassMath.springStep(
-        view.scaleY, state.velocityY, state.target,
-        settings.glassSpringStiffness,
-        (settings.glassSpringDamping + 0.08f).coerceAtMost(1f),
+        view.scaleY, state.velocityY, state.targetY,
+        specY.stiffness, specY.dampingRatio,
         dtSec, state.out
     )
     view.scaleY = state.out[0]
     state.velocityY = state.out[1]
-    val settled = abs(view.scaleX - state.target) < 0.001f &&
-        abs(view.scaleY - state.target) < 0.001f &&
+    val settled = abs(view.scaleX - state.targetX) < 0.001f &&
+        abs(view.scaleY - state.targetY) < 0.001f &&
         abs(state.velocityX) < 0.01f && abs(state.velocityY) < 0.01f
     if (settled) {
         state.running = false
         state.velocityX = 0f
         state.velocityY = 0f
-        view.scaleX = state.target
-        view.scaleY = state.target
+        view.scaleX = state.targetX
+        view.scaleY = state.targetY
         return
     }
     Choreographer.getInstance().postFrameCallback { nextNanos ->

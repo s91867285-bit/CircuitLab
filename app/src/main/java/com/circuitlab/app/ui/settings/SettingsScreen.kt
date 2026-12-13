@@ -6,7 +6,6 @@ import android.content.Context
 import android.graphics.Color as AndroidColor
 import android.util.Log
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -16,7 +15,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import com.circuitlab.app.ui.glass.liquidPress
+import com.circuitlab.app.ui.glass.components.GlassButton
+import com.circuitlab.app.ui.glass.components.liquidPress
+import com.circuitlab.app.ui.glass.engine.GlassRole
+import com.circuitlab.app.ui.glass.engine.GlassSpringKind
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -41,7 +43,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
@@ -64,6 +65,11 @@ import kotlin.math.sin
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -96,6 +102,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.circuitlab.app.ui.glass.components.glassSpring
+import com.circuitlab.app.ui.glass.components.liquidClickable
 
 /** 设置选项动作统一防崩：单选项异常只记录，不带崩设置页。 */
 private fun safeSettingsAction(block: () -> Unit) {
@@ -129,10 +137,10 @@ fun SettingsScreen(
         transitionSpec = {
             // 统一二级页弹性：进入弹簧微过冲、退出弹簧收得利落；
             // 位移与淡入同弹簧参数，内容随页面错峰感由位移差形成
-            val enter = spring<Float>(dampingRatio = 0.72f, stiffness = 300f)
-            val exit = spring<Float>(dampingRatio = 0.86f, stiffness = 380f)
-            val enterOffset = spring<IntOffset>(dampingRatio = 0.72f, stiffness = 300f)
-            val exitOffset = spring<IntOffset>(dampingRatio = 0.86f, stiffness = 380f)
+            val enter = glassSpring<Float>(GlassSpringKind.PAGE_ENTER)
+            val exit = glassSpring<Float>(GlassSpringKind.PAGE_EXIT)
+            val enterOffset = glassSpring<IntOffset>(GlassSpringKind.PAGE_ENTER)
+            val exitOffset = glassSpring<IntOffset>(GlassSpringKind.PAGE_EXIT)
             if (targetState != 0) {
                 (slideInHorizontally(enterOffset) { it / 5 } + fadeIn(enter)) togetherWith
                     (slideOutHorizontally(exitOffset) { -it / 8 } + fadeOut(exit))
@@ -174,7 +182,7 @@ private fun SettingsHome(
     Column(
         Modifier.fillMaxSize().statusBarsPadding().verticalScroll(scrollState)
             .padding(horizontal = Tokens.Spacing.page, vertical = Tokens.Spacing.lg),
-        verticalArrangement = Arrangement.spacedBy(Tokens.Spacing.lg)
+        verticalArrangement = Arrangement.spacedBy(Tokens.Spacing.card)
     ) {
         PageTitle("我的", "学习、AI、外观与数据")
 
@@ -219,15 +227,16 @@ private fun SettingsHome(
                 Text("关于", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
                 Spacer(Modifier.height(Tokens.Spacing.xs))
                 Text(
-                    "电路实验室 V5 · 九年级物理电路学习工具",
+                    "电路实验室 V23 · 九年级物理电路学习工具",
                     style = MaterialTheme.typography.bodyMedium,
                     color = LabColors.TextSecondary,
                     maxLines = 2
                 )
-                TextButton(
-                    onClick = { safeSettingsAction { AppSettings.resetAll() } },
-                    modifier = Modifier.heightIn(min = Tokens.Touch.min)
-                ) { Text("全部恢复默认", color = LabColors.Danger) }
+                GlassButton(
+                    text = "全部恢复默认",
+                    contentColor = LabColors.Danger,
+                    onClick = { safeSettingsAction { AppSettings.resetAll() } }
+                )
             }
         }
         Spacer(Modifier.height(Tokens.Spacing.sm))
@@ -285,10 +294,12 @@ private fun AiSummarySection(accent: Color, onOpenAiSettings: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall, color = LabColors.TextTertiary,
                 maxLines = 2
             )
-            TextButton(
-                onClick = { safeSettingsAction(onOpenAiSettings) },
-                modifier = Modifier.heightIn(min = Tokens.Touch.comfortable)
-            ) { Text("打开 AI 设置 ›", color = accent, style = MaterialTheme.typography.titleMedium) }
+            GlassButton(
+                text = "打开 AI 设置 ›",
+                containerColor = accent,
+                contentColor = Tokens.Colors.Background,
+                onClick = { safeSettingsAction(onOpenAiSettings) }
+            )
         }
     }
 }
@@ -322,8 +333,9 @@ private fun CrashLogCard() {
                 if (hasLog) "检测到上次崩溃，可查看或复制日志发送给开发者排查" else "无崩溃日志",
                 style = MaterialTheme.typography.bodyMedium, color = LabColors.TextSecondary
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(
+            Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Spacing.sm)) {
+                GlassButton(
+                    text = if (expanded) "收起" else "查看",
                     enabled = hasLog,
                     onClick = {
                         if (expanded) {
@@ -339,8 +351,9 @@ private fun CrashLogCard() {
                             }
                         }
                     }
-                ) { Text(if (expanded) "收起" else "查看") }
-                TextButton(
+                )
+                GlassButton(
+                    text = "复制",
                     enabled = hasLog,
                     onClick = {
                         scope.launch {
@@ -364,8 +377,10 @@ private fun CrashLogCard() {
                             }
                         }
                     }
-                ) { Text("复制") }
-                TextButton(
+                )
+                GlassButton(
+                    text = "清空",
+                    contentColor = LabColors.Danger,
                     enabled = hasLog,
                     onClick = {
                         scope.launch {
@@ -378,7 +393,7 @@ private fun CrashLogCard() {
                             refresh++
                         }
                     }
-                ) { Text("清空", color = LabColors.Danger) }
+                )
             }
             status?.let {
                 Text(it, style = MaterialTheme.typography.labelMedium, color = LabColors.TextTertiary)
@@ -422,17 +437,23 @@ private fun SubPageScaffold(title: String, onBack: () -> Unit, preview: @Composa
             val backPress = remember { MutableInteractionSource() }
             Box(
                 Modifier.size(Tokens.Touch.min)
-                    .liquidPress(backPress, pressedScaleX = 1.16f, pressedScaleY = 1.14f)
+                    .liquidPress(backPress, GlassRole.ICON_BUTTON)
                     .clip(CircleShape)
                     .background(Tokens.Colors.SurfaceVariant)
                     .border(Tokens.Stroke.hairline, Tokens.Colors.Outline, CircleShape)
-                    .clickable(interactionSource = backPress, indication = null) { safeSettingsAction(onBack) },
+                    .clickable(interactionSource = backPress, indication = null, role = Role.Button) { safeSettingsAction(onBack) }
+                    .semantics { contentDescription = "返回" },
                 contentAlignment = Alignment.Center
             ) {
                 Text("‹", color = accent, style = MaterialTheme.typography.titleLarge)
             }
             Spacer(Modifier.width(Tokens.Spacing.md))
-            Text(title, style = MaterialTheme.typography.titleLarge, color = LabColors.TextPrimary)
+            Text(
+                title, style = MaterialTheme.typography.titleLarge,
+                color = LabColors.TextPrimary, maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
         }
         // 常驻预览：约 35% 高，固定不滚动
         Box(Modifier.fillMaxWidth().fillMaxHeight(0.35f)) { preview() }
@@ -441,7 +462,7 @@ private fun SubPageScaffold(title: String, onBack: () -> Unit, preview: @Composa
         ScrollHighRefresh { scrollState.isScrollInProgress }
         Column(
             Modifier.weight(1f).verticalScroll(scrollState),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(Tokens.Spacing.card)
         ) {
             content()
             Spacer(Modifier.height(90.dp))
@@ -480,17 +501,19 @@ private fun AppearancePreview() {
         Column(verticalArrangement = Arrangement.Center, modifier = Modifier.fillMaxSize()) {
             Text("外观预览（常驻）", style = MaterialTheme.typography.labelMedium, color = LabColors.TextTertiary)
             Spacer(Modifier.height(10.dp))
-            Box(
-                Modifier.clip(RoundedCornerShape(Tokens.Radius.pill)).background(accent)
-                    .padding(horizontal = 22.dp, vertical = 12.dp)
-            ) { Text("主要按钮", color = Color(ThemeAccent.paletteFor(accentColor).onAccent)) }
+            GlassButton(
+                text = "主要按钮",
+                onClick = {},
+                containerColor = accent,
+                contentColor = Color(ThemeAccent.paletteFor(accentColor).onAccent)
+            )
             Spacer(Modifier.height(12.dp))
             Text("主题色文字示例", color = accent, style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
             // key(accentColor)：GlassSeekBar onDraw 读 ThemeAccent.current，
             // 但改色无人 invalidate 它；重建 AndroidView 强制按新色重绘填充。
             key(accentColor) {
-                GlassSlider(0.6f, 0f..1f, {}, Modifier.fillMaxWidth().height(42.dp))
+                GlassSlider(0.6f, 0f..1f, {}, Modifier.fillMaxWidth().height(Tokens.Touch.min))
             }
         }
     }
@@ -540,7 +563,15 @@ private fun PresetGrid() {
                 val selected = accentColor == preset.color
                 Box(
                     Modifier.size(Tokens.Touch.min)
-                        .clickable { safeSettingsAction { AppSettings.update { it.copy(accentColor = preset.color) } } },
+                        .liquidClickable(GlassRole.ICON_BUTTON) {
+                            safeSettingsAction {
+                                AppSettings.update { it.copy(accentColor = preset.color) }
+                            }
+                        }
+                        .semantics {
+                            contentDescription = "主题色：${preset.name}"
+                            selected = selected
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
@@ -627,9 +658,14 @@ private fun GlassParamList() {
                     "设备性能受限（内存不足、省电模式、发热或帧率不稳定），建议切换至简化效果以提升流畅度。",
                     style = MaterialTheme.typography.bodyMedium, color = LabColors.TextSecondary
                 )
-                TextButton(onClick = {
-                    safeSettingsAction { AppSettings.update { it.copy(glassMode = 2) } }
-                }) { Text("切换至简化效果", color = accent) }
+                GlassButton(
+                    text = "切换至简化效果",
+                    containerColor = accent,
+                    contentColor = Tokens.Colors.Background,
+                    onClick = {
+                        safeSettingsAction { AppSettings.update { it.copy(glassMode = 2) } }
+                    }
+                )
             }
         }
     }
@@ -638,9 +674,15 @@ private fun GlassParamList() {
             listOf("自动", "完整", "简化", "关闭").forEachIndexed { i, label ->
                 val selected = settings.glassMode == i
                 Box(
-                    Modifier.weight(1f).heightIn(min = Tokens.Touch.min).clip(RoundedCornerShape(Tokens.Radius.pill))
+                    Modifier.weight(1f).heightIn(min = Tokens.Touch.min)
+                        .liquidClickable(GlassRole.CHIP) {
+                            safeSettingsAction {
+                                AppSettings.update { it.copy(glassMode = i) }
+                            }
+                        }
+                        .semantics { this.selected = selected }
+                        .clip(RoundedCornerShape(Tokens.Radius.pill))
                         .background(if (selected) accent else LabColors.SurfaceVariant)
-                        .clickable { safeSettingsAction { AppSettings.update { it.copy(glassMode = i) } } }
                         .padding(vertical = 10.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -676,7 +718,11 @@ private fun GlassParamList() {
     GlassParam("滑块大小", settings.glassLensSize, RangeLensSize, "%.0f%%", accent, onLensSize)
     GlassParam("滑块圆角", settings.glassLensCorner, RangeLensCorner, "%.0f%%", accent, onLensCorner)
     GlassCard(Modifier.fillMaxWidth(), accentBorder = accent) {
-        TextButton(onClick = { safeSettingsAction { AppSettings.resetGlass() } }) { Text("玻璃效果恢复默认", color = LabColors.Danger) }
+        GlassButton(
+            text = "玻璃效果恢复默认",
+            contentColor = LabColors.Danger,
+            onClick = { safeSettingsAction { AppSettings.resetGlass() } }
+        )
     }
 }
 
@@ -718,7 +764,7 @@ private fun ThrottledSlider(
             lastCommitMs = now
             safeSettingsAction { onCommit(v) }
         }
-    }, Modifier.fillMaxWidth().height(42.dp))
+    }, Modifier.fillMaxWidth().height(Tokens.Touch.min))
     }
 }
 
@@ -859,11 +905,12 @@ private fun AnimationPerformancePage(onBack: () -> Unit) {
                         frameState.manualFps == tier
                     Box(
                         Modifier.heightIn(min = Tokens.Touch.min)
-                            .clip(RoundedCornerShape(Tokens.Radius.pill))
-                            .background(if (selected) accent else LabColors.SurfaceVariant)
-                            .clickable {
+                            .liquidClickable(GlassRole.CHIP) {
                                 safeSettingsAction { FrameRateManager.setManualFps(tier) }
                             }
+                            .semantics { this.selected = selected }
+                            .clip(RoundedCornerShape(Tokens.Radius.pill))
+                            .background(if (selected) accent else LabColors.SurfaceVariant)
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -894,7 +941,7 @@ private fun AnimationPerformancePage(onBack: () -> Unit) {
                         .coerceIn(FrameRatePolicy.MIN_FPS.toFloat(), sliderMax.toFloat()),
                     valueRange = FrameRatePolicy.MIN_FPS.toFloat()..sliderMax.toFloat(),
                     onValueChange = { dragFps = it },
-                    modifier = Modifier.fillMaxWidth().height(42.dp)
+                    modifier = Modifier.fillMaxWidth().height(Tokens.Touch.min)
                 )
                 Row(
                     Modifier.fillMaxWidth(),

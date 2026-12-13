@@ -21,6 +21,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -44,14 +46,9 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -94,6 +91,16 @@ import com.circuitlab.app.ui.common.GlassCard
 import com.circuitlab.app.ui.common.LabSwitch
 import com.circuitlab.app.ui.common.PageTitle
 import com.circuitlab.app.ui.common.SectionTitle
+import com.circuitlab.app.ui.common.rememberAccentColor
+import com.circuitlab.app.ui.glass.components.GlassButton
+import com.circuitlab.app.ui.glass.components.GlassCheckbox
+import com.circuitlab.app.ui.glass.components.GlassChip
+import com.circuitlab.app.ui.glass.components.GlassIconButton
+import com.circuitlab.app.ui.glass.components.GlassTextInput
+import com.circuitlab.app.ui.glass.components.GlassToast
+import com.circuitlab.app.ui.glass.components.glassSurface
+import com.circuitlab.app.ui.glass.engine.GlassRole
+import com.circuitlab.app.ui.glass.engine.GlassSpringKind
 import com.circuitlab.app.ui.theme.LabColors
 import com.circuitlab.app.ui.theme.Tokens
 import kotlin.math.abs
@@ -102,6 +109,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.circuitlab.app.ui.glass.components.glassSpring
+import com.circuitlab.app.ui.glass.components.liquidClickable
 
 /**
  * 题目分析页 V5：步骤条（导入→确认→电路→讲解）+ 空状态主次按钮 +
@@ -148,23 +157,17 @@ fun AnalysisScreen(
     // 电路问题面板点条目定位时整组高亮的元件（短路通路等），电路变化即清
     var diagnosticHighlightIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var status by remember { mutableStateOf("") }
+    val accent = rememberAccentColor()
     var busy by remember { mutableStateOf(false) }
-    var snackText by remember { mutableStateOf<String?>(null) }
     // AI 解析失败的常驻错误卡（Snackbar 3 秒消失，换模型引导必须留得住）
     var parseError by remember { mutableStateOf<String?>(null) }
     // 全分辨率拍照的目标 Uri（MediaStore），回调时取用
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
-    var snackTick by remember { mutableIntStateOf(0) }
 
     fun showSnack(text: String) {
-        snackText = text
-        snackTick++
+        // 玻璃 Toast 升起提示（引擎组件层），状态行同步保留
+        GlassToast.show(text)
         status = text
-    }
-    LaunchedEffect(snackTick) {
-        if (snackTick == 0) return@LaunchedEffect
-        delay(3400)
-        snackText = null
     }
 
     /** 切换识别方式：清旧 recognition/parseError（及由其得出的电路/讲解），保留图片可重新识别。 */
@@ -508,16 +511,20 @@ fun AnalysisScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = LabColors.TextSecondary
                         )
-                        Button(
+                        GlassButton(
+                            text = "拍照分析",
+                            containerColor = accent,
+                            contentColor = Tokens.Colors.Background,
                             onClick = { launchCamera() },
                             enabled = !busy,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
-                        ) { Text("拍照分析") }
+                        )
                         Row(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            OutlinedButton(
+                            GlassButton(
+                                text = "相册选图",
                                 onClick = {
                                     runCatching { albumLauncher.launch("image/*") }
                                         .onFailure {
@@ -528,22 +535,26 @@ fun AnalysisScreen(
                                 },
                                 enabled = !busy,
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                            ) { Text("相册选图") }
-                            OutlinedButton(
+                            )
+                            GlassButton(
+                                text = "示例题（无需联网）",
                                 onClick = { loadOfflineExample() },
                                 enabled = !busy,
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                            ) { Text("示例题（无需联网）") }
+                            )
                         }
                     }
                 }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(
+                    GlassButton(
+                        text = "拍照",
                         onClick = { launchCamera() },
-                        enabled = !busy
-                    ) { Text("拍照") }
-                    OutlinedButton(
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f)
+                    )
+                    GlassButton(
+                        text = "相册选图",
                         onClick = {
                             runCatching { albumLauncher.launch("image/*") }
                                 .onFailure {
@@ -552,12 +563,15 @@ fun AnalysisScreen(
                                     )
                                 }
                         },
-                        enabled = !busy
-                    ) { Text("相册选图") }
-                    TextButton(
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f)
+                    )
+                    GlassButton(
+                        text = "示例题",
                         onClick = { loadOfflineExample() },
-                        enabled = !busy
-                    ) { Text("示例题") }
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
 
@@ -589,14 +603,18 @@ fun AnalysisScreen(
                         }
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            OutlinedButton(
+                            GlassButton(
+                                text = "向左旋转90°",
                                 onClick = { manualRotate(270) },
-                                enabled = !busy
-                            ) { Text("向左旋转90°") }
-                            OutlinedButton(
+                                enabled = !busy,
+                                modifier = Modifier.weight(1f)
+                            )
+                            GlassButton(
+                                text = "向右旋转90°",
                                 onClick = { manualRotate(90) },
-                                enabled = !busy
-                            ) { Text("向右旋转90°") }
+                                enabled = !busy,
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
                 }
@@ -624,18 +642,26 @@ fun AnalysisScreen(
                 }
             }
             if (isProblemMode) {
-                OutlinedTextField(
+                GlassTextInput(
+                    label = "题目（可修正识别错误）",
                     value = problemText,
                     onValueChange = { problemText = it },
-                    label = { Text("题目（可修正识别错误）") },
-                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = false,
                     minLines = 2
                 )
             }
 
-            Button(
+            GlassButton(
+                text = when {
+                    busy -> "识别中…"
+                    isProblemMode -> "AI 识别题目与电路（图片将发送给 AI 服务）"
+                    else -> "AI 识别电路图（图片将发送给 AI 服务）"
+                },
+                containerColor = accent,
+                contentColor = Tokens.Colors.Background,
+                modifier = Modifier.fillMaxWidth(),
                 onClick = {
-                    val img = bitmap ?: return@Button
+                    val img = bitmap ?: return@GlassButton
                     val modeAtStart = recognitionMode
                     scope.launch {
                         busy = true
@@ -695,15 +721,7 @@ fun AnalysisScreen(
                     }
                 },
                 enabled = bitmap != null && !busy
-            ) {
-                Text(
-                    when {
-                        busy -> "识别中…"
-                        isProblemMode -> "AI 识别题目与电路（图片将发送给 AI 服务）"
-                        else -> "AI 识别电路图（图片将发送给 AI 服务）"
-                    }
-                )
-            }
+            )
 
             parseError?.let { err ->
                 GlassCard(Modifier.fillMaxWidth()) {
@@ -722,14 +740,20 @@ fun AnalysisScreen(
                         )
                         Spacer(Modifier.height(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            OutlinedButton(
+                            GlassButton(
+                                text = "手动搭建电路",
                                 onClick = {
                                     onEditCircuit(
                                         circuit ?: Circuit(emptyList(), emptyList(), "gnd")
                                     )
-                                }
-                            ) { Text("手动搭建电路") }
-                            TextButton(onClick = { parseError = null }) { Text("确定") }
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            GlassButton(
+                                text = "确定",
+                                onClick = { parseError = null },
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
                 }
@@ -873,7 +897,9 @@ fun AnalysisScreen(
                                 }
                             )
                             if (!uncertainConfirmed && verifyCircuit != null) {
-                                Button(onClick = {
+                                GlassButton(
+                                    text = "已核对，无误",
+                                    onClick = {
                                     circuit = circuit?.let { c ->
                                         c.copy(
                                             components = c.components.map {
@@ -883,7 +909,8 @@ fun AnalysisScreen(
                                     }
                                     uncertainConfirmed = true
                                     showSnack("核对完成，可生成讲解。")
-                                }) { Text("已核对，无误") }
+                                }
+                                )
                             }
                         }
                     }
@@ -942,9 +969,10 @@ fun AnalysisScreen(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedButton(onClick = { onEditCircuit(cur) }) {
-                        Text("手动编辑电路")
-                    }
+                    GlassButton(
+                        text = "手动编辑电路",
+                        onClick = { onEditCircuit(cur) }
+                    )
                 }
                 ComponentQuickEdit(
                     circuit = cur,
@@ -963,14 +991,18 @@ fun AnalysisScreen(
                     "AI 识别、手动搭建或打开示例题后，这里将显示交互电路图。"
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedButton(
+                    GlassButton(
+                        text = "手动搭建电路",
                         onClick = {
                             onEditCircuit(Circuit(emptyList(), emptyList(), "gnd"))
-                        }
-                    ) { Text("手动搭建电路") }
-                    OutlinedButton(onClick = { loadOfflineExample() }) {
-                        Text("打开示例题（无需联网）")
-                    }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    GlassButton(
+                        text = "打开示例题（无需联网）",
+                        onClick = { loadOfflineExample() },
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
 
@@ -982,10 +1014,13 @@ fun AnalysisScreen(
                     "讲解该电路的连接与各元件电压、电流；数值以本地计算为准"
                 }
             )
-            Button(
+            GlassButton(
+                text = if (isProblemMode) "生成六步讲解" else "生成电路讲解",
+                containerColor = accent,
+                contentColor = Tokens.Colors.Background,
                 onClick = {
-                    val c = circuit ?: return@Button
-                    val s = solution ?: return@Button
+                    val c = circuit ?: return@GlassButton
+                    val s = solution ?: return@GlassButton
                     scope.launch {
                         busy = true
                         try {
@@ -1024,19 +1059,22 @@ fun AnalysisScreen(
                     }
                 },
                 enabled = circuit != null && uncertainConfirmed && !busy
-            ) { Text(if (isProblemMode) "生成六步讲解" else "生成电路讲解") }
+            )
             if (circuit != null && !uncertainConfirmed) {
                 Text(
                     "请先核对识别不确定的元件，再生成讲解，避免讲解错误。",
                     color = LabColors.Danger, style = MaterialTheme.typography.bodyMedium
                 )
-                OutlinedButton(onClick = {
+                GlassButton(
+                    text = "已核对，无误",
+                    onClick = {
                     circuit = circuit?.let { c ->
                         c.copy(components = c.components.map { it.copy(confidence = 1.0) })
                     }
                     uncertainConfirmed = true
                     showSnack("核对完成，可生成分步讲解。")
-                }) { Text("已核对，无误") }
+                }
+                )
             }
 
             if (steps.isNotEmpty()) {
@@ -1064,72 +1102,68 @@ fun AnalysisScreen(
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = {
-                        playing = false; stepIndex = (stepIndex - 1).coerceAtLeast(0)
-                    }) { Icon(Icons.Filled.SkipPrevious, "上一步", tint = LabColors.TextPrimary) }
-                    IconButton(onClick = {
-                        if (!playing && stepIndex >= steps.lastIndex) stepIndex = 0
-                        playing = !playing
-                    }) {
-                        Icon(
-                            if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            if (playing) "暂停" else "播放",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    IconButton(onClick = {
-                        playing = false
-                        stepIndex = (stepIndex + 1).coerceAtMost(steps.lastIndex)
-                    }) { Icon(Icons.Filled.SkipNext, "下一步", tint = LabColors.TextPrimary) }
-                    IconButton(onClick = { stepIndex = 0; playing = true }) {
-                        Icon(Icons.Filled.Replay, "重新播放", tint = LabColors.TextPrimary)
-                    }
+                    GlassIconButton(
+                        icon = Icons.Filled.SkipPrevious,
+                        contentDescription = "上一步",
+                        tint = LabColors.TextPrimary,
+                        onClick = {
+                            playing = false
+                            stepIndex = (stepIndex - 1).coerceAtLeast(0)
+                        }
+                    )
+                    GlassIconButton(
+                        icon = if (playing) Icons.Filled.Pause
+                        else Icons.Filled.PlayArrow,
+                        contentDescription = if (playing) "暂停" else "播放",
+                        tint = accent,
+                        onClick = {
+                            if (!playing && stepIndex >= steps.lastIndex) stepIndex = 0
+                            playing = !playing
+                        }
+                    )
+                    GlassIconButton(
+                        icon = Icons.Filled.SkipNext,
+                        contentDescription = "下一步",
+                        tint = LabColors.TextPrimary,
+                        onClick = {
+                            playing = false
+                            stepIndex = (stepIndex + 1).coerceAtMost(steps.lastIndex)
+                        }
+                    )
+                    GlassIconButton(
+                        icon = Icons.Filled.Replay,
+                        contentDescription = "重新播放",
+                        tint = LabColors.TextPrimary,
+                        onClick = { stepIndex = 0; playing = true }
+                    )
                 }
             }
 
             val saveTitle = if (isProblemMode) titleOf(problemText) else "电路图分析"
             val saveText = if (isProblemMode) problemText else ""
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(
+                GlassButton(
+                    modifier = Modifier.weight(1f),
+                    text = "保存历史",
                     onClick = {
                         onSaveHistory(saveTitle, saveText, circuit, steps)
                         showSnack("已保存到历史题目。")
                     },
                     enabled = circuit != null || saveText.isNotBlank()
-                ) { Text("保存历史") }
-                OutlinedButton(
+                )
+                GlassButton(
+                    modifier = Modifier.weight(1f),
+                    text = "收藏",
                     onClick = {
                         onFavorite(saveTitle, saveText, circuit, steps)
                         showSnack("已加入错题收藏。")
                     },
                     enabled = circuit != null || saveText.isNotBlank()
-                ) { Text("收藏") }
+                )
             }
             Spacer(Modifier.height(24.dp))
         }
 
-        // Snackbar（底部浮层，自动消失）
-        AnimatedVisibility(
-            visible = snackText != null,
-            enter = slideInVertically(tween(240)) { it / 2 } + fadeIn(tween(180)),
-            exit = fadeOut(tween(200)),
-            modifier = Modifier.align(Alignment.BottomCenter)
-                .padding(horizontal = 16.dp, vertical = 18.dp)
-        ) {
-            val shape = RoundedCornerShape(Tokens.Radius.lg)
-            Box(
-                Modifier.clip(shape)
-                    .background(Color(0xFF1E2A44).copy(alpha = 0.97f))
-                    .border(1.dp, Color.White.copy(alpha = 0.16f), shape)
-                    .padding(horizontal = 14.dp, vertical = 11.dp)
-            ) {
-                Text(
-                    snackText ?: "",
-                    color = LabColors.TextPrimary,
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            }
-        }
     }
 }
 
@@ -1152,7 +1186,7 @@ private fun StepBar(stage: Int) {
                         .background(
                             when {
                                 done -> LabColors.Primary.copy(alpha = 0.25f)
-                                current -> Color(0xFF38BDF8).copy(alpha = 0.25f)
+                                current -> Tokens.Colors.Selected.copy(alpha = 0.25f)
                                 else -> Color.White.copy(alpha = 0.06f)
                             }
                         )
@@ -1160,7 +1194,7 @@ private fun StepBar(stage: Int) {
                             1.5.dp,
                             when {
                                 done -> LabColors.Primary
-                                current -> Color(0xFF38BDF8)
+                                current -> Tokens.Colors.Selected
                                 else -> Color.White.copy(alpha = 0.18f)
                             },
                             CircleShape
@@ -1175,7 +1209,7 @@ private fun StepBar(stage: Int) {
                     } else {
                         Text(
                             "${i + 1}",
-                            color = if (current) Color(0xFF38BDF8) else LabColors.TextTertiary,
+                            color = if (current) Tokens.Colors.Selected else LabColors.TextTertiary,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -1196,7 +1230,7 @@ private fun StepBar(stage: Int) {
                     Modifier.weight(1f).padding(horizontal = 6.dp)
                         .padding(bottom = 20.dp)
                         .height(2.dp)
-                        .clip(RoundedCornerShape(999.dp))
+                        .clip(RoundedCornerShape(Tokens.Radius.pill))
                         .background(
                             if (done) LabColors.Primary.copy(alpha = 0.7f)
                             else Color.White.copy(alpha = 0.14f)
@@ -1222,19 +1256,19 @@ private fun StepCard(
         Modifier.fillMaxWidth()
             .clip(shape)
             .background(
-                if (current) Color(0xFF16223C).copy(alpha = 0.96f)
-                else Color(0xFF131A2C).copy(alpha = 0.92f)
+                if (current) Tokens.Colors.StepCurrentSurface.copy(alpha = 0.96f)
+                else Tokens.Colors.Surface.copy(alpha = 0.92f)
             )
             .border(
                 if (current) 1.5.dp else 1.dp,
-                if (current) Color(0xFF38BDF8).copy(alpha = 0.8f)
+                if (current) Tokens.Colors.Selected.copy(alpha = 0.8f)
                 else Color.White.copy(alpha = 0.10f),
                 shape
             )
     ) {
         Row(
             Modifier.fillMaxWidth()
-                .clickable { runCatching { onToggle() } }
+                .liquidClickable(GlassRole.ACCORDION) { onToggle() }
                 .padding(horizontal = 16.dp, vertical = 13.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1242,12 +1276,12 @@ private fun StepCard(
             Box(
                 Modifier.size(28.dp).clip(CircleShape)
                     .background(
-                        if (expanded) Color(0xFF38BDF8).copy(alpha = 0.25f)
+                        if (expanded) Tokens.Colors.Selected.copy(alpha = 0.25f)
                         else Color.White.copy(alpha = 0.07f)
                     )
                     .border(
                         1.dp,
-                        if (expanded) Color(0xFF38BDF8)
+                        if (expanded) Tokens.Colors.Selected
                         else Color.White.copy(alpha = 0.18f),
                         CircleShape
                     ),
@@ -1255,7 +1289,7 @@ private fun StepCard(
             ) {
                 Text(
                     "${index + 1}",
-                    color = if (expanded) Color(0xFF38BDF8) else LabColors.TextSecondary,
+                    color = if (expanded) Tokens.Colors.Selected else LabColors.TextSecondary,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold
                 )
@@ -1276,7 +1310,8 @@ private fun StepCard(
                         } else "",
                     style = MaterialTheme.typography.labelMedium,
                     color = LabColors.TextTertiary,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Icon(
@@ -1288,8 +1323,12 @@ private fun StepCard(
         }
         AnimatedVisibility(
             visible = expanded,
-            enter = expandVertically(tween(260)) + fadeIn(tween(200)),
-            exit = shrinkVertically(tween(220)) + fadeOut(tween(160))
+            enter = expandVertically(
+                    glassSpring(GlassSpringKind.POP)
+                ) + fadeIn(tween(200)),
+            exit = shrinkVertically(
+                    glassSpring(GlassSpringKind.SETTLE)
+                ) + fadeOut(tween(160))
         ) {
             Column(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp)
@@ -1303,10 +1342,10 @@ private fun StepCard(
                 )
                 step.formula?.let { formula ->
                     Spacer(Modifier.height(10.dp))
-                    val formulaShape = RoundedCornerShape(18.dp)
+                    val formulaShape = RoundedCornerShape(Tokens.Radius.sm)
                     Box(
                         Modifier.clip(formulaShape)
-                            .background(Color(0xFF0D1526).copy(alpha = 0.9f))
+                            .background(Tokens.Colors.CanvasBackground.copy(alpha = 0.9f))
                             .border(
                                 1.dp, LabColors.Accent.copy(alpha = 0.45f),
                                 formulaShape
@@ -1433,21 +1472,16 @@ private fun ModeOption(
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(Tokens.Radius.md)
-    val accent = Color(0xFF38BDF8)
+    val accent = Tokens.Colors.Selected
     Column(
         modifier
+            .liquidClickable(GlassRole.CARD, enabled = enabled) { onClick() }
             .clip(shape)
-            .background(
-                if (selected) accent.copy(alpha = 0.16f)
-                else Color.White.copy(alpha = 0.05f)
+            .glassSurface(
+                role = GlassRole.CARD,
+                cornerRadiusDp = 24f,
+                tint = if (selected) accent.copy(alpha = 0.45f) else null
             )
-            .border(
-                if (selected) 1.5.dp else 1.dp,
-                if (selected) accent.copy(alpha = 0.85f)
-                else Color.White.copy(alpha = 0.14f),
-                shape
-            )
-            .clickable(enabled = enabled) { onClick() }
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -1460,22 +1494,17 @@ private fun ModeOption(
                 style = MaterialTheme.typography.titleMedium,
                 color = LabColors.TextPrimary,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
-            if (selected) {
-                Icon(
-                    Icons.Filled.Check,
-                    contentDescription = "已选",
-                    tint = accent,
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    "已选",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = accent,
-                    fontWeight = FontWeight.Bold
-                )
-            }
+            GlassCheckbox(
+                checked = selected,
+                onCheckedChange = if (enabled) ({ onClick() }) else null,
+                accent = accent,
+                round = true,
+                contentDescription = if (selected) "已选" else "未选"
+            )
         }
         Text(
             description,
@@ -1667,7 +1696,7 @@ private fun VerifyValueFields(
                         fontWeight = FontWeight.Bold
                     )
                     if (needCheck) {
-                        val badgeShape = RoundedCornerShape(999.dp)
+                        val badgeShape = RoundedCornerShape(Tokens.Radius.pill)
                         Box(
                             Modifier.clip(badgeShape)
                                 .background(LabColors.Danger.copy(alpha = 0.16f))
@@ -1740,7 +1769,7 @@ private fun VerifyValueField(
                 fontWeight = FontWeight.Bold
             )
             if (needCheck) {
-                val badgeShape = RoundedCornerShape(999.dp)
+                val badgeShape = RoundedCornerShape(Tokens.Radius.pill)
                 Box(
                     Modifier.clip(badgeShape)
                         .background(LabColors.Danger.copy(alpha = 0.16f))
@@ -1756,7 +1785,8 @@ private fun VerifyValueField(
                 }
             }
         }
-        OutlinedTextField(
+        GlassTextInput(
+            label = label,
             value = text,
             onValueChange = { input ->
                 text = input
@@ -1775,26 +1805,16 @@ private fun VerifyValueField(
                     onValidChange(v)
                 }
             },
-            label = { Text(label) },
-            suffix = { Text(unit) },
+            suffix = unit,
             isError = error != null,
-            supportingText = (error ?: hint)?.let { msg ->
-                {
-                    Text(
-                        msg,
-                        color = if (error != null) LabColors.Danger
-                        else LabColors.TextSecondary
-                    )
-                }
-            },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
+            supportingText = error ?: hint,
+            keyboardType = KeyboardType.Decimal
         )
     }
 }
 
 /** 页内快速修正：选元件 -> 改主参数/开关状态 -> 应用后重算。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ComponentQuickEdit(
     circuit: Circuit,
@@ -1819,18 +1839,17 @@ private fun ComponentQuickEdit(
         Column {
             Text("修改元件参数", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
             Spacer(Modifier.height(6.dp))
-            circuit.components.chunked(6).forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    row.forEach { c ->
-                        TextButton(onClick = { onSelect(c.id) }) {
-                            Text(
-                                c.label.ifBlank { c.id },
-                                color = if (c.id == selectedId) {
-                                    MaterialTheme.colorScheme.primary
-                                } else LabColors.TextSecondary
-                            )
-                        }
-                    }
+            // 流式排布：长标号芯片在 360dp/1.3x 下自动换行不溢出
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                circuit.components.forEach { c ->
+                    GlassChip(
+                        text = c.label.ifBlank { c.id },
+                        filled = c.id == selectedId,
+                        onClick = { onSelect(c.id) }
+                    )
                 }
             }
             if (selected == null) {
@@ -1847,16 +1866,15 @@ private fun ComponentQuickEdit(
                     else -> null
                 }
                 if (paramLabel != null) {
-                    OutlinedTextField(
+                    GlassTextInput(
+                        label = "${selected.label.ifBlank { selected.id }} $paramLabel",
                         value = paramText,
                         onValueChange = {
                             paramText = it
                             paramError = null
                         },
-                        label = { Text("${selected.label.ifBlank { selected.id }} $paramLabel") },
                         isError = paramError != null,
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
+                        keyboardType = KeyboardType.Decimal
                     )
                     paramError?.let { error ->
                         Spacer(Modifier.height(4.dp))
@@ -1888,7 +1906,9 @@ private fun ComponentQuickEdit(
                 }
                 if (paramLabel != null) {
                     Spacer(Modifier.height(8.dp))
-                    Button(onClick = {
+                    GlassButton(
+                        text = "确认修改",
+                        onClick = {
                         val v = paramText.toDoubleOrNull()
                         when {
                             v == null || !v.isFinite() ->
@@ -1909,7 +1929,8 @@ private fun ComponentQuickEdit(
                                 )
                             )
                         }
-                    }) { Text("确认修改") }
+                    }
+                    )
                 }
             }
         }

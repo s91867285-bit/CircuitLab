@@ -67,7 +67,7 @@ data class Settings(
     /** 高光边强度倍率（0–2）。 */
     val glassRimStrength: Float = 1.0f,
     /** 滑块中心放大倍率（1.0–1.16）。 */
-    val glassMagnify: Float = 1.08f,
+    val glassMagnify: Float = 1.11f,
     /** 滑块弹簧刚度（120–700）。 */
     val glassSpringStiffness: Float = 380f,
     /** 滑块弹簧阻尼比（0.35–1.0）。 */

@@ -1,6 +1,9 @@
 package com.circuitlab.app.ui.glass
 
 import com.circuitlab.app.ui.perf.FrameRateManager
+import com.circuitlab.app.ui.glass.engine.GlassEngine
+import com.circuitlab.app.ui.glass.engine.GlassMorphMath
+import com.circuitlab.app.ui.glass.engine.GlassSpringKind
 
 import android.content.Context
 import android.graphics.Canvas
@@ -78,6 +81,9 @@ class GlassSeekBar @JvmOverloads constructor(
     private var stretchVelocity = 0f
     private var lastTouchX = 0f
     private var lastTouchMs = 0L
+    /** 最近拖动速度 px/s（宽透镜横向拉伸用，帧内衰减）。 */
+    private var dragVelocityPxPerSec = 0f
+    private val thumbLensOut = FloatArray(2)
     private var framePosted = false
     private var lastFrameNs = 0L
     private val springOut = FloatArray(2)
@@ -103,13 +109,22 @@ class GlassSeekBar @JvmOverloads constructor(
             else ((ns - lastFrameNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
         lastFrameNs = ns
         val lifting = pressTarget > 1f
+        val spec = GlassEngine.spring(
+            if (lifting) GlassSpringKind.PRESS_IN else GlassSpringKind.PRESS_OUT,
+            AppSettings.current
+        )
         LiquidGlassMath.springStep(
             pressScale, pressVelocity, pressTarget,
-            if (lifting) 500f else 350f, if (lifting) 0.6f else 0.55f,
-            dt, springOut
+            spec.stiffness, spec.dampingRatio, dt, springOut
         )
         pressScale = springOut[0]; pressVelocity = springOut[1]
-        LiquidGlassMath.springStep(stretch, stretchVelocity, 0f, 380f, 0.72f, dt, springOut)
+        val travel = GlassEngine.spring(GlassSpringKind.LENS_TRAVEL, AppSettings.current)
+        LiquidGlassMath.springStep(
+            stretch, stretchVelocity, 0f,
+            travel.stiffness, travel.dampingRatio, dt, springOut
+        )
+        // 拖动速度衰减（宽透镜拉伸随速度，停手收回）
+        dragVelocityPxPerSec *= 0.82f
         stretch = springOut[0]; stretchVelocity = springOut[1]
         invalidate()
         val settled = abs(pressScale - pressTarget) < 0.002f &&
@@ -136,7 +151,8 @@ class GlassSeekBar @JvmOverloads constructor(
         thumb = TransparentDrawable(dp(48f).roundToInt(), dp(36f).roundToInt())
         splitTrack = false
         thumbOffset = 0
-        val minPad = dp(27f).roundToInt()
+        // 宽透镜按满宽 48×1.72≈83dp，padding 容纳半宽防两端裁切
+        val minPad = dp(44f).roundToInt()
         setPaddingRelative(
             maxOf(paddingStart, minPad), maxOf(paddingTop, dp(5f).roundToInt()),
             maxOf(paddingEnd, minPad), maxOf(paddingBottom, dp(5f).roundToInt())
@@ -196,6 +212,7 @@ class GlassSeekBar @JvmOverloads constructor(
             MotionEvent.ACTION_MOVE -> {
                 val dtMs = (event.eventTime - lastTouchMs).coerceAtLeast(1L)
                 val velocity = (event.x - lastTouchX) / dtMs * 1000f // px/s
+                dragVelocityPxPerSec = velocity
                 // 速度形变：快拖横拉伸上限 10%，弹簧衰减，不跳变
                 stretchVelocity += (velocity / dp(900f)).coerceIn(-0.6f, 0.6f)
                 lastTouchX = event.x
@@ -362,10 +379,14 @@ class GlassSeekBar @JvmOverloads constructor(
         canvas.drawRoundRect(sheenRect, sheenRect.height() / 2f, sheenRect.height() / 2f, paint)
         paint.shader = null
 
-        // ---------- 透镜拇指 ----------
+        // ---------- 透镜拇指（宽透镜：按下打开、拖动拉伸） ----------
+        val pressFraction = ((pressScale - 1f) / 0.14f).coerceIn(0f, 1f)
+        GlassMorphMath.sliderThumbLens(
+            pressFraction, dragVelocityPxPerSec, out = thumbLensOut
+        )
         val stretchX = 1f + stretch.coerceIn(-0.10f, 0.10f)
-        val lensW = dp(48f) * pressScale * stretchX
-        val lensH = dp(36f) * pressScale / stretchX
+        val lensW = dp(48f) * thumbLensOut[0] * stretchX
+        val lensH = dp(36f) * (1f + 0.02f * pressFraction) * thumbLensOut[1]
         lensRect.set(
             lensCx - lensW / 2f, centerY - lensH / 2f,
             lensCx + lensW / 2f, centerY + lensH / 2f

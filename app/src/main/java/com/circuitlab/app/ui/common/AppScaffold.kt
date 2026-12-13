@@ -8,7 +8,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import com.circuitlab.app.ui.glass.liquidPress
+import com.circuitlab.app.ui.glass.components.GlassTabs
+import com.circuitlab.app.ui.glass.components.liquidPress
+import com.circuitlab.app.ui.glass.engine.GlassRole
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -149,7 +151,7 @@ fun AppTopBar(
             val backPress = remember { MutableInteractionSource() }
             Box(
                 Modifier.size(Tokens.Touch.min)
-                    .liquidPress(backPress, pressedScaleX = 1.16f, pressedScaleY = 1.14f)
+                    .liquidPress(backPress, GlassRole.ICON_BUTTON)
                     .clip(CircleShape)
                     .background(Tokens.Colors.SurfaceVariant)
                     .border(Tokens.Stroke.hairline, Tokens.Colors.Outline, CircleShape)
@@ -187,13 +189,9 @@ fun AppTopBar(
 }
 
 /**
- * 五项底部导航（首页 / 实验室 / 分析 / AI设置 / 我的）：图标 + 标签，
- * 每项等宽、触控 ≥44dp；选中胶囊宽度按实测文字宽计算
- * （TextMeasurer 量标签宽，取图标/文字较大者 + 水平内边距），
- * 切换时宽度平滑过渡，不按固定值猜。所有一级页常驻，不隐藏。
- *
- * 这是内容层实色导航；玻璃胶囊（GlassBottomBar）体系保留不动，
- * 主代理二选一接入，勿与本组件同屏叠加。
+ * 五项底部导航（透镜旅行版）：选中透镜在段间弹簧旅行放大、
+ * 可拖动擦洗选段，与主玻璃胶囊同一引擎形态。主导航仍以
+ * GlassBottomBar 为准，本组件为内容层等价形态，勿同屏叠加。
  */
 @Composable
 fun AppBottomNav(
@@ -203,104 +201,17 @@ fun AppBottomNav(
     accent: Color? = null
 ) {
     val accentColor = accent ?: rememberAccentColor()
-    // FlClash 式底部悬浮全圆胶囊：左右留边 20dp、距底 16dp，
-    // 选中段全圆浅色填充（见 BottomNavItem）；玻璃胶囊仍为主导航，
-    // 本组件为内容层等价形态，两者勿同屏叠加。
-    Row(
-        modifier.fillMaxWidth()
+    GlassTabs(
+        labels = AppDestination.entries.map { it.label },
+        selectedIndex = selected.ordinal,
+        onSelect = { index ->
+            AppDestination.entries.getOrNull(index)?.let {
+                runCatching { onSelect(it) }
+            }
+        },
+        modifier = modifier
             .navigationBarsPadding()
-            .padding(horizontal = 20.dp, vertical = Tokens.Spacing.lg)
-            .height(Tokens.Touch.bottomNav)
-            .clip(RoundedCornerShape(Tokens.Radius.pill))
-            .background(Tokens.Colors.Surface)
-            .border(
-                Tokens.Stroke.hairline, Tokens.Colors.Outline,
-                RoundedCornerShape(Tokens.Radius.pill)
-            )
-            .padding(horizontal = Tokens.Spacing.sm),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        AppDestination.entries.forEach { destination ->
-            BottomNavItem(
-                destination = destination,
-                isSelected = destination == selected,
-                accent = accentColor,
-                modifier = Modifier.weight(1f),
-                onClick = { runCatching { onSelect(destination) } }
-            )
-        }
-    }
-}
-
-@Composable
-private fun BottomNavItem(
-    destination: AppDestination,
-    isSelected: Boolean,
-    accent: Color,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    val labelStyle = Tokens.Type.caption
-    val textMeasurer = rememberTextMeasurer()
-    val density = LocalDensity.current
-    // 选中胶囊按实测文字宽：量当前字号下标签的真实像素宽，
-    // 与图标宽取大，再加左右各 14dp 内边距；字号/语言变化自动跟随。
-    val capsuleWidth = remember(destination.label, labelStyle, density) {
-        val textWidthPx = textMeasurer.measure(destination.label, labelStyle).size.width
-        val textWidthDp = with(density) { textWidthPx.toDp() }
-        maxOf(textWidthDp, Tokens.Touch.icon) + 28.dp
-    }
-    // 选中胶囊宽度过渡过帧门（animateDpAsState 无法注入帧时钟）
-    val widthTargetDp = (if (isSelected) capsuleWidth else Tokens.Touch.min).value
-    val animatedWidthAnim = remember { Animatable(widthTargetDp) }
-    LaunchedEffect(widthTargetDp) {
-        runCatching {
-            FrameRateManager.gated {
-                animatedWidthAnim.animateTo(
-                    widthTargetDp,
-                    spring(dampingRatio = 0.72f, stiffness = 420f)
-                )
-            }
-        }
-    }
-    val animatedWidth = animatedWidthAnim.value.dp
-    Box(
-        modifier.heightIn(min = Tokens.Touch.min)
-            .clip(RoundedCornerShape(Tokens.Radius.pill))
-            .clickable(role = Role.Tab) { onClick() }
-            .semantics {
-                selected = isSelected
-                contentDescription = destination.label
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Box(
-                Modifier.width(animatedWidth).height(36.dp)
-                    .clip(RoundedCornerShape(Tokens.Radius.pill))
-                    .background(
-                        if (isSelected) accent.copy(alpha = 0.28f) else Color.Transparent
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    destination.icon,
-                    contentDescription = null,
-                    tint = if (isSelected) accent else LabColors.TextSecondary,
-                    modifier = Modifier.size(26.dp)
-                )
-            }
-            Spacer(Modifier.height(2.dp))
-            Text(
-                destination.label,
-                style = labelStyle,
-                color = if (isSelected) accent else LabColors.TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
+            .padding(horizontal = 20.dp, vertical = Tokens.Spacing.lg),
+        accent = accentColor
+    )
 }

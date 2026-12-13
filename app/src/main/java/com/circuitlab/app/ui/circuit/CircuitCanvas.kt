@@ -1,8 +1,6 @@
 package com.circuitlab.app.ui.circuit
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -80,6 +78,8 @@ import kotlin.math.roundToInt
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
+import com.circuitlab.app.ui.glass.components.glassSpring
+import com.circuitlab.app.ui.glass.engine.GlassSpringKind
 
 /**
  * 电路画布（精修 P1）：只消费 [CircuitSceneBuilder.build] 输出的 [CircuitScene]。
@@ -413,7 +413,7 @@ fun CircuitCanvas(
             FrameRateManager.gated {
                 layoutFraction.animateTo(
                     1f,
-                    spring(dampingRatio = 0.68f, stiffness = 260f)
+                    glassSpring(GlassSpringKind.LAYOUT_SHIFT)
                 )
             }
         }
@@ -528,7 +528,7 @@ fun CircuitCanvas(
                 selectPulse.snapTo(0.9f)
                 FrameRateManager.gated {
                     selectPulse.animateTo(
-                        1f, spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium)
+                        1f, glassSpring(GlassSpringKind.SELECT_PULSE)
                     )
                 }
             }

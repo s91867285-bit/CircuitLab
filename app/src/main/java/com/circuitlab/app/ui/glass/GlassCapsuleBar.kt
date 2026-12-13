@@ -1,6 +1,10 @@
 package com.circuitlab.app.ui.glass
 
 import com.circuitlab.app.ui.perf.FrameRateManager
+import com.circuitlab.app.ui.glass.components.GlassToast
+import com.circuitlab.app.ui.glass.engine.GlassEngine
+import com.circuitlab.app.ui.glass.engine.GlassRole
+import com.circuitlab.app.ui.glass.engine.GlassSpringKind
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -33,7 +37,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
-import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -322,10 +325,10 @@ class GlassCapsuleBar @JvmOverloads constructor(
 
     /** 当前玻璃档位（设置 + API + 省电 + shader 失败 + 自动降档）。 */
     private fun effectiveTier(settings: Settings): GlassTier =
-        if (forceFallbackTier) GlassTier.FALLBACK else LiquidGlassMath.glassTier(
-            settings.glassMode, Build.VERSION.SDK_INT, powerSave,
-            refraction.shaderFailed, autoDowngraded
-        )
+        if (forceFallbackTier) GlassTier.FALLBACK else GlassEngine.material(
+            settings, Build.VERSION.SDK_INT, powerSave,
+            refraction.shaderFailed, autoDowngraded, reducedMotionCached
+        ).tier
 
     private fun reducedMotion(): Boolean = runCatching {
         AndroidSettings.Global.getFloat(
@@ -382,13 +385,13 @@ class GlassCapsuleBar @JvmOverloads constructor(
             return
         }
         val expanding = target > LENS_SIZE_REST
+        val spec = GlassEngine.spring(
+            if (expanding) GlassSpringKind.PRESS_IN else GlassSpringKind.PRESS_OUT,
+            AppSettings.current
+        )
         LiquidGlassMath.springStep(
             lensSizeScale, lensSizeVelocity, target,
-            if (expanding) LiquidGlassTuning.PRESS_LIFT_STIFFNESS
-            else LiquidGlassTuning.PRESS_RELEASE_STIFFNESS,
-            if (expanding) LiquidGlassTuning.PRESS_LIFT_DAMPING
-            else LiquidGlassTuning.PRESS_RELEASE_DAMPING,
-            dtSec, springOut
+            spec.stiffness, spec.dampingRatio, dtSec, springOut
         )
         lensSizeScale = springOut[0].coerceIn(0.60f, 1.95f)
         lensSizeVelocity = springOut[1]
@@ -977,18 +980,17 @@ class GlassCapsuleBar @JvmOverloads constructor(
             return
         }
         val settings = AppSettings.current
+        val specX = GlassEngine.spring(GlassSpringKind.LENS_TRAVEL, settings)
+        val specY = GlassEngine.springY(GlassSpringKind.LENS_TRAVEL, settings)
         LiquidGlassMath.springStep(
             pressSegScale, pressSegVelocityX, target,
-            settings.glassSpringStiffness, settings.glassSpringDamping,
-            dtSec, springOut
+            specX.stiffness, specX.dampingRatio, dtSec, springOut
         )
         pressSegScale = springOut[0]
         pressSegVelocityX = springOut[1]
         LiquidGlassMath.springStep(
             pressSegScaleY, pressSegVelocityY, targetY,
-            settings.glassSpringStiffness,
-            (settings.glassSpringDamping + 0.08f).coerceAtMost(1f),
-            dtSec, springOut
+            specY.stiffness, specY.dampingRatio, dtSec, springOut
         )
         pressSegScaleY = springOut[0]
         pressSegVelocityY = springOut[1]
@@ -1007,13 +1009,13 @@ class GlassCapsuleBar @JvmOverloads constructor(
             return
         }
         val lifting = target > 1f
+        val spec = GlassEngine.spring(
+            if (lifting) GlassSpringKind.PRESS_IN else GlassSpringKind.PRESS_OUT,
+            AppSettings.current
+        )
         LiquidGlassMath.springStep(
             pressScale, pressScaleVelocity, target,
-            if (lifting) LiquidGlassTuning.PRESS_LIFT_STIFFNESS
-            else LiquidGlassTuning.PRESS_RELEASE_STIFFNESS,
-            if (lifting) LiquidGlassTuning.PRESS_LIFT_DAMPING
-            else LiquidGlassTuning.PRESS_RELEASE_DAMPING,
-            dtSec, springOut
+            spec.stiffness, spec.dampingRatio, dtSec, springOut
         )
         pressScale = springOut[0]
         pressScaleVelocity = springOut[1]
@@ -1111,54 +1113,21 @@ class GlassCapsuleBar @JvmOverloads constructor(
         isLens: Boolean, settings: Settings, tier: GlassTier, backdrop: Bitmap?
     ) {
         val lift = if (isLens) (pressScale - 1f).coerceIn(0f, 0.24f) / 0.24f else 0f
-        // V4 运动期降档：滑动/弹簧帧折射×0.65、色散关（省两路模糊
-        // 采样）、模糊半径×0.6 且走 9 tap 快速模糊；suppress 对比
-        // 压制与深色层不降（印字不退化），透镜模糊下限保留。
-        // 静止帧 motionDegraded=false，完整效果原样恢复。
-        val degraded = motionDegraded
-        val refractionDp = settings.glassRefractionDp * (if (isLens) 1.5f else 1f) *
-            (1f + 0.3f * lift) * (if (degraded) 0.65f else 1f)
-        val edgeBandDp = if (isLens) maxOf(settings.glassEdgeBandDp, 20f)
-            else settings.glassEdgeBandDp
-        val blurDp = if (isLens) {
-            // V7.1 滑块模糊下限 0.8dp：旧版可为 0，放大 1.08 后
-            // 滑块下整字锐利印入；抬起时仍按规格归 0 变清澈。
-            // V8.7 印字回归：透镜模糊下限抬到 1.6dp、抬起也不归零
-            // （保留 0.8dp），挖空露底后采样文字不得锐利成字。
-            // 运动期降档不破此下限（max 在降档之后取）。
-            maxOf(
-                (settings.glassBlurDp * 0.2f).coerceIn(0f, 2f) *
-                    (if (degraded) 0.6f else 1f),
-                1.6f
-            ) * (1f - 0.5f * lift)
-        } else if (degraded) {
-            maxOf(settings.glassBlurDp * 0.6f, 4f)
-        } else settings.glassBlurDp
-        val rimWidthDp = if (isLens) LiquidGlassTuning.LENS_RIM_WIDTH_DP
-            else LiquidGlassTuning.RIM_WIDTH_DP
-        val rimStrength = settings.glassRimStrength * (if (isLens) 1.25f else 1f)
+        // V23 统一引擎派生绘制参数（数值与 V22 一致，含防印字
+        // suppress、透镜模糊下限、运动期降档），控件不再散调参。
+        val role = if (isLens) GlassRole.CAPSULE_LENS else GlassRole.CAPSULE_BAR
+        val material = GlassEngine.material(
+            settings, Build.VERSION.SDK_INT, powerSave,
+            refraction.shaderFailed, autoDowngraded, reducedMotionCached
+        )
+        val rimWidthDp = GlassEngine.recipe(role).rimWidthDp
+        val rimStrength = material.rimStrength *
+            GlassEngine.recipe(role).rimStrengthScale
         if (tier == GlassTier.FULL && backdrop != null) {
-            // 参数复用实例逐帧改写，绘制路径零分配
-            val params = glassParams
-            params.refractionPx = dpF(refractionDp)
-            params.edgeBandPx = dpF(edgeBandDp)
-            params.blurPx = dpF(blurDp)
-            params.dispersionPx = if (degraded) 0f else
-                dpF(settings.glassDispersionDp) * (if (isLens) 1.5f else 1f)
-            params.fillWhite = if (isLens) 0.10f else settings.glassTintOpacity
-            params.rimWidthPx = dpF(rimWidthDp)
-            params.rimStrength = rimStrength
-            params.magnify = if (isLens) settings.glassMagnify else 1f
-            params.saturation = if (isLens) 1.25f else 1.6f
-            params.brightness = if (isLens) 0.02f else 0.04f
-            // V7.1 防印字对比度压制：栏 0.45、滑块 0.28，
-            // 随色调设置微调（色调越大压制越强）。
-            // V8.7 压制加强：栏 0.62、透镜 0.45（V7.1 为
-            // 0.45/0.28，V8.5 挖空后透镜内采样全露须更强）。
-            // 运动期降档不降 suppress，印字压制不退化。
-            params.suppress = (if (isLens) 0.45f else 0.62f) +
-                settings.glassTintOpacity * 0.5f
-            params.fastBlur = degraded
+            val params = GlassEngine.drawParams(
+                role, material, density,
+                lift = lift, degraded = motionDegraded, into = glassParams
+            )
             val drawn = refraction.drawGlass(
                 canvas, rect, corner, alpha, params,
                 backdrop, backdropMarginPx(settings)
@@ -1193,11 +1162,10 @@ class GlassCapsuleBar @JvmOverloads constructor(
         // V7.1 降采样倍率随模糊设置：栏模糊越大降得越狠
         // （默认 10dp -> 1/8），滑块保持 1/2 更清澈。
         // V8.7 简化档透镜也级联到 1/4（旧 1/2 字形仍可辨）。
-        val divisor = if (isLens) 4 else when {
-            settings.glassBlurDp <= 2f -> 2
-            settings.glassBlurDp <= 6f -> 4
-            else -> 8
-        }
+        val divisor = GlassEngine.simplifiedDivisor(
+            if (isLens) GlassRole.CAPSULE_LENS else GlassRole.CAPSULE_BAR,
+            GlassEngine.material(settings, Build.VERSION.SDK_INT, powerSave)
+        )
         val smallW = (backdrop.width / divisor).coerceAtLeast(1)
         val smallH = (backdrop.height / divisor).coerceAtLeast(1)
         backdropPaint.alpha = (alpha * 255f).toInt().coerceIn(0, 255)
@@ -1806,10 +1774,10 @@ class GlassCapsuleBar @JvmOverloads constructor(
             } else 0f
             return
         }
-        val settings = AppSettings.current
-        val stiffness = maxOf(settings.glassSpringStiffness, 720f)
-        val dampingRatio = maxOf(settings.glassSpringDamping, 0.90f)
-        val damping = LiquidGlassMath.dampingCoefficient(stiffness, dampingRatio)
+        val drag = GlassEngine.lensDragSpring(AppSettings.current)
+        val stiffness = drag.stiffness
+        val damping = LiquidGlassMath.dampingCoefficient(
+            stiffness, drag.dampingRatio)
         val targetVelocity = fingerVelocityX.coerceIn(-3500f, 3500f)
         val subSteps = 2
         val subDt = dtSec / subSteps
@@ -1877,10 +1845,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
                     if (!downgradeToastShown) {
                         downgradeToastShown = true
                         runCatching {
-                            Toast.makeText(
-                                context, "玻璃效果已自动降档以保持流畅",
-                                Toast.LENGTH_SHORT
-                            ).show()
+                            GlassToast.show("玻璃效果已自动降档以保持流畅")
                         }
                     }
                 }
@@ -2209,12 +2174,10 @@ class GlassCapsuleBar @JvmOverloads constructor(
             springVelocity = 0f
             settled = t >= 1f
         } else {
-            val settings = AppSettings.current
-            val stiffness = settings.glassSpringStiffness
+            val settle = GlassEngine.lensSettleSpring(AppSettings.current)
+            val stiffness = settle.stiffness
             val damping = LiquidGlassMath.dampingCoefficient(
-                stiffness,
-                LiquidGlassMath.inertiaDampingRatio(
-                    settings.glassSpringDamping, settings.glassInertia))
+                stiffness, settle.dampingRatio)
             val accel = stiffness * (springTargetX - lensCenterX) -
                 damping * springVelocity
             springVelocity += accel * dtSec

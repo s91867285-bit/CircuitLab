@@ -65,6 +65,10 @@ object Tokens {
         val CardSurface = Color(0xFF131C30)
         /** 画布状态胶囊底（近黑墨蓝，叠 alpha 用）。 */
         val StatusPillSurface = Color(0xFF0B1220)
+        /** 分析页当前步卡底（略亮于 Surface，第三轮审计收编散色）。 */
+        val StepCurrentSurface = Color(0xFF16223C)
+        /** 实验室抽屉渐变顶色（第三轮审计收编散色，色值不变）。 */
+        val SheetSurfaceTop = Color(0xFF1B2742)
     }
 
     /** 间距阶梯：只允许取这几档，页面边距统一 [page]。 */

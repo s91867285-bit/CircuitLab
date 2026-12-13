@@ -2,7 +2,6 @@ package com.circuitlab.app.ui.common
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -27,13 +26,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -53,22 +47,29 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.circuitlab.app.ui.glass.AppSettings
 import com.circuitlab.app.ui.glass.HighRefresh
-import com.circuitlab.app.ui.glass.liquidPress
+import com.circuitlab.app.ui.glass.AppSettings
+import com.circuitlab.app.ui.glass.components.GlassBadge
+import com.circuitlab.app.ui.glass.components.GlassButton
+import com.circuitlab.app.ui.glass.components.GlassIconButton
+import com.circuitlab.app.ui.glass.components.GlassSwitch
+import com.circuitlab.app.ui.glass.components.glassPressScale
+import com.circuitlab.app.ui.glass.components.glassSurface
+import com.circuitlab.app.ui.glass.components.liquidPress
+import com.circuitlab.app.ui.glass.components.rememberGlassPressFraction
+import com.circuitlab.app.ui.glass.engine.GlassMorphMath
+import com.circuitlab.app.ui.glass.engine.GlassRole
+import com.circuitlab.app.ui.glass.engine.GlassSpringKind
 import com.circuitlab.app.ui.theme.LabColors
 import com.circuitlab.app.ui.theme.LabTextFormat
 import com.circuitlab.app.ui.theme.Tokens
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import com.circuitlab.app.ui.glass.components.glassSpring
 
 // 静态复用：GlassCard 在列表里每项一个、重组频繁，
-// shape/brush/border 色逐次新建是纯分配浪费，提到顶层只建一次。
+// shape 逐次新建是纯分配浪费，提到顶层只建一次；表面走引擎 glassSurface。
 private val CardShape = RoundedCornerShape(Tokens.Radius.lg)
-private val CardBrush = Brush.linearGradient(
-    listOf(Color(0xFF1B2742).copy(alpha = 0.92f), Color(0xFF111A2E).copy(alpha = 0.92f))
-)
-private val CardBorder = Color.White.copy(alpha = 0.10f)
 
 /**
  * 订阅主题强调色（AppSettings.accentColor）：改色即重组调用方。
@@ -95,11 +96,16 @@ fun GlassCard(
     content: @Composable () -> Unit
 ) {
     val pressSource = remember { MutableInteractionSource() }
+    val fraction = rememberGlassPressFraction(pressSource, GlassRole.CARD)
     var m = modifier
-        .liquidPress(pressSource, pressedScaleX = 1.02f, pressedScaleY = 1.03f)
+        .glassPressScale(fraction, GlassRole.CARD)
         .clip(CardShape)
-        .background(CardBrush)
-        .border(Tokens.Stroke.hairline, accentBorder?.copy(alpha = 0.45f) ?: CardBorder, CardShape)
+        .glassSurface(
+            role = GlassRole.CARD,
+            cornerRadiusDp = 28f,
+            tint = accentBorder?.copy(alpha = 0.35f),
+            pressFraction = { fraction.value }
+        )
     if (onClick != null) {
         m = m.heightIn(min = Tokens.Touch.min)
             .clickable(interactionSource = pressSource, indication = null, role = Role.Button) { onClick() }
@@ -120,7 +126,11 @@ fun SectionTitle(title: String, subtitle: String? = null, accent: Color? = null)
             Spacer(Modifier.width(Tokens.Spacing.md))
         }
         Column {
-            Text(title, style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
+            Text(
+                title, style = MaterialTheme.typography.titleMedium,
+                color = LabColors.TextPrimary, maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
             if (subtitle != null) {
                 Spacer(Modifier.height(Tokens.Spacing.xs))
                 Text(
@@ -135,23 +145,10 @@ fun SectionTitle(title: String, subtitle: String? = null, accent: Color? = null)
     }
 }
 
-/** 数量徽标（Tab/入口共用）：99+ 封顶，高度随字号但不小于 20dp。 */
+/** 数量徽标（文字穿玻璃，引擎组件层）：99+ 封顶。 */
 @Composable
 fun CountBadge(count: Int, accent: Color, selected: Boolean = false) {
-    Box(
-        Modifier.heightIn(min = 20.dp).widthIn(min = 24.dp)
-            .clip(RoundedCornerShape(Tokens.Radius.pill))
-            .background(if (selected) accent else Tokens.Colors.SelectedContainer)
-            .padding(horizontal = 7.dp, vertical = 2.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            LabTextFormat.countBadge(count),
-            style = Tokens.Type.caption,
-            color = if (selected) Tokens.Colors.Background else LabColors.TextSecondary,
-            maxLines = 1
-        )
-    }
+    GlassBadge(count = count, accent = accent, selected = selected)
 }
 
 /**
@@ -178,15 +175,12 @@ fun EmptyState(
                 overflow = TextOverflow.Ellipsis
             )
             if (actionLabel != null && onAction != null) {
-                Button(
+                GlassButton(
+                    text = actionLabel,
                     onClick = { runCatching { onAction() } },
-                    modifier = Modifier.heightIn(min = Tokens.Touch.comfortable),
-                    shape = RoundedCornerShape(Tokens.Radius.pill),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = accent,
-                        contentColor = Tokens.Colors.Background
-                    )
-                ) { Text(actionLabel, style = Tokens.Type.body) }
+                    containerColor = accent,
+                    contentColor = Tokens.Colors.Background
+                )
             }
         }
     }
@@ -212,7 +206,7 @@ fun ExpandableSection(
             val headerPress = remember { MutableInteractionSource() }
             Row(
                 Modifier.fillMaxWidth().heightIn(min = Tokens.Touch.comfortable)
-                    .liquidPress(headerPress, pressedScaleX = 1.015f, pressedScaleY = 1.05f)
+                    .liquidPress(headerPress, GlassRole.ACCORDION)
                     .clip(RoundedCornerShape(Tokens.Radius.md))
                     .clickable(
                         interactionSource = headerPress, indication = null,
@@ -223,7 +217,11 @@ fun ExpandableSection(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text(title, style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
+                    Text(
+                        title, style = MaterialTheme.typography.titleMedium,
+                        color = LabColors.TextPrimary, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     if (summary != null) {
                         Spacer(Modifier.height(2.dp))
                         Text(
@@ -239,7 +237,7 @@ fun ExpandableSection(
                 // FlClash 式：箭头随展开弹簧旋转 90°，文案不变
                 val chevronTurn by animateFloatAsState(
                     targetValue = if (expanded) 90f else 0f,
-                    animationSpec = spring(dampingRatio = 0.62f, stiffness = 420f),
+                    animationSpec = glassSpring(GlassSpringKind.POP),
                     label = "expandChevron"
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -259,14 +257,16 @@ fun ExpandableSection(
                     )
                 }
             }
+            // 手风琴胶囊展开：展开/收起弹簧走引擎 POP/SETTLE，
+            // 内容淡入滞后于高度（胶囊长成卡片的形态曲线）
             AnimatedVisibility(
                 visible = expanded,
                 enter = expandVertically(
-                    animationSpec = spring(dampingRatio = 0.80f, stiffness = 380f)
-                ) + fadeIn(spring(dampingRatio = 0.80f, stiffness = 380f)),
+                    animationSpec = glassSpring(GlassSpringKind.POP)
+                ) + fadeIn(glassSpring(GlassSpringKind.POP)),
                 exit = shrinkVertically(
-                    animationSpec = spring(dampingRatio = 0.88f, stiffness = 460f)
-                ) + fadeOut(spring(dampingRatio = 0.88f, stiffness = 460f))
+                    animationSpec = glassSpring(GlassSpringKind.SETTLE)
+                ) + fadeOut(glassSpring(GlassSpringKind.SETTLE))
             ) {
                 Column(Modifier.padding(top = Tokens.Spacing.md)) { content() }
             }
@@ -290,7 +290,11 @@ fun EntryRow(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
+                Text(
+                    title, style = MaterialTheme.typography.titleMedium,
+                    color = LabColors.TextPrimary, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 Spacer(Modifier.height(2.dp))
                 Text(
                     subtitle,
@@ -355,8 +359,8 @@ fun PageTitle(
 }
 
 /**
- * FlClash 式右上圆形图标按钮：44dp 全圆实色底 + 粗实心图标，
- * 按压走液态玻璃 press 形变（与卡片同手感）。
+ * 玻璃圆形图标按钮（引擎组件层）：按下膨胀 + 折射弯曲，
+ * 触控 44dp，语义色 tint 保留。
  */
 @Composable
 fun CircularIconButton(
@@ -367,33 +371,19 @@ fun CircularIconButton(
     container: Color = Tokens.Colors.SurfaceVariant,
     onClick: () -> Unit
 ) {
-    val accent = rememberAccentColor()
-    val pressSource = remember { MutableInteractionSource() }
-    Box(
-        modifier.size(Tokens.Touch.min)
-            .liquidPress(pressSource, pressedScaleX = 1.14f, pressedScaleY = 1.12f)
-            .clip(CircleShape)
-            .background(container)
-            .border(Tokens.Stroke.hairline, CardBorder, CircleShape)
-            .clickable(
-                interactionSource = pressSource, indication = null, role = Role.Button
-            ) { runCatching { onClick() } },
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            icon,
-            contentDescription = contentDescription,
-            tint = tint ?: accent,
-            modifier = Modifier.size(Tokens.Touch.icon)
-        )
-    }
+    GlassIconButton(
+        icon = icon,
+        contentDescription = contentDescription,
+        onClick = onClick,
+        modifier = modifier,
+        tint = tint,
+        containerColor = container
+    )
 }
 
 /**
- * Material You / FlClash 式开关：全圆轨道、拇指带 ✓/× 图标、
- * 拇指滑动与图标切换由 Material3 弹簧驱动；配色沿深夜词典
- * （开=主题色轨道 + 深底拇指，关=墨蓝轨道 + 灰蓝拇指）。
- * [accent] 非空时覆盖开态轨道色（如实验室菜单的电流青绿语义色）。
+ * 玻璃开关（引擎组件层）：旋钮穿越时膨胀成清澈玻璃、落定实心；
+ * [accent] 非空时覆盖开态轨道色（如实验室电流青绿语义色）。
  */
 @Composable
 fun LabSwitch(
@@ -403,29 +393,12 @@ fun LabSwitch(
     accent: Color? = null,
     enabled: Boolean = true
 ) {
-    val track = accent ?: rememberAccentColor()
-    Switch(
+    GlassSwitch(
         checked = checked,
-        onCheckedChange = onCheckedChange?.let { cb -> { v: Boolean -> runCatching { cb(v) } } },
+        onCheckedChange = onCheckedChange,
         modifier = modifier,
-        enabled = enabled,
-        thumbContent = {
-            Icon(
-                if (checked) Icons.Filled.Check else Icons.Filled.Close,
-                contentDescription = null,
-                modifier = Modifier.size(14.dp)
-            )
-        },
-        colors = SwitchDefaults.colors(
-            checkedThumbColor = Tokens.Colors.Background,
-            checkedTrackColor = track,
-            checkedIconColor = track,
-            checkedBorderColor = track,
-            uncheckedThumbColor = LabColors.TextSecondary,
-            uncheckedTrackColor = LabColors.SurfaceVariant,
-            uncheckedIconColor = LabColors.SurfaceVariant,
-            uncheckedBorderColor = LabColors.Outline
-        )
+        accent = accent,
+        enabled = enabled
     )
 }
 

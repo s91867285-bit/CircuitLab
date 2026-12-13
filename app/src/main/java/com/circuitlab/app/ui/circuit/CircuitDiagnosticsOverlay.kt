@@ -4,7 +4,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import com.circuitlab.app.ui.glass.liquidPress
+import com.circuitlab.app.ui.glass.components.GlassIconButton
+import com.circuitlab.app.ui.glass.components.GlassPopover
+import com.circuitlab.app.ui.glass.components.glassSurface
+import com.circuitlab.app.ui.glass.components.liquidPress
+import com.circuitlab.app.ui.glass.engine.GlassRole
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -45,7 +49,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import com.circuitlab.app.domain.analysis.CircuitDiagnostics
 import com.circuitlab.app.domain.analysis.CircuitIssue
 import com.circuitlab.app.domain.analysis.DiagnosticSeverity
@@ -53,6 +56,7 @@ import com.circuitlab.app.domain.model.Circuit
 import com.circuitlab.app.domain.model.CircuitSolution
 import com.circuitlab.app.ui.theme.LabColors
 import com.circuitlab.app.ui.theme.Tokens
+import com.circuitlab.app.ui.glass.components.liquidClickable
 
 /**
  * 电路检查警示（V10）：警示号常驻，不再「有问题才出现」。
@@ -133,19 +137,22 @@ fun CircuitDiagnosticsOverlay(
     val density = LocalDensity.current
 
     Box(modifier = modifier) {
+        val pressSource = remember { MutableInteractionSource() }
         Box(
             modifier = Modifier
                 .size(Tokens.Touch.min)
+                .liquidPress(pressSource, GlassRole.ICON_BUTTON)
                 .shadow(6.dp, CircleShape)
                 .clip(CircleShape)
-                .background(Tokens.Colors.Surface.copy(alpha = 0.94f))
-                .border(
-                    1.dp,
-                    if (badge.hasFault) accent.copy(alpha = 0.75f)
-                    else Color.White.copy(alpha = 0.14f),
-                    CircleShape
+                .glassSurface(
+                    role = GlassRole.ICON_BUTTON,
+                    cornerRadiusDp = 999f,
+                    tint = if (badge.hasFault) accent.copy(alpha = 0.35f) else null
                 )
-                .clickable(role = Role.Button) { expanded = !expanded }
+                .clickable(
+                    interactionSource = pressSource, indication = null,
+                    role = Role.Button
+                ) { expanded = !expanded }
                 .semantics { contentDescription = badge.description },
             contentAlignment = Alignment.Center
         ) {
@@ -158,22 +165,19 @@ fun CircuitDiagnosticsOverlay(
             if (badge.hasFault) IssueCountBadge(badge.count, accent)
         }
 
-        if (expanded) {
-            Popup(
-                alignment = Alignment.TopEnd,
-                offset = IntOffset(0, with(density) { 52.dp.roundToPx() }),
-                onDismissRequest = { expanded = false },
-                properties = PopupProperties(focusable = true)
-            ) {
-                CircuitDiagnosticsPanel(
-                    issues = issues,
-                    onDismiss = { expanded = false },
-                    onIssueClick = { issue ->
-                        expanded = false
-                        runCatching { onIssueClick(issue) }
-                    }
-                )
-            }
+        // 问题面板从警示键液态长出（GlassPopover）
+        GlassPopover(
+            visible = expanded,
+            onDismiss = { expanded = false }
+        ) {
+            CircuitDiagnosticsPanel(
+                issues = issues,
+                onDismiss = { expanded = false },
+                onIssueClick = { issue ->
+                    expanded = false
+                    runCatching { onIssueClick(issue) }
+                }
+            )
         }
     }
 }
@@ -196,10 +200,6 @@ fun CircuitDiagnosticsPanel(
         modifier = modifier
             .widthIn(min = 280.dp, max = 340.dp)
             .fillMaxWidth(0.92f)
-            .shadow(12.dp, shape)
-            .clip(shape)
-            .background(Tokens.Colors.CardSurface.copy(alpha = 0.97f))
-            .border(1.dp, Tokens.Colors.Outline, shape)
             .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
         Row(
@@ -220,24 +220,12 @@ fun CircuitDiagnosticsPanel(
                 modifier = Modifier.weight(1f),
                 maxLines = 1
             )
-            val closePress = remember { MutableInteractionSource() }
-            Box(
-                modifier = Modifier
-                    .size(Tokens.Touch.min)
-                    .liquidPress(closePress, pressedScaleX = 1.16f, pressedScaleY = 1.14f)
-                    .clip(CircleShape)
-                    .background(Tokens.Colors.SurfaceVariant)
-                    .clickable(interactionSource = closePress, indication = null, role = Role.Button) { onDismiss() }
-                    .semantics { contentDescription = "关闭电路检查面板" },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Filled.Close,
-                    contentDescription = null,
-                    tint = LabColors.TextSecondary,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+            GlassIconButton(
+                icon = Icons.Filled.Close,
+                contentDescription = "关闭电路检查面板",
+                tint = LabColors.TextSecondary,
+                onClick = onDismiss
+            )
         }
         Text(
             if (badge.hasFault) {
@@ -276,7 +264,11 @@ private fun BoxScope.IssueCountBadge(count: Int, accent: Color) {
             .padding(top = 2.dp, end = 2.dp)
             .size(18.dp)
             .clip(CircleShape)
-            .background(accent),
+            .glassSurface(
+                role = GlassRole.BADGE,
+                cornerRadiusDp = 999f,
+                tint = accent
+            ),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -295,8 +287,8 @@ private fun IssueRow(issue: CircuitIssue, onClick: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .liquidClickable(GlassRole.ACCORDION) { onClick() }
             .clip(RoundedCornerShape(Tokens.Radius.md))
-            .clickable(role = Role.Button) { onClick() }
             .padding(horizontal = 8.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {

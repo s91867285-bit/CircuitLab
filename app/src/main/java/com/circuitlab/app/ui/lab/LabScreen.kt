@@ -5,7 +5,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import com.circuitlab.app.ui.perf.FrameRateManager
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -59,7 +58,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -98,6 +96,9 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -109,7 +110,6 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import com.circuitlab.app.data.LAB_AUTOSAVE_DEBOUNCE_MS
 import com.circuitlab.app.data.LAB_AUTOSAVE_MAX_WAIT_MS
 import com.circuitlab.app.data.LabAutosave
@@ -145,7 +145,18 @@ import com.circuitlab.app.ui.editor.connectionWarning
 import com.circuitlab.app.ui.editor.hasWireBetween
 import com.circuitlab.app.ui.editor.terminalSideName
 import com.circuitlab.app.ui.glass.GlassActionBar
-import com.circuitlab.app.ui.glass.liquidPress
+import com.circuitlab.app.ui.glass.components.GlassCheckbox
+import com.circuitlab.app.ui.glass.components.GlassChip
+import com.circuitlab.app.ui.glass.components.GlassIconButton
+import com.circuitlab.app.ui.glass.components.GlassMenuSurface
+import com.circuitlab.app.ui.glass.components.GlassPopover
+import com.circuitlab.app.ui.glass.components.GlassSlideToConfirm
+import com.circuitlab.app.ui.glass.components.GlassTabs
+import com.circuitlab.app.ui.glass.components.GlassTextInput
+import com.circuitlab.app.ui.glass.components.glassSurface
+import com.circuitlab.app.ui.glass.engine.GlassMorphMath
+import com.circuitlab.app.ui.glass.engine.GlassRole
+import com.circuitlab.app.ui.glass.engine.GlassSpringKind
 import com.circuitlab.app.ui.glass.GlassActionIcon
 import com.circuitlab.app.ui.glass.AppSettings
 import com.circuitlab.app.ui.glass.GlassActionSegment
@@ -162,6 +173,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import com.circuitlab.app.ui.glass.components.glassSpring
+import com.circuitlab.app.ui.glass.components.liquidClickable
+import com.circuitlab.app.ui.glass.components.liquidPress
+import com.circuitlab.app.ui.glass.components.rememberGlassPressFraction
+import com.circuitlab.app.ui.glass.engine.GlassEngine
+import androidx.compose.foundation.interaction.MutableInteractionSource
 
 /**
  * 电路实验室 V5 布局契约：
@@ -195,10 +212,12 @@ private enum class LabSheet { NONE, TOOLBOX, PARAM, WIRE, DETAILS }
  * 位移钳制不越过贴底位置，底栏不露幽灵图标。Animatable.animateTo
  * 默认以当前速度为初速度，中途反向打开/收起速度连续、不跳变。
  */
-private val LabSheetSpring = spring<Float>(dampingRatio = 0.58f, stiffness = 380f) // V18 工具箱/抽屉更弹性过冲
+private val LabSheetSpring: androidx.compose.animation.core.SpringSpec<Float>
+    get() = glassSpring(GlassSpringKind.POP)
 
 /** 三档高度切换弹簧：阻尼更高、几乎无过冲，避免档位间布局弹跳。 */
-private val LabSheetTierSpring = spring<Float>(dampingRatio = 0.88f, stiffness = 420f)
+private val LabSheetTierSpring: androidx.compose.animation.core.SpringSpec<Float>
+    get() = glassSpring(GlassSpringKind.SETTLE)
 
 /**
  * 工具箱高度档位（占整屏高比例，袁总要求）：拖把手只调大小、绝不
@@ -998,7 +1017,15 @@ fun LabScreen(
                         ).height(50.dp)
                     )
                 }
-                Column(Modifier.weight(1f)) {
+                Column(
+                    Modifier.weight(1f).heightIn(min = Tokens.Touch.min)
+                        .liquidClickable(GlassRole.CHIP) { editingName = true }
+                        .semantics {
+                            contentDescription =
+                                "修改实验名称：${experimentName.ifBlank { "未命名实验" }}"
+                        },
+                    verticalArrangement = Arrangement.Center
+                ) {
                     Text(
                         "电路实验室",
                         style = if (topBarCompact) {
@@ -1016,9 +1043,7 @@ fun LabScreen(
                         style = MaterialTheme.typography.labelMedium,
                         color = LabColors.TextSecondary,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable { editingName = true }
-                            .padding(vertical = 2.dp)
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 // 右上五键玻璃连体胶囊（袁总指定排布：撤销/重做/警示/
@@ -1122,17 +1147,13 @@ fun LabScreen(
                 )
                 // 电路检查面板：Popup 锚在顶栏下方右端，不参与顶栏
                 // 布局、不挤画布；点条目整组高亮+选中第一个+定位。
-                if (diagnosticsOpen) {
-                    val densityPx = LocalDensity.current
-                    Popup(
-                        alignment = Alignment.TopEnd,
-                        offset = IntOffset(
-                            with(densityPx) { (-12).dp.roundToPx() },
-                            with(densityPx) { 60.dp.roundToPx() }
-                        ),
-                        onDismissRequest = { diagnosticsOpen = false },
-                        properties = PopupProperties(focusable = true)
-                    ) {
+                // 电路检查面板从警示键液态长出（GlassPopover）
+                GlassPopover(
+                    visible = diagnosticsOpen,
+                    onDismiss = { diagnosticsOpen = false },
+                    offsetXDp = -12,
+                    offsetYDp = 60
+                ) {
                         CircuitDiagnosticsPanel(
                             issues = diagnosticIssues,
                             onDismiss = { diagnosticsOpen = false },
@@ -1153,7 +1174,6 @@ fun LabScreen(
                                 }
                             }
                         )
-                    }
                 }
             }
 
@@ -1915,18 +1935,17 @@ fun LabScreen(
         AnimatedVisibility(
             visible = snackText != null,
             enter = slideInVertically(
-                spring(dampingRatio = 0.72f, stiffness = 380f)
+                glassSpring(GlassSpringKind.POP)
             ) { it / 2 } + fadeIn(tween(180)),
             exit = fadeOut(tween(200)),
             modifier = Modifier.align(Alignment.BottomCenter)
                 .padding(horizontal = 16.dp, vertical = 68.dp)
         ) {
-            val shape = RoundedCornerShape(Tokens.Radius.lg)
+            val shape = RoundedCornerShape(Tokens.Radius.pill)
             Row(
                 Modifier.clip(shape)
-                    .background(Tokens.Colors.SnackbarSurface.copy(alpha = 0.97f))
-                    .border(1.dp, Color.White.copy(alpha = 0.16f), shape)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .glassSurface(role = GlassRole.TOAST, cornerRadiusDp = 999f)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -1942,7 +1961,7 @@ fun LabScreen(
                         color = Tokens.Colors.Selected,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clickable {
+                        modifier = Modifier.liquidClickable(GlassRole.CHIP) {
                             if (action == "撤销") undo()
                             snackText = null
                             snackAction = null
@@ -1964,24 +1983,16 @@ fun LabScreen(
             Box(
                 Modifier.fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.35f))
-                    .clickable { showMoreMenu = false }
+                    .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) { showMoreMenu = false }
                     .padding(top = 64.dp, end = 12.dp, bottom = 12.dp),
                 contentAlignment = Alignment.TopEnd
             ) {
-                // V18：菜单像液滴从右上三点键处弹性长出（FlClash 式），
-                // 锚点右上、弹簧微过冲，收起缩回按钮处。
-                AnimatedVisibility(
+                // 菜单从右上三点键液态长出（引擎 GlassMenuSurface：
+                // 锚点右上、颈部拉伸、弹簧微过冲，收起缩回按钮处）
+                GlassMenuSurface(
                     visible = showMoreMenu,
-                    enter = scaleIn(
-                        animationSpec = spring(dampingRatio = 0.58f, stiffness = 420f),
-                        initialScale = 0.55f,
-                        transformOrigin = TransformOrigin(0.92f, 0.02f)
-                    ) + fadeIn(tween(120)),
-                    exit = scaleOut(
-                        animationSpec = tween(160),
-                        targetScale = 0.65f,
-                        transformOrigin = TransformOrigin(0.92f, 0.02f)
-                    ) + fadeOut(tween(140))
+                    originX = 0.92f,
+                    originY = 0.02f
                 ) {
                 LabOverflowMenu(
                     showLabels = showLabels,
@@ -2044,36 +2055,36 @@ fun LabScreen(
         // ================= 清空二次确认（4.8） =================
         AnimatedVisibility(
             visible = showClearConfirm,
-            // FlClash 式弹窗：弹簧微过冲长出、缩回淡出
+            // 玻璃对话框升起（引擎 POP 弹簧）
             enter = scaleIn(
-                animationSpec = spring(dampingRatio = 0.62f, stiffness = 400f),
-                initialScale = 0.82f
+                animationSpec = glassSpring(GlassSpringKind.POP),
+                initialScale = 0.92f
             ) + fadeIn(tween(140)),
-            exit = scaleOut(tween(150), targetScale = 0.88f) + fadeOut(tween(130))
+            exit = scaleOut(glassSpring(GlassSpringKind.SETTLE), targetScale = 0.92f) +
+                fadeOut(glassSpring(GlassSpringKind.SETTLE))
         ) {
             Box(
                 Modifier.fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.5f))
-                    .clickable { showClearConfirm = false },
+                    .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) { showClearConfirm = false },
                 contentAlignment = Alignment.Center
             ) {
                 Column(
-                    Modifier.fillMaxWidth().padding(horizontal = 32.dp)
+                    Modifier.fillMaxWidth().padding(horizontal = 28.dp)
                         .clip(RoundedCornerShape(Tokens.Radius.lg))
-                        .background(Tokens.Colors.Surface)
-                        .border(1.dp, Tokens.Colors.Outline, RoundedCornerShape(Tokens.Radius.lg))
+                        .glassSurface(role = GlassRole.DIALOG, cornerRadiusDp = 28f)
                         .clickable(
                             interactionSource = remember {
-                                androidx.compose.foundation.interaction.MutableInteractionSource()
+                                MutableInteractionSource()
                             },
                             indication = null
                         ) {}
-                        .padding(18.dp),
+                        .padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
                         "清空画布？",
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleLarge,
                         color = LabColors.TextPrimary,
                         fontWeight = FontWeight.Bold
                     )
@@ -2082,14 +2093,11 @@ fun LabScreen(
                         style = Tokens.Type.body,
                         color = LabColors.TextSecondary
                     )
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        LabChip("取消") { showClearConfirm = false }
-                        Spacer(Modifier.width(8.dp))
-                        LabChip("清空", danger = true) {
+                    // 滑动确认清空（玻璃拇指，防误触；清空后仍可撤销）
+                    GlassSlideToConfirm(
+                        label = "滑动清空画布",
+                        doneLabel = "已清空",
+                        onConfirm = {
                             showClearConfirm = false
                             commit(EditorState())
                             selectedId = null; selectedWireId = null
@@ -2098,7 +2106,8 @@ fun LabScreen(
                             experimentName = "未命名实验"
                             showSnack("已清空画布", action = "撤销", durationMs = 5000L)
                         }
-                    }
+                    )
+                    LabChip("取消") { showClearConfirm = false }
                 }
             }
         }
@@ -2107,42 +2116,40 @@ fun LabScreen(
         AnimatedVisibility(
             visible = editingName,
             enter = scaleIn(
-                animationSpec = spring(dampingRatio = 0.60f, stiffness = 400f),
-                initialScale = 0.82f
+                animationSpec = glassSpring(GlassSpringKind.POP),
+                initialScale = 0.92f
             ) + fadeIn(tween(140)),
-            exit = scaleOut(tween(150), targetScale = 0.88f) + fadeOut(tween(130))
+            exit = scaleOut(glassSpring(GlassSpringKind.SETTLE), targetScale = 0.92f) +
+                fadeOut(glassSpring(GlassSpringKind.SETTLE))
         ) {
             Box(
                 Modifier.fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.5f))
-                    .clickable { editingName = false },
+                    .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) { editingName = false },
                 contentAlignment = Alignment.Center
             ) {
                 Column(
                     Modifier.fillMaxWidth().padding(horizontal = 28.dp)
                         .clip(RoundedCornerShape(Tokens.Radius.lg))
-                        .background(Tokens.Colors.CardSurface)
-                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(Tokens.Radius.lg))
+                        .glassSurface(role = GlassRole.DIALOG, cornerRadiusDp = 28f)
                         .clickable(
                             interactionSource = remember {
-                                androidx.compose.foundation.interaction.MutableInteractionSource()
+                                MutableInteractionSource()
                             },
                             indication = null
                         ) {}
-                        .padding(18.dp),
+                        .padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
                         "实验名称",
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleLarge,
                         color = LabColors.TextPrimary
                     )
-                    OutlinedTextField(
+                    GlassTextInput(
+                        label = "名称",
                         value = experimentName,
-                        onValueChange = { experimentName = it.take(50) },
-                        singleLine = true,
-                        label = { Text("名称") },
-                        modifier = Modifier.fillMaxWidth()
+                        onValueChange = { experimentName = it.take(50) }
                     )
                     Row(
                         Modifier.fillMaxWidth(),
@@ -2161,29 +2168,29 @@ fun LabScreen(
         AnimatedVisibility(
             visible = showLegend,
             enter = scaleIn(
-                animationSpec = spring(dampingRatio = 0.60f, stiffness = 400f),
-                initialScale = 0.82f
+                animationSpec = glassSpring(GlassSpringKind.POP),
+                initialScale = 0.92f
             ) + fadeIn(tween(140)),
-            exit = scaleOut(tween(150), targetScale = 0.88f) + fadeOut(tween(130))
+            exit = scaleOut(glassSpring(GlassSpringKind.SETTLE), targetScale = 0.92f) +
+                fadeOut(glassSpring(GlassSpringKind.SETTLE))
         ) {
             Box(
                 Modifier.fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.5f))
-                    .clickable { showLegend = false },
+                    .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) { showLegend = false },
                 contentAlignment = Alignment.Center
             ) {
                 Column(
                     Modifier.fillMaxWidth().padding(horizontal = 28.dp)
                         .clip(RoundedCornerShape(Tokens.Radius.lg))
-                        .background(Tokens.Colors.Surface)
-                        .border(1.dp, Tokens.Colors.Outline, RoundedCornerShape(Tokens.Radius.lg))
+                        .glassSurface(role = GlassRole.DIALOG, cornerRadiusDp = 28f)
                         .clickable(
                             interactionSource = remember {
-                                androidx.compose.foundation.interaction.MutableInteractionSource()
+                                MutableInteractionSource()
                             },
                             indication = null
                         ) {}
-                        .padding(18.dp)
+                        .padding(20.dp)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -2193,7 +2200,7 @@ fun LabScreen(
                     ) {
                         Text(
                             "图例",
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleLarge,
                             color = LabColors.TextPrimary,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f)
@@ -2308,7 +2315,7 @@ private fun LabBottomSheet(
     val glassBaseBrush = remember {
         Brush.verticalGradient(
             listOf(
-                Color(0xFF1B2742).copy(alpha = 0.97f),
+                Tokens.Colors.SheetSurfaceTop.copy(alpha = 0.97f),
                 Tokens.Colors.Surface.copy(alpha = 0.98f),
                 Tokens.Colors.Background.copy(alpha = 0.99f)
             )
@@ -2397,13 +2404,15 @@ private fun LabBottomSheet(
             // 操作栏（子控件点击/拖拽/滚动仍优先，不受影响）。
             .clickable(
                 interactionSource = remember {
-                    androidx.compose.foundation.interaction.MutableInteractionSource()
+                    MutableInteractionSource()
                 },
                 indication = null
             ) {}
     ) {
+        val handlePress = remember { MutableInteractionSource() }
         Box(
-            Modifier.fillMaxWidth().height(30.dp)
+            Modifier.fillMaxWidth().height(Tokens.Touch.min)
+                .liquidPress(handlePress, GlassRole.ACCORDION)
                 // 手柄错峰：抽屉动后 5% 起淡入（先于内容）
                 .graphicsLayer {
                     val hp = ((progressProvider() - 0.05f) / 0.55f)
@@ -2411,7 +2420,11 @@ private fun LabBottomSheet(
                     alpha = hp
                     translationY = (1f - hp) * 6.dp.toPx()
                 }
-                .clickable { latestOnHandleTap() }
+                .clickable(
+                    interactionSource = handlePress, indication = null,
+                    role = Role.Button
+                ) { latestOnHandleTap() }
+                .semantics { contentDescription = "调整面板高度" }
                 .pointerInput(Unit) {
                     detectVerticalDragGestures(
                         onDragStart = {
@@ -2582,6 +2595,7 @@ private fun WiringToolRow(active: Boolean, onClick: () -> Unit) {
     val accent = typeAccent(ComponentType.WIRE)
     Row(
         Modifier.fillMaxWidth().heightIn(min = 64.dp)
+            .liquidClickable(GlassRole.ACCORDION) { onClick() }
             .clip(shape)
             .background(
                 if (active) accent.copy(alpha = 0.20f)
@@ -2592,7 +2606,6 @@ private fun WiringToolRow(active: Boolean, onClick: () -> Unit) {
                 if (active) accent else Tokens.Colors.Outline,
                 shape
             )
-            .clickable { runCatching { onClick() } }
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -2610,7 +2623,8 @@ private fun WiringToolRow(active: Boolean, onClick: () -> Unit) {
                 "拖动或依次点选两个端子进行连线",
                 color = LabColors.TextTertiary,
                 fontSize = 12.sp,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
         Text(
@@ -2773,12 +2787,12 @@ private fun DetailsContent(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                OutlinedTextField(
+                                GlassTextInput(
+                                    label = "实验名称",
                                     value = experimentName,
                                     onValueChange = onNameChange,
-                                    label = { Text("实验名称") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.weight(1f),
+                                    fillWidth = false
                                 )
                                 LabChip("保存") { onSave() }
                             }
@@ -2882,12 +2896,14 @@ private fun ReadingsTable(
                     val selected = c.id == selectedId
                     Row(
                         Modifier.fillMaxWidth()
+                            .liquidClickable(GlassRole.ACCORDION) {
+                                onSelectComponent(c.id)
+                            }
                             .clip(RoundedCornerShape(Tokens.Radius.sm))
                             .background(
                                 if (selected) Tokens.Colors.SelectedContainer
                                 else Color.Transparent
                             )
-                            .clickable { onSelectComponent(c.id) }
                             .padding(horizontal = 6.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -3160,11 +3176,10 @@ private fun LabOverflowMenu(
         Modifier.fillMaxWidth(0.72f).widthIn(max = 330.dp)
             .heightIn(max = 620.dp)
             .clip(shape)
-            .background(Tokens.Colors.Surface.copy(alpha = 0.96f))
-            .border(1.dp, Tokens.Colors.Outline, shape)
+            .glassSurface(role = GlassRole.MENU_SURFACE, cornerRadiusDp = 28f)
             .clickable(
                 interactionSource = remember {
-                    androidx.compose.foundation.interaction.MutableInteractionSource()
+                    MutableInteractionSource()
                 },
                 indication = null
             ) {}
@@ -3216,30 +3231,35 @@ private fun LabOverflowMenu(
         MenuActionRow(
             Icons.Filled.Dashboard, "矩形回路",
             selected = currentLayoutForm == SceneLayoutMode.RECTANGULAR_LOOP,
+            checkable = true,
             onClick = { onSelectLayoutForm(SceneLayoutMode.RECTANGULAR_LOOP) }
         )
         MenuActionRow(
             Icons.Filled.Dashboard, "横排",
             subtitle = "上下两行蛇形",
             selected = currentLayoutForm == SceneLayoutMode.HORIZONTAL_ROWS,
+            checkable = true,
             onClick = { onSelectLayoutForm(SceneLayoutMode.HORIZONTAL_ROWS) }
         )
         MenuActionRow(
             Icons.Filled.Dashboard, "竖排",
             subtitle = "左右两列蛇形",
             selected = currentLayoutForm == SceneLayoutMode.VERTICAL_COLUMNS,
+            checkable = true,
             onClick = { onSelectLayoutForm(SceneLayoutMode.VERTICAL_COLUMNS) }
         )
         MenuActionRow(
             Icons.Filled.Dashboard, "紧凑",
             subtitle = "小间距收拢",
             selected = currentLayoutForm == SceneLayoutMode.COMPACT_LOOP,
+            checkable = true,
             onClick = { onSelectLayoutForm(SceneLayoutMode.COMPACT_LOOP) }
         )
         MenuActionRow(
             Icons.Filled.Dashboard, "展开",
             subtitle = "大间距铺满",
             selected = currentLayoutForm == SceneLayoutMode.EXPANDED_LOOP,
+            checkable = true,
             onClick = { onSelectLayoutForm(SceneLayoutMode.EXPANDED_LOOP) }
         )
         MenuActionRow(
@@ -3248,6 +3268,7 @@ private fun LabOverflowMenu(
             // 相对位置；改动过则按当前相对位置铺满重排，故始终可点
             subtitle = "按相对位置铺满（识别转入时为原图）",
             selected = currentLayoutForm == SceneLayoutMode.IMAGE_POSITIONS,
+            checkable = true,
             onClick = { onSelectLayoutForm(SceneLayoutMode.IMAGE_POSITIONS) }
         )
         MenuGroupTitle("帮助")
@@ -3290,7 +3311,7 @@ private fun MenuSwitchRow(
 ) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .clickable { runCatching { onCheckedChange(!checked) } }
+            .liquidClickable(GlassRole.ACCORDION) { onCheckedChange(!checked) }
             .padding(horizontal = 16.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -3305,14 +3326,16 @@ private fun MenuSwitchRow(
                 label,
                 color = LabColors.TextPrimary,
                 style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             if (subtitle != null) {
                 Text(
                     subtitle,
                     color = Tokens.Colors.Warning,
                     style = Tokens.Type.caption,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -3331,11 +3354,13 @@ private fun MenuActionRow(
     danger: Boolean = false,
     subtitle: String? = null,
     selected: Boolean = false,
+    // 仅单选行（排布形式）显示玻璃盖；普通动作行不挂空心圆
+    checkable: Boolean = false,
     onClick: () -> Unit
 ) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .clickable { runCatching { onClick() } }
+            .liquidClickable(GlassRole.ACCORDION) { onClick() }
             .padding(horizontal = 16.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -3351,28 +3376,35 @@ private fun MenuActionRow(
                 color = if (danger) Tokens.Colors.Danger else LabColors.TextPrimary,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             if (subtitle != null) {
                 Text(
                     subtitle,
                     color = LabColors.TextTertiary,
                     style = Tokens.Type.caption,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
-        if (selected) {
-            Icon(
-                Icons.Filled.Check, contentDescription = "当前排版",
-                tint = Tokens.Colors.Selected,
-                modifier = Modifier.size(22.dp)
+        if (checkable) {
+            GlassCheckbox(
+                checked = selected,
+                onCheckedChange = { runCatching { onClick() } },
+                accent = Tokens.Colors.Selected,
+                round = true,
+                contentDescription = if (selected) "当前排版" else label
             )
         }
     }
 }
 
-/** 分段选择行（读数/说明/仿真、速度三档共用）。 */
+/**
+ * 分段选择行（读数/说明/仿真、速度三档共用）：透镜旅行 Tabs，
+ * 拖动擦洗、松手按最近段立即触发。
+ */
 @Composable
 private fun SegmentedRow(
     labels: List<String>,
@@ -3380,42 +3412,13 @@ private fun SegmentedRow(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(Tokens.Radius.pill)
-    Row(
-        modifier.clip(shape)
-            .background(Tokens.Colors.CanvasBackground.copy(alpha = 0.9f))
-            .border(1.dp, Color.White.copy(alpha = 0.10f), shape)
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        labels.forEachIndexed { i, label ->
-            val active = i == selected
-            Box(
-                Modifier.weight(1f).height(40.dp)
-                    .clip(RoundedCornerShape(Tokens.Radius.pill))
-                    .background(
-                        if (active) Tokens.Colors.Selected.copy(alpha = 0.22f)
-                        else Color.Transparent
-                    )
-                    .border(
-                        1.dp,
-                        if (active) Tokens.Colors.Selected.copy(alpha = 0.7f)
-                        else Color.Transparent,
-                        RoundedCornerShape(Tokens.Radius.pill)
-                    )
-                    .clickable { runCatching { onSelect(i) } },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    label,
-                    color = if (active) LabColors.TextPrimary else LabColors.TextSecondary,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                    maxLines = 1
-                )
-            }
-        }
-    }
+    GlassTabs(
+        labels = labels,
+        selectedIndex = selected,
+        onSelect = onSelect,
+        modifier = modifier,
+        accent = Tokens.Colors.Selected
+    )
 }
 
 // ==================== CoachMark 6 步引导 =================
@@ -4201,7 +4204,8 @@ private fun ParamSlider(
                 fontWeight = FontWeight.SemiBold
             )
             Spacer(Modifier.width(8.dp))
-            OutlinedTextField(
+            GlassTextInput(
+                label = "",
                 value = inputText,
                 onValueChange = { text ->
                     inputText = text.take(10)
@@ -4220,11 +4224,11 @@ private fun ParamSlider(
                         }
                     }
                 },
-                singleLine = true,
                 isError = inputError != null,
-                suffix = { Text(unit, fontSize = 12.sp) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                modifier = Modifier.width(104.dp).heightIn(min = 48.dp)
+                suffix = unit,
+                keyboardType = KeyboardType.Decimal,
+                modifier = Modifier.width(104.dp),
+                fillWidth = false
             )
         }
         inputError?.let { error ->
@@ -4248,7 +4252,7 @@ private fun ParamSlider(
                 onValueChange = { v ->
                     if (v.isFinite()) runCatching { onValueChange(v) }
                 },
-                modifier = Modifier.weight(1f).height(40.dp)
+                modifier = Modifier.weight(1f).height(Tokens.Touch.min)
             )
             if (step != null) {
                 Spacer(Modifier.width(6.dp))
@@ -4284,7 +4288,7 @@ private fun LabSlider(
     var pressed by remember { mutableStateOf(false) }
     val thumbScale by animateFloatAsState(
         targetValue = if (pressed) 28f / 24f else 1f,
-        animationSpec = spring(dampingRatio = 0.58f, stiffness = 520f),
+        animationSpec = glassSpring(GlassSpringKind.PRESS_IN),
         label = "labSliderThumb"
     )
     Canvas(
@@ -4350,17 +4354,37 @@ private fun LabSlider(
                 )
             }
         }
-        // 按住柔光环 + 白色拇指
+        // 宽透镜拇指：按下打开成宽透镜（引擎形态），轨道在透镜下弯折
+        val pressFraction = ((thumbScale - 1f) / (28f / 24f - 1f)).coerceIn(0f, 1f)
+        val lensOut = FloatArray(2)
+        GlassMorphMath.sliderThumbLens(pressFraction, 0f, out = lensOut)
+        val lensW = thumbR * 2f * lensOut[0]
+        val lensH = thumbR * 2f * lensOut[1]
         if (thumbScale > 1.01f) {
-            drawCircle(
+            drawRoundRect(
                 Tokens.Colors.Selected.copy(alpha = 0.22f),
-                thumbR + 6.dp.toPx(), Offset(thumbX, cy)
+                Offset(thumbX - lensW / 2f - 6.dp.toPx(), cy - lensH / 2f - 6.dp.toPx()),
+                Size(lensW + 12.dp.toPx(), lensH + 12.dp.toPx()),
+                CornerRadius(lensH / 2f, lensH / 2f)
             )
         }
-        drawCircle(Color.Black.copy(alpha = 0.35f), thumbR, Offset(thumbX, cy + 1.5.dp.toPx()))
-        drawCircle(Color.White, thumbR, Offset(thumbX, cy))
-        drawCircle(
-            Tokens.Colors.Selected, thumbR, Offset(thumbX, cy),
+        drawRoundRect(
+            Color.Black.copy(alpha = 0.35f),
+            Offset(thumbX - lensW / 2f, cy - lensH / 2f + 1.5.dp.toPx()),
+            Size(lensW, lensH),
+            CornerRadius(lensH / 2f, lensH / 2f)
+        )
+        drawRoundRect(
+            Color.White.copy(alpha = 0.92f),
+            Offset(thumbX - lensW / 2f, cy - lensH / 2f),
+            Size(lensW, lensH),
+            CornerRadius(lensH / 2f, lensH / 2f)
+        )
+        drawRoundRect(
+            Tokens.Colors.Selected,
+            Offset(thumbX - lensW / 2f, cy - lensH / 2f),
+            Size(lensW, lensH),
+            CornerRadius(lensH / 2f, lensH / 2f),
             style = Stroke(2.dp.toPx())
         )
     }
@@ -4387,6 +4411,12 @@ private fun ToolItem(
     var dragTotal by remember { mutableStateOf(Offset.Zero) }
     var dragging by remember { mutableStateOf(false) }
     var suppressTapUntil by remember { mutableLongStateOf(0L) }
+    // 点按膨胀（拖动时改走拖拽放大 1.08，两者不叠乘防过胀）
+    val toolPress = remember { MutableInteractionSource() }
+    val toolPressFraction = rememberGlassPressFraction(toolPress, GlassRole.CHIP)
+    val chipPressScale = remember {
+        GlassEngine.recipe(GlassRole.CHIP).pressScaleX
+    }
     val shape = RoundedCornerShape(Tokens.Radius.md)
     val accent = typeAccent(type)
     val isWireMode = type == ComponentType.WIRE
@@ -4405,7 +4435,11 @@ private fun ToolItem(
                 translationY = if (dragging) {
                     dragTotal.y + grabOffset.y - centerOffset.y
                 } else 0f
-                val s = if (dragging) 1.08f else 1f
+                val s = if (dragging) {
+                    1.08f
+                } else {
+GlassMorphMath.swellScale(toolPressFraction.value, chipPressScale)
+                }
                 scaleX = s; scaleY = s
                 alpha = if (dragging) 0.92f else 1f
             }
@@ -4419,7 +4453,13 @@ private fun ToolItem(
                 if (active) accent else Color.White.copy(alpha = 0.10f),
                 shape
             )
-            .clickable { if (System.currentTimeMillis() >= suppressTapUntil) runCatching { onTap() } }
+            .clickable(
+                interactionSource = toolPress, indication = null
+            ) {
+                if (System.currentTimeMillis() >= suppressTapUntil) {
+                    runCatching { onTap() }
+                }
+            }
             .pointerInput(type) {
                 // 连线模式项只点选开关，不拖放（不再放置导线元件）
                 if (!isWireMode) {
@@ -4469,13 +4509,15 @@ private fun ToolItem(
             color = LabColors.TextPrimary,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
         Text(
             if (isWireMode) "拖动/点选端子" else typeSpec(type),
             color = LabColors.TextTertiary,
             fontSize = 12.sp,
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -4851,49 +4893,18 @@ private fun IconCircle(
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
-    val pressSource = remember {
-        androidx.compose.foundation.interaction.MutableInteractionSource()
-    }
-    Box(
-        Modifier.size(44.dp)
-            .liquidPress(pressSource)
-            .clip(CircleShape)
-            .background(Tokens.Colors.SurfaceVariant.copy(alpha = if (enabled) 0.92f else 0.45f))
-            .border(1.dp, Color.White.copy(alpha = 0.10f), CircleShape)
-            .clickable(interactionSource = pressSource, indication = null, enabled = enabled) { runCatching { onClick() } },
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            icon, contentDescription = description,
-            tint = if (enabled) LabColors.TextPrimary else LabColors.TextTertiary,
-            modifier = Modifier.size(20.dp)
-        )
-    }
+    GlassIconButton(
+        icon = icon,
+        contentDescription = description,
+        onClick = onClick,
+        tint = if (enabled) LabColors.TextPrimary else LabColors.TextTertiary,
+        enabled = enabled
+    )
 }
 
 @Composable
 private fun LabChip(text: String, danger: Boolean = false, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(Tokens.Radius.pill)
-    val pressSource = remember {
-        androidx.compose.foundation.interaction.MutableInteractionSource()
-    }
-    Box(
-        Modifier
-            .liquidPress(pressSource, pressedScaleX = 1.10f, pressedScaleY = 1.14f)
-            .clip(shape)
-            .background(Tokens.Colors.SurfaceVariant.copy(alpha = 0.92f))
-            .border(1.dp, Color.White.copy(alpha = 0.12f), shape)
-            .clickable(interactionSource = pressSource, indication = null) {
-                runCatching { onClick() }
-            }
-            .padding(horizontal = 14.dp, vertical = 10.dp)
-    ) {
-        Text(
-            text,
-            color = if (danger) LabColors.Danger else LabColors.TextPrimary,
-            style = MaterialTheme.typography.labelMedium
-        )
-    }
+    GlassChip(text = text, danger = danger, onClick = onClick)
 }
 
 private fun typeName(type: ComponentType): String = when (type) {

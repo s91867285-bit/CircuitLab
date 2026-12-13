@@ -148,7 +148,7 @@ private fun EntryContent(accent: Color, icon: ImageVector, title: String, subtit
     Column(Modifier.heightIn(min = Tokens.Touch.min)) {
         Icon(icon, contentDescription = title, tint = accent, modifier = Modifier.size(Tokens.Touch.icon))
         Spacer(Modifier.height(10.dp))
-        Text(title, style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary, maxLines = 1)
+        Text(title, style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(Tokens.Spacing.xs))
         // 说明 ≤2 行：文案已写短到完整显示，Ellipsis 仅作极端字号兜底
         Text(

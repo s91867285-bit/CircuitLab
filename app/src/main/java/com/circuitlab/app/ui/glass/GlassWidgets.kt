@@ -26,6 +26,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
+import com.circuitlab.app.ui.glass.components.liquidTouchPress
 
 private const val TAG = "GlassWidgets"
 
@@ -242,7 +243,7 @@ fun GlassActionBar(
             appliedSegments = segments
             view
         },
-        modifier = modifier,
+        modifier = modifier.liquidTouchPress(), // V23 整颗胶囊膨胀反馈（退出键/五键/操作栏统一）
         update = { view ->
             runCatching {
                 if (view is GlassCapsuleBar && view.accentColor != themeAccent) {
@@ -364,7 +365,7 @@ fun GlassIconCapsule(
             appliedSegments = segments
             view
         },
-        modifier = modifier,
+        modifier = modifier.liquidTouchPress(), // V23 整颗胶囊膨胀反馈（退出键/五键/操作栏统一）
         update = { view ->
             runCatching {
                 if (view is GlassCapsuleBar && view.accentColor != themeAccent) {

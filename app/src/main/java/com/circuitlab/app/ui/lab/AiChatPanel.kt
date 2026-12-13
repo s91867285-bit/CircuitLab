@@ -17,16 +17,22 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import com.circuitlab.app.ui.glass.liquidPress
+import com.circuitlab.app.ui.glass.components.GlassChip
+import com.circuitlab.app.ui.glass.components.GlassIconButton
+import com.circuitlab.app.ui.glass.components.GlassTextInput
+import com.circuitlab.app.ui.glass.components.glassSurface
+import com.circuitlab.app.ui.glass.engine.GlassRole
+import com.circuitlab.app.ui.glass.engine.GlassSpringKind
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -54,8 +60,6 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -113,6 +117,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.circuitlab.app.ui.glass.components.glassSpring
+import com.circuitlab.app.ui.glass.components.liquidClickable
 
 /**
 * 实验室 AI 对话（子任务 H）：顶栏五键胶囊内的 AI 星标是全实验室
@@ -237,6 +243,7 @@ internal fun labAiWantsDetail(question: String): Boolean =
 * @param statusText 画布顶部状态胶囊文案（通电/短路等），随摘要发出
 * @param onOpenAiSettings 去 AI 设置的导航回调；null 时窗内只给文字指引
 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LabAiChatOverlay(
     open: Boolean,
@@ -478,7 +485,9 @@ fun LabAiChatOverlay(
             FrameRateManager.gated {
                 progress.animateTo(
                     if (open) 1f else 0f,
-                    spring(dampingRatio = 0.72f, stiffness = 340f)
+                    glassSpring(
+                        if (open) GlassSpringKind.POP else GlassSpringKind.SETTLE
+                    )
                 )
             }
         }.onFailure { e ->
@@ -775,9 +784,8 @@ fun LabAiChatOverlay(
                     transformOrigin = TransformOrigin(0f, 1f)
                 }
                 .clip(shape)
-                // 近不透明墨蓝玻璃（与抽屉同口径，画布文字不透出）
-                .background(Tokens.Colors.Surface.copy(alpha = 0.97f))
-                .border(1.dp, Color.White.copy(alpha = 0.14f), shape)
+                // 玻璃 Popover 面（近不透明，画布文字不透出防印字）
+                .glassSurface(role = GlassRole.MENU_SURFACE, cornerRadiusDp = 28f)
                 // 吞掉窗内点击，避免穿透到遮罩误关
                 .clickable(
                     interactionSource = remember { MutableInteractionSource()},
@@ -819,41 +827,20 @@ fun LabAiChatOverlay(
                         )
                     }
                     if (messages.isNotEmpty()) {
-                        val clearPress = remember { MutableInteractionSource() }
-                        Box(
-                            Modifier.size(44.dp)
-                            .liquidPress(clearPress, pressedScaleX = 1.16f, pressedScaleY = 1.14f)
-                            .clip(CircleShape)
-                            .background(Tokens.Colors.SurfaceVariant)
-                            .clickable(interactionSource = clearPress, indication = null, enabled =!sending) {
-                                messages.clear()
-                            },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.Filled.DeleteOutline,
-                                contentDescription = "清空对话",
-                                tint = LabColors.TextSecondary,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                    }
-                    val closePress = remember { MutableInteractionSource() }
-                    Box(
-                        Modifier.size(44.dp)
-                        .liquidPress(closePress, pressedScaleX = 1.16f, pressedScaleY = 1.14f)
-                        .clip(CircleShape)
-                        .background(Tokens.Colors.SurfaceVariant)
-                        .clickable(interactionSource = closePress, indication = null) { onClose()},
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            Icons.Filled.Close,
-                            contentDescription = "关闭 AI 对话",
-                            tint = LabColors.TextPrimary,
-                            modifier = Modifier.size(19.dp)
+                        GlassIconButton(
+                            icon = Icons.Filled.DeleteOutline,
+                            contentDescription = "清空对话",
+                            tint = LabColors.TextSecondary,
+                            enabled = !sending,
+                            onClick = { messages.clear() }
                         )
                     }
+                    GlassIconButton(
+                        icon = Icons.Filled.Close,
+                        contentDescription = "关闭 AI 对话",
+                        tint = LabColors.TextPrimary,
+                        onClick = { onClose() }
+                    )
                 }
 
                 // ---- 未配置提示：给入口/指引 + 本地摘要，不假装回答 ----
@@ -885,7 +872,10 @@ fun LabAiChatOverlay(
                                 color = LabColors.TextSecondary
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             if (onOpenAiSettings!= null) {
                                 LabAiChip("去 AI 设置", accent = accent, filled = true) {
                                     runCatching { onClose() }
@@ -988,9 +978,10 @@ fun LabAiChatOverlay(
                                     style = Tokens.Type.caption,
                                     color = LabColors.Danger,
                                     fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.clip(RoundedCornerShape(Tokens.Radius.pill))
-                                    .clickable { sendJob?.cancel()}
-                                    .padding(horizontal = 10.dp, vertical = 12.dp)
+                                    modifier = Modifier
+                                    .liquidClickable(GlassRole.CHIP) { sendJob?.cancel() }
+                                    .clip(RoundedCornerShape(Tokens.Radius.pill))
+                                    .padding(horizontal = 12.dp, vertical = 14.dp)
                                 )
                             }
                         }
@@ -1013,37 +1004,21 @@ fun LabAiChatOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedTextField(
+                    GlassTextInput(
+                        label = "",
                         value = LabAiChatSession.draft,
-                        onValueChange = { LabAiChatSession.draft = it.take(1000)},
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                        placeholder = {
-                            Text(
-                                if (configState is LabAiConfigState.Ready) {
-                                    "问电路，或让我改电路…"
-                                } else {
-                                    "完成 AI 配置后可提问"
-                                },
-                                style = Tokens.Type.bodySmall,
-                                color = LabColors.TextTertiary
-                            )
+                        onValueChange = { LabAiChatSession.draft = it.take(1000) },
+                        placeholder = if (configState is LabAiConfigState.Ready) {
+                            "问电路，或让我改电路…"
+                        } else {
+                            "完成 AI 配置后可提问"
                         },
-                        textStyle = Tokens.Type.body,
-                        shape = RoundedCornerShape(Tokens.Radius.md),
+                        singleLine = false,
                         maxLines = 4,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = { sendDraft()}),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = LabColors.TextPrimary,
-                            unfocusedTextColor = LabColors.TextPrimary,
-                            focusedContainerColor = Tokens.Colors.SurfaceVariant
-                            .copy(alpha = 0.7f),
-                            unfocusedContainerColor = Tokens.Colors.SurfaceVariant
-                            .copy(alpha = 0.7f),
-                            focusedBorderColor = accent.copy(alpha = 0.8f),
-                            unfocusedBorderColor = Tokens.Colors.Outline,
-                            cursorColor = accent
-                        )
+                        imeAction = ImeAction.Send,
+                        onImeAction = { sendDraft() },
+                        modifier = Modifier.weight(1f),
+                        fillWidth = false
                     )
                     // 语音开关：点按开始说话转文字填入输入框，再点停止；
                     // 识别中麦克风呼吸脉动。无识别服务/无权限只提示不闪退。
@@ -1060,59 +1035,32 @@ fun LabAiChatOverlay(
                         label = "micPulseScale"
                     ).value
                     val micPulse = if (listening) micPulseRaw else 1f
-                    Box(
-                        Modifier.size(48.dp)
-                        .graphicsLayer {
+                    GlassIconButton(
+                        icon = Icons.Filled.Mic,
+                        contentDescription = if (listening) {
+                            "停止语音输入"
+                        } else "语音输入",
+                        tint = if (listening) Color.White else LabColors.TextPrimary,
+                        containerColor = if (listening) LabColors.Danger else null,
+                        sizeDp = 48,
+                        modifier = Modifier.graphicsLayer {
                             scaleX = micPulse
                             scaleY = micPulse
-                        }
-                        .clip(CircleShape)
-                        .background(
-                            if (listening) LabColors.Danger
-                            else Tokens.Colors.SurfaceVariant.copy(alpha = 0.8f)
-                        )
-                        .border(
-                            1.dp,
-                            if (listening) LabColors.Danger
-                            else Color.White.copy(alpha = 0.14f),
-                            CircleShape
-                        )
-                        .clickable { onMicClick() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            Icons.Filled.Mic,
-                            contentDescription = if (listening) {
-                                "停止语音输入"
-                            } else "语音输入",
-                            tint = if (listening) {
-                                Color.White
-                            } else LabColors.TextPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                        },
+                        onClick = { onMicClick() }
+                    )
                     val canSend = configState is LabAiConfigState.Ready &&
-                    !sending && LabAiChatSession.draft.isNotBlank()
-                    Box(
-                        Modifier.size(48.dp).clip(CircleShape)
-                        .background(
-                            if (canSend) accent
-                            else Tokens.Colors.SurfaceVariant.copy(alpha = 0.8f)
-                        )
-                        .clickable(enabled = canSend) { sendDraft()},
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.Send,
-                            contentDescription = "发送",
-                            tint = if (canSend) {
-                                Tokens.Colors.Background
-                            } else {
-                                LabColors.TextTertiary
-                            },
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
+                        !sending && LabAiChatSession.draft.isNotBlank()
+                    GlassIconButton(
+                        icon = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = "发送",
+                        tint = if (canSend) Tokens.Colors.Background
+                        else LabColors.TextTertiary,
+                        containerColor = if (canSend) accent else null,
+                        enabled = canSend,
+                        sizeDp = 48,
+                        onClick = { sendDraft() }
+                    )
                 }
             }
         }
@@ -1126,27 +1074,7 @@ private fun LabAiChip(
     filled: Boolean = false,
     onClick: () -> Unit
 ) {
-    val shape = RoundedCornerShape(999.dp)
-    Box(
-        Modifier.clip(shape)
-        .background(
-            if (filled) accent else Tokens.Colors.SurfaceVariant.copy(alpha = 0.9f)
-        )
-        .border(
-            1.dp,
-            if (filled) accent else Color.White.copy(alpha = 0.14f),
-            shape
-        )
-        .clickable { runCatching { onClick()}}
-        .padding(horizontal = 12.dp, vertical = 12.dp)
-    ) {
-        Text(
-            text,
-            style = Tokens.Type.caption,
-            color = if (filled) Tokens.Colors.Background else LabColors.TextPrimary,
-            fontWeight = if (filled) FontWeight.Bold else FontWeight.Medium
-        )
-    }
+    GlassChip(text = text, filled = filled, accent = accent, onClick = onClick)
 }
 
 @Composable
@@ -1233,9 +1161,10 @@ private fun LabAiMessageBubble(
                     style = Tokens.Type.caption,
                     color = if (retryEnabled) accent else LabColors.TextTertiary,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clip(RoundedCornerShape(Tokens.Radius.pill))
-                    .clickable(enabled = retryEnabled) { onRetry()}
-                    .padding(horizontal = 10.dp, vertical = 12.dp)
+                    modifier = Modifier
+                    .liquidClickable(GlassRole.CHIP, enabled = retryEnabled) { onRetry() }
+                    .clip(RoundedCornerShape(Tokens.Radius.pill))
+                    .padding(horizontal = 12.dp, vertical = 14.dp)
                 )
             }
         }

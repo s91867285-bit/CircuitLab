@@ -3,17 +3,24 @@ package com.circuitlab.app.ui.aisettings
 import android.content.Intent
 import android.util.Log
 import android.net.Uri
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import com.circuitlab.app.ui.glass.liquidPress
+import com.circuitlab.app.ui.glass.components.GlassActionButton
+import com.circuitlab.app.ui.glass.components.GlassButton
+import com.circuitlab.app.ui.glass.components.GlassChip
+import com.circuitlab.app.ui.glass.components.GlassDialog
+import com.circuitlab.app.ui.glass.components.GlassSelect
+import com.circuitlab.app.ui.glass.components.GlassSlideToConfirm
+import com.circuitlab.app.ui.glass.components.GlassTextInput
+import com.circuitlab.app.ui.glass.components.GlassToast
+import com.circuitlab.app.ui.glass.components.liquidPress
+import com.circuitlab.app.ui.glass.engine.GlassRole
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,15 +37,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,10 +51,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.circuitlab.app.ai.AIConfig
 import com.circuitlab.app.ai.AIConfigStore
@@ -83,6 +87,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.circuitlab.app.ui.glass.components.liquidClickable
 
 /**
  * AI 设置页（Compose 版，照搬英语助手 AiSettingsActivity 逻辑）：
@@ -179,6 +184,8 @@ private fun AiSettingsForm(
     ).joinToString("|")
 
     val dirty = formSnapshot() != savedSnapshot
+    // 本次进页后是否成功保存过：初始无脏不冒充「已保存」液滴完成态
+    var savedOnce by remember { mutableStateOf(false) }
 
     /** 从表单构建配置；校验失败返回 null 并把原因写到结果区（与英语助手一致）。 */
     fun readForm(): AIConfig? {
@@ -346,6 +353,7 @@ private fun AiSettingsForm(
         // 让 AIService 立即读到新配置，无需重启 App。
         runCatching { AIService.init(context) }
         savedSnapshot = snapshotOf(config)
+        savedOnce = true
         setResult(
             when {
                 !config.enabled -> "已保存。AI 总开关未开启，AI 功能不可用（本地电路计算不受影响）。"
@@ -354,7 +362,7 @@ private fun AiSettingsForm(
             },
             success = config.enabled && config.apiKey.isNotBlank()
         )
-        Toast.makeText(context, "AI 设置已保存", Toast.LENGTH_SHORT).show()
+        GlassToast.show("AI 设置已保存")
         refreshQuotaSafely(manual = true)
         }
     }
@@ -371,7 +379,7 @@ private fun AiSettingsForm(
         runCatching { AIService.init(context) }
         savedSnapshot = snapshotOf(cleared)
         setResult("已清除本机保存的 API Key，其他设置保留。如密钥可能已泄露，请在服务商处吊销并重新生成。")
-        Toast.makeText(context, "API Key 已清除", Toast.LENGTH_SHORT).show()
+        GlassToast.show("API Key 已清除")
         refreshQuotaSafely(manual = true)
         }
     }
@@ -415,24 +423,34 @@ private fun AiSettingsForm(
     }
 
     if (showClearConfirm) {
-        AlertDialog(
-            onDismissRequest = { showClearConfirm = false },
-            title = { Text("清除 API Key？", color = LabColors.TextPrimary) },
-            text = { Text("将清除本机保存的 API Key，其他设置保留。确认清除？", color = LabColors.TextSecondary) },
-            confirmButton = {
-                TextButton(onClick = { showClearConfirm = false; clearKey() }) {
-                    Text("清除", color = LabColors.Danger)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showClearConfirm = false }) {
-                    Text("取消", color = LabColors.TextSecondary)
-                }
-            },
-            containerColor = LabColors.Surface,
-            // FlClash 式弹窗：28dp 大圆角（弹出动画由 Dialog 窗口承担）
-            shape = RoundedCornerShape(Tokens.Radius.lg)
-        )
+        // 玻璃对话框升起 + 滑动确认清除（危险操作防误触）
+        GlassDialog(onDismiss = { showClearConfirm = false }) {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text(
+                    "清除 API Key？",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = LabColors.TextPrimary
+                )
+                Text(
+                    "将清除本机保存的 API Key，其他设置保留。滑动到末端确认清除。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = LabColors.TextSecondary
+                )
+                GlassSlideToConfirm(
+                    label = "滑动清除 API Key",
+                    doneLabel = "已清除",
+                    onConfirm = {
+                        showClearConfirm = false
+                        clearKey()
+                    }
+                )
+                GlassButton(
+                    text = "取消",
+                    onClick = { showClearConfirm = false },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
     }
 
     val scrollState = rememberScrollState()
@@ -447,16 +465,22 @@ private fun AiSettingsForm(
                 val backPress = remember { MutableInteractionSource() }
                 Box(
                     Modifier.heightIn(min = 52.dp).widthIn(min = 88.dp)
-                        .liquidPress(backPress, pressedScaleX = 1.12f, pressedScaleY = 1.14f)
+                        .liquidPress(backPress, GlassRole.BUTTON)
                         .clip(RoundedCornerShape(Tokens.Radius.pill))
                         .background(Tokens.Colors.SurfaceVariant)
                         .border(1.dp, Tokens.Colors.Outline, RoundedCornerShape(Tokens.Radius.pill))
-                        .clickable(interactionSource = backPress, indication = null) { onBack() }
+                        .clickable(interactionSource = backPress, indication = null, role = Role.Button) { onBack() }
+                        .semantics { contentDescription = "返回" }
                         .padding(horizontal = 14.dp),
                     contentAlignment = Alignment.Center
                 ) { Text("‹ 返回", color = accent, style = MaterialTheme.typography.titleMedium) }
                 Spacer(Modifier.size(10.dp))
-                Text("AI 设置", style = MaterialTheme.typography.titleLarge, color = LabColors.TextPrimary)
+                Text(
+                    "AI 设置", style = MaterialTheme.typography.titleLarge,
+                    color = LabColors.TextPrimary, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
             }
         } else {
             PageTitle("AI 设置", "服务商 · 模型 · 额度（API Key 仅保存在本机）")
@@ -471,19 +495,25 @@ private fun AiSettingsForm(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(8.dp).clip(CircleShape).background(statusColor))
             Spacer(Modifier.size(8.dp))
-            Text(statusLabel, color = statusColor, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                statusLabel, color = statusColor,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
             Spacer(Modifier.size(12.dp))
             Text(
                 provider.displayName + " / " + model.ifBlank { "未填写" },
                 color = LabColors.TextSecondary,
-                style = MaterialTheme.typography.bodyMedium
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
         }
 
         // 启用开关
         GlassCard(Modifier.fillMaxWidth()) {
             Row(
-                Modifier.fillMaxWidth().clickable { enabled = !enabled },
+                Modifier.fillMaxWidth().liquidClickable(GlassRole.ACCORDION) { enabled = !enabled },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -503,40 +533,22 @@ private fun AiSettingsForm(
             }
         }
 
-        // 服务商选择
+        // 服务商选择（下拉从按钮液态长出）
         SectionTitle("服务商", "切换服务商时自动填入默认 Base URL 与模型")
-        GlassCard(Modifier.fillMaxWidth()) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                AIProviderType.values().forEach { p ->
-                    val selected = provider == p
-                    Box(
-                        Modifier.heightIn(min = Tokens.Touch.min).clip(RoundedCornerShape(Tokens.Radius.pill))
-                            .background(if (selected) accent else LabColors.SurfaceVariant)
-                            .border(
-                                1.dp,
-                                if (selected) accent else LabColors.Outline,
-                                RoundedCornerShape(Tokens.Radius.pill)
-                            )
-                            .clickable {
-                                if (provider != p) {
-                                    provider = p
-                                    applyProviderDefaults(p)
-                                }
-                            }
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
-                    ) {
-                        Text(
-                            p.displayName,
-                            color = if (selected) LabColors.Background else LabColors.TextPrimary,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                        )
-                    }
+        GlassSelect(
+            label = "服务商",
+            options = AIProviderType.values().map { it.displayName },
+            selectedIndex = AIProviderType.values().indexOf(provider).coerceAtLeast(0),
+            onSelect = { index ->
+                val p = AIProviderType.values()[index]
+                if (provider != p) {
+                    provider = p
+                    applyProviderDefaults(p)
                 }
-            }
-        }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            accent = accent
+        )
 
         // 连接配置（常用项）：API Key（掩码显示）+ 模型
         SectionTitle("API Key 与模型")
@@ -553,12 +565,10 @@ private fun AiSettingsForm(
                         PasswordVisualTransformation()
                     },
                     trailing = {
-                        TextButton(
-                            onClick = { keyVisible = !keyVisible },
-                            modifier = Modifier.heightIn(min = Tokens.Touch.min)
-                        ) {
-                            Text(if (keyVisible) "隐藏" else "显示", color = LabColors.Secondary)
-                        }
+                        GlassChip(
+                            text = if (keyVisible) "隐藏" else "显示",
+                            onClick = { keyVisible = !keyVisible }
+                        )
                     }
                 )
                 if (apiKey.isNotBlank() && !keyVisible) {
@@ -570,16 +580,14 @@ private fun AiSettingsForm(
                     )
                 }
                 Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                    TextButton(
-                        onClick = { showClearConfirm = true },
+                    GlassButton(
+                        text = "清除 API Key",
+                        contentColor = if (apiKey.isNotBlank()) {
+                            LabColors.Danger
+                        } else LabColors.TextTertiary,
                         enabled = apiKey.isNotBlank(),
-                        modifier = Modifier.heightIn(min = Tokens.Touch.min)
-                    ) {
-                        Text(
-                            "清除 API Key",
-                            color = if (apiKey.isNotBlank()) LabColors.Danger else LabColors.TextTertiary
-                        )
-                    }
+                        onClick = { showClearConfirm = true }
+                    )
                 }
                 AiTextField(
                     label = if (provider == AIProviderType.DOUBAO) "模型（模型名称或接入点 ID，ep- 开头）" else "模型",
@@ -639,7 +647,7 @@ private fun AiSettingsForm(
                         onValueChange = { v ->
                             temperature = ((v * 10).roundToInt().coerceIn(0, 20)) / 10.0
                         },
-                        modifier = Modifier.fillMaxWidth().height(42.dp)
+                        modifier = Modifier.fillMaxWidth().height(Tokens.Touch.min)
                     )
                     Text(
                         "温度越低输出越稳定（电路题建议 0.2–0.4），越高随机性越强、越易出错",
@@ -652,23 +660,23 @@ private fun AiSettingsForm(
 
         // 测试 / 保存
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-            OutlinedButton(
+            GlassButton(
+                text = if (testing) "测试中…" else "测试连接",
                 onClick = { testConnection() },
                 enabled = !testing,
-                modifier = Modifier.weight(1f).heightIn(min = Tokens.Touch.comfortable)
-            ) {
-                Text(if (testing) "测试中…" else "测试连接", color = LabColors.Secondary)
-            }
-            Button(
+                contentColor = LabColors.Secondary,
+                modifier = Modifier.weight(1f)
+            )
+            // 保存：箭头液滴在保存成功（无脏标记）时熔入按钮
+            GlassActionButton(
+                label = "保存",
+                doneLabel = "已保存",
+                done = savedOnce && !dirty,
                 onClick = { save() },
-                modifier = Modifier.weight(1f).heightIn(min = Tokens.Touch.comfortable),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = accent,
-                    contentColor = LabColors.Background
-                )
-            ) {
-                Text("保存")
-            }
+                containerColor = accent,
+                contentColor = LabColors.Background,
+                modifier = Modifier.weight(1f)
+            )
         }
         if (dirty) {
             Text(
@@ -718,27 +726,29 @@ private fun AiSettingsForm(
                     Text(quotaUpdated, style = MaterialTheme.typography.labelMedium, color = LabColors.TextTertiary)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
+                    GlassButton(
+                        text = if (quotaLoading) "查询中…" else "刷新额度",
                         onClick = { refreshQuotaSafely(manual = true) },
                         enabled = !quotaLoading,
-                        modifier = Modifier.heightIn(min = Tokens.Touch.comfortable)
-                    ) {
-                        Text(if (quotaLoading) "查询中…" else "刷新额度", color = LabColors.Secondary)
-                    }
+                        contentColor = LabColors.Secondary,
+                        modifier = Modifier.weight(1f)
+                    )
                     val link = quotaLinkUrl
                     if (link != null) {
-                        OutlinedButton(
-                            modifier = Modifier.heightIn(min = Tokens.Touch.comfortable),
+                        GlassButton(
+                            text = quotaLinkLabel ?: "打开官网查看额度",
+                            contentColor = LabColors.Secondary,
                             onClick = {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
-                            }.onFailure {
-                                Toast.makeText(context, "无法打开浏览器", Toast.LENGTH_SHORT).show()
-                            }
-                            }
-                        ) {
-                            Text(quotaLinkLabel ?: "打开官网查看额度", color = LabColors.Secondary)
-                        }
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(link))
+                                    )
+                                }.onFailure {
+                                    GlassToast.show("无法打开浏览器")
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
             }
@@ -781,23 +791,12 @@ private fun AiTextField(
     visualTransformation: VisualTransformation = VisualTransformation.None,
     trailing: (@Composable () -> Unit)? = null
 ) {
-    OutlinedTextField(
+    GlassTextInput(
+        label = label,
         value = value,
         onValueChange = onValueChange,
-        label = { Text(label) },
-        singleLine = true,
+        keyboardType = keyboardType,
         visualTransformation = visualTransformation,
-        trailingIcon = trailing,
-        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedTextColor = LabColors.TextPrimary,
-            unfocusedTextColor = LabColors.TextPrimary,
-            focusedBorderColor = MaterialTheme.colorScheme.primary,
-            unfocusedBorderColor = LabColors.Outline,
-            focusedLabelColor = MaterialTheme.colorScheme.primary,
-            unfocusedLabelColor = LabColors.TextSecondary,
-            cursorColor = MaterialTheme.colorScheme.primary
-        ),
-        modifier = Modifier.fillMaxWidth()
+        trailing = trailing
     )
 }
