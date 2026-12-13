@@ -10,7 +10,10 @@ import kotlin.math.abs
 import kotlin.math.roundToLong
 
 /**
- * V5 设计令牌：全应用唯一的颜色 / 间距 / 圆角 / 字号 / 触控 / 线宽来源。
+ * 设计令牌：全应用唯一的颜色 / 间距 / 圆角 / 字号 / 触控 / 线宽来源。
+ * V20 按 FlClash（Material You 圆润）档位复刻：外层容器 28dp、内卡
+ * 24dp、小件 16dp、卡间距 14–16dp、页边距 16dp、大标题左对齐粗体；
+ * 配色仍为深夜词典（深墨蓝 + 黄铜/青绿），功能与文案不变。
  *
  * 约定（硬性下限，改令牌时不得突破）：
  * - 字号一律 ≥12sp（[Type.caption] 为最小档）；
@@ -68,19 +71,24 @@ object Tokens {
     object Spacing {
         val xs = 4.dp
         val sm = 8.dp
-        val md = 12.dp
+        val md = 14.dp
         val lg = 16.dp
         val xl = 20.dp
         val xxl = 24.dp
-        val page = 20.dp
-        /** 底部导航（64dp）+ 间距的页面底部留白，避免内容被导航遮挡。 */
-        val bottomClearance = 92.dp
+        /** 页面左右边距（FlClash 档 16dp）。 */
+        val page = 16.dp
+        /** 卡片间距（FlClash 档 12–16dp，取 14）。 */
+        val card = 14.dp
+        /** 底部悬浮胶囊（68dp）+ 上下各 16dp 的页面底部留白。 */
+        val bottomClearance = 100.dp
     }
 
+    /** FlClash 圆角档：小件/芯片内层 16、内卡 24、外层容器/弹窗 28。 */
     object Radius {
-        val sm = 10.dp
-        val md = 14.dp
-        val lg = 20.dp
+        val sm = 16.dp
+        val md = 24.dp
+        val lg = 28.dp
+        val xl = 32.dp
         val pill = 999.dp
     }
 
@@ -90,22 +98,23 @@ object Tokens {
         val bodySmall = TextStyle(fontSize = 13.sp, lineHeight = 19.sp)
         val body = TextStyle(fontSize = 14.sp, lineHeight = 21.sp)
         val bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 24.sp)
-        val title = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
-        val titleLarge = TextStyle(fontSize = 20.sp, lineHeight = 27.sp, fontWeight = FontWeight.SemiBold)
-        val headline = TextStyle(fontSize = 26.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold)
+        val title = TextStyle(fontSize = 17.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold)
+        val titleLarge = TextStyle(fontSize = 22.sp, lineHeight = 29.sp, fontWeight = FontWeight.Bold)
+        /** FlClash 式大标题：左对齐、32sp 特粗。 */
+        val headline = TextStyle(fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.ExtraBold)
     }
 
     object Touch {
         /** 可点击区域最小边长（硬性下限）。 */
         val min = 44.dp
-        /** 列表行/按钮的舒适高度。 */
-        val comfortable = 48.dp
+        /** 列表行/按钮的舒适高度（FlClash 圆润大按钮档）。 */
+        val comfortable = 52.dp
         /** 标题栏高度。 */
-        val topBar = 56.dp
-        /** 底部导航栏高度（不含 navigationBars 安全区）。 */
-        val bottomNav = 64.dp
+        val topBar = 64.dp
+        /** 底部悬浮胶囊导航高度（不含 navigationBars 安全区）。 */
+        val bottomNav = 68.dp
         val icon = 24.dp
-        val iconLarge = 28.dp
+        val iconLarge = 30.dp
     }
 
     object Stroke {

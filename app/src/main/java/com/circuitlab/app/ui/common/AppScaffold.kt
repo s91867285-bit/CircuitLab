@@ -3,7 +3,7 @@ package com.circuitlab.app.ui.common
 import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.LaunchedEffect
 import com.circuitlab.app.ui.perf.FrameRateManager
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Assessment
@@ -121,7 +122,8 @@ fun AppScaffold(
 }
 
 /**
- * 56dp 标题栏：返回区 ≥44dp 整块可点，标题单行省略，
+ * 64dp 标题栏（FlClash 式）：左侧圆形返回钮（44dp 全圆）+ 左对齐
+ * 粗体大标题，右上动作位放圆形图标按钮；标题单行省略，
  * 副标题至多 1 行（长说明放页面内容区，不挤标题栏）。
  * 本组件不处理安全区——由 [AppScaffold] 或调用方 statusBarsPadding 负责。
  */
@@ -141,17 +143,19 @@ fun AppTopBar(
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (onBack != null) {
+            // FlClash 式圆形返回钮：全圆实色底 + 粗箭头，触控 44dp
             Box(
-                Modifier.heightIn(min = Tokens.Touch.min)
-                    .clip(RoundedCornerShape(Tokens.Radius.md))
+                Modifier.size(Tokens.Touch.min)
+                    .clip(CircleShape)
+                    .background(Tokens.Colors.SurfaceVariant)
+                    .border(Tokens.Stroke.hairline, Tokens.Colors.Outline, CircleShape)
                     .clickable(role = Role.Button) { runCatching { onBack() } }
-                    .semantics { contentDescription = "返回" }
-                    .padding(horizontal = Tokens.Spacing.md, vertical = Tokens.Spacing.sm),
-                contentAlignment = Alignment.CenterStart
+                    .semantics { contentDescription = "返回" },
+                contentAlignment = Alignment.Center
             ) {
-                Text("‹ 返回", color = accentColor, style = MaterialTheme.typography.titleMedium)
+                Text("‹", color = accentColor, style = MaterialTheme.typography.titleLarge)
             }
-            Spacer(Modifier.width(Tokens.Spacing.sm))
+            Spacer(Modifier.width(Tokens.Spacing.md))
         }
         Column(Modifier.weight(1f)) {
             Text(
@@ -195,12 +199,20 @@ fun AppBottomNav(
     accent: Color? = null
 ) {
     val accentColor = accent ?: rememberAccentColor()
+    // FlClash 式底部悬浮全圆胶囊：左右留边 20dp、距底 16dp，
+    // 选中段全圆浅色填充（见 BottomNavItem）；玻璃胶囊仍为主导航，
+    // 本组件为内容层等价形态，两者勿同屏叠加。
     Row(
         modifier.fillMaxWidth()
-            .background(Tokens.Colors.Surface)
-            .border(Tokens.Stroke.hairline, Tokens.Colors.Outline)
             .navigationBarsPadding()
+            .padding(horizontal = 20.dp, vertical = Tokens.Spacing.lg)
             .height(Tokens.Touch.bottomNav)
+            .clip(RoundedCornerShape(Tokens.Radius.pill))
+            .background(Tokens.Colors.Surface)
+            .border(
+                Tokens.Stroke.hairline, Tokens.Colors.Outline,
+                RoundedCornerShape(Tokens.Radius.pill)
+            )
             .padding(horizontal = Tokens.Spacing.sm),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -239,13 +251,18 @@ private fun BottomNavItem(
     val animatedWidthAnim = remember { Animatable(widthTargetDp) }
     LaunchedEffect(widthTargetDp) {
         runCatching {
-            FrameRateManager.gated { animatedWidthAnim.animateTo(widthTargetDp, tween(220)) }
+            FrameRateManager.gated {
+                animatedWidthAnim.animateTo(
+                    widthTargetDp,
+                    spring(dampingRatio = 0.72f, stiffness = 420f)
+                )
+            }
         }
     }
     val animatedWidth = animatedWidthAnim.value.dp
     Box(
         modifier.heightIn(min = Tokens.Touch.min)
-            .clip(RoundedCornerShape(Tokens.Radius.md))
+            .clip(RoundedCornerShape(Tokens.Radius.pill))
             .clickable(role = Role.Tab) { onClick() }
             .semantics {
                 selected = isSelected
@@ -258,10 +275,10 @@ private fun BottomNavItem(
             verticalArrangement = Arrangement.Center
         ) {
             Box(
-                Modifier.width(animatedWidth).height(30.dp)
+                Modifier.width(animatedWidth).height(36.dp)
                     .clip(RoundedCornerShape(Tokens.Radius.pill))
                     .background(
-                        if (isSelected) accent.copy(alpha = 0.22f) else Color.Transparent
+                        if (isSelected) accent.copy(alpha = 0.28f) else Color.Transparent
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -269,7 +286,7 @@ private fun BottomNavItem(
                     destination.icon,
                     contentDescription = null,
                     tint = if (isSelected) accent else LabColors.TextSecondary,
-                    modifier = Modifier.size(Tokens.Touch.icon)
+                    modifier = Modifier.size(26.dp)
                 )
             }
             Spacer(Modifier.height(2.dp))

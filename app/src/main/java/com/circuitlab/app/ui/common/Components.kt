@@ -1,7 +1,11 @@
 package com.circuitlab.app.ui.common
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,10 +22,18 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -32,8 +44,10 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -90,7 +104,7 @@ fun GlassCard(
         m = m.heightIn(min = Tokens.Touch.min)
             .clickable(interactionSource = pressSource, indication = null, role = Role.Button) { onClick() }
     }
-    Box(m.padding(18.dp)) { content() }
+    Box(m.padding(horizontal = 20.dp, vertical = 18.dp)) { content() }
 }
 
 /** 区块标题：可选主题色竖条 + 标题 + ≤2 行副标题（文案须短到不截断）。 */
@@ -100,13 +114,13 @@ fun SectionTitle(title: String, subtitle: String? = null, accent: Color? = null)
         if (accent != null) {
             // 主题色竖条：改色时标题区一眼可见地跟随
             Box(
-                Modifier.padding(top = 3.dp).width(4.dp).height(22.dp)
-                    .clip(RoundedCornerShape(2.dp)).background(accent)
+                Modifier.padding(top = 2.dp).width(5.dp).height(24.dp)
+                    .clip(RoundedCornerShape(Tokens.Radius.pill)).background(accent)
             )
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(Tokens.Spacing.md))
         }
         Column {
-            Text(title, style = MaterialTheme.typography.titleLarge, color = LabColors.TextPrimary)
+            Text(title, style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
             if (subtitle != null) {
                 Spacer(Modifier.height(Tokens.Spacing.xs))
                 Text(
@@ -167,6 +181,7 @@ fun EmptyState(
                 Button(
                     onClick = { runCatching { onAction() } },
                     modifier = Modifier.heightIn(min = Tokens.Touch.comfortable),
+                    shape = RoundedCornerShape(Tokens.Radius.pill),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = accent,
                         contentColor = Tokens.Colors.Background
@@ -221,17 +236,37 @@ fun ExpandableSection(
                     }
                 }
                 Spacer(Modifier.width(Tokens.Spacing.sm))
-                Text(
-                    if (expanded) "收起 ⌃" else "展开 ›",
-                    style = Tokens.Type.body,
-                    color = accent ?: LabColors.Secondary,
-                    maxLines = 1
+                // FlClash 式：箭头随展开弹簧旋转 90°，文案不变
+                val chevronTurn by animateFloatAsState(
+                    targetValue = if (expanded) 90f else 0f,
+                    animationSpec = spring(dampingRatio = 0.62f, stiffness = 420f),
+                    label = "expandChevron"
                 )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (expanded) "收起" else "展开",
+                        style = Tokens.Type.body,
+                        color = accent ?: LabColors.Secondary,
+                        maxLines = 1
+                    )
+                    Spacer(Modifier.width(2.dp))
+                    Text(
+                        "›",
+                        style = Tokens.Type.title,
+                        color = accent ?: LabColors.Secondary,
+                        maxLines = 1,
+                        modifier = Modifier.rotate(chevronTurn)
+                    )
+                }
             }
             AnimatedVisibility(
                 visible = expanded,
-                enter = expandVertically(),
-                exit = shrinkVertically()
+                enter = expandVertically(
+                    animationSpec = spring(dampingRatio = 0.80f, stiffness = 380f)
+                ) + fadeIn(spring(dampingRatio = 0.80f, stiffness = 380f)),
+                exit = shrinkVertically(
+                    animationSpec = spring(dampingRatio = 0.88f, stiffness = 460f)
+                ) + fadeOut(spring(dampingRatio = 0.88f, stiffness = 460f))
             ) {
                 Column(Modifier.padding(top = Tokens.Spacing.md)) { content() }
             }
@@ -266,9 +301,132 @@ fun EntryRow(
                 )
             }
             Spacer(Modifier.width(Tokens.Spacing.sm))
-            Text("›", style = Tokens.Type.titleLarge, color = accent)
+            Box(
+                Modifier.size(34.dp).clip(CircleShape)
+                    .background(Tokens.Colors.SurfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("›", style = Tokens.Type.titleLarge, color = accent)
+            }
         }
     }
+}
+
+/**
+ * FlClash 式页面大标题：左对齐 32sp 特粗 + 副标题，
+ * 右上可选圆形图标按钮区（[actions]，一般放 [CircularIconButton]）。
+ * 一级页（首页/我的/AI设置/分析）统一走此头，不再各写标题排版。
+ */
+@Composable
+fun PageTitle(
+    title: String,
+    subtitle: String? = null,
+    modifier: Modifier = Modifier,
+    actions: (@Composable () -> Unit)? = null
+) {
+    Row(
+        modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.headlineMedium,
+                color = LabColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (subtitle != null) {
+                Spacer(Modifier.height(Tokens.Spacing.xs))
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = LabColors.TextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (actions != null) {
+            Spacer(Modifier.width(Tokens.Spacing.md))
+            actions()
+        }
+    }
+}
+
+/**
+ * FlClash 式右上圆形图标按钮：44dp 全圆实色底 + 粗实心图标，
+ * 按压走液态玻璃 press 形变（与卡片同手感）。
+ */
+@Composable
+fun CircularIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    tint: Color? = null,
+    container: Color = Tokens.Colors.SurfaceVariant,
+    onClick: () -> Unit
+) {
+    val accent = rememberAccentColor()
+    val pressSource = remember { MutableInteractionSource() }
+    Box(
+        modifier.size(Tokens.Touch.min)
+            .liquidPress(pressSource, pressedScaleX = 1.06f, pressedScaleY = 1.06f)
+            .clip(CircleShape)
+            .background(container)
+            .border(Tokens.Stroke.hairline, CardBorder, CircleShape)
+            .clickable(
+                interactionSource = pressSource, indication = null, role = Role.Button
+            ) { runCatching { onClick() } },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            icon,
+            contentDescription = contentDescription,
+            tint = tint ?: accent,
+            modifier = Modifier.size(Tokens.Touch.icon)
+        )
+    }
+}
+
+/**
+ * Material You / FlClash 式开关：全圆轨道、拇指带 ✓/× 图标、
+ * 拇指滑动与图标切换由 Material3 弹簧驱动；配色沿深夜词典
+ * （开=主题色轨道 + 深底拇指，关=墨蓝轨道 + 灰蓝拇指）。
+ * [accent] 非空时覆盖开态轨道色（如实验室菜单的电流青绿语义色）。
+ */
+@Composable
+fun LabSwitch(
+    checked: Boolean,
+    onCheckedChange: ((Boolean) -> Unit)?,
+    modifier: Modifier = Modifier,
+    accent: Color? = null,
+    enabled: Boolean = true
+) {
+    val track = accent ?: rememberAccentColor()
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange?.let { cb -> { v: Boolean -> runCatching { cb(v) } } },
+        modifier = modifier,
+        enabled = enabled,
+        thumbContent = {
+            Icon(
+                if (checked) Icons.Filled.Check else Icons.Filled.Close,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp)
+            )
+        },
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = Tokens.Colors.Background,
+            checkedTrackColor = track,
+            checkedIconColor = track,
+            checkedBorderColor = track,
+            uncheckedThumbColor = LabColors.TextSecondary,
+            uncheckedTrackColor = LabColors.SurfaceVariant,
+            uncheckedIconColor = LabColors.SurfaceVariant,
+            uncheckedBorderColor = LabColors.Outline
+        )
+    )
 }
 
 /**

@@ -124,10 +124,11 @@ fun RecordsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
         // 等宽 Tab：三项各占 1/3，选中胶囊 + 数量徽标（99+ 封顶）
+        // FlClash 式分段：外层全圆胶囊容器、选中段全圆填充
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(Tokens.Radius.md))
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(Tokens.Radius.pill))
                 .background(LabColors.Surface)
-                .border(Tokens.Stroke.hairline, LabColors.Outline, RoundedCornerShape(Tokens.Radius.md))
+                .border(Tokens.Stroke.hairline, LabColors.Outline, RoundedCornerShape(Tokens.Radius.pill))
                 .padding(Tokens.Spacing.xs),
             horizontalArrangement = Arrangement.spacedBy(Tokens.Spacing.xs)
         ) {
@@ -139,7 +140,7 @@ fun RecordsScreen(
                 val selected = tab == i
                 Row(
                     Modifier.weight(1f).heightIn(min = Tokens.Touch.min)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(Tokens.Radius.pill))
                         .background(if (selected) Tokens.Colors.SelectedContainer else androidx.compose.ui.graphics.Color.Transparent)
                         .clickable(role = Role.Tab) { tab = i }
                         .padding(horizontal = Tokens.Spacing.sm, vertical = Tokens.Spacing.sm),
@@ -334,7 +335,7 @@ private fun ProblemReview(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.heightIn(min = Tokens.Touch.topBar).widthIn(min = 104.dp).zIndex(2f)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(Tokens.Radius.pill))
                     .clickable { runCatching { onBack() } }
                     .padding(horizontal = 12.dp),
                 contentAlignment = Alignment.CenterStart
@@ -417,7 +418,7 @@ private fun ElasticSecondaryEnter(pageKey: Long, direction: Int, content: @Compo
     val progress = remember(pageKey) { Animatable(0f) }
     LaunchedEffect(pageKey) {
         FrameRateManager.gated {
-            progress.animateTo(1f, spring(dampingRatio = 0.78f, stiffness = 320f))
+            progress.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = 300f))
         }
     }
     val dir = if (direction < 0) -1 else 1

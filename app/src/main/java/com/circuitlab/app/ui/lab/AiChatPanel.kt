@@ -758,7 +758,7 @@ fun LabAiChatOverlay(
             )
             // 仅用于收起未配置长文案/触发滚到底，不驱动窗体尺寸
             val imeMostlyUp = geo.imeFraction > 0.5f
-            val shape = RoundedCornerShape(22.dp)
+            val shape = RoundedCornerShape(Tokens.Radius.lg)
             Column(
                 Modifier.align(Alignment.BottomStart)
                 .padding(bottom = geo.bottomGapDp.dp)
@@ -852,11 +852,11 @@ fun LabAiChatOverlay(
                 if (notReady!= null) {
                     Spacer(Modifier.height(8.dp))
                     Column(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(Tokens.Radius.md))
                         .background(Tokens.Colors.SurfaceVariant.copy(alpha = 0.85f))
                         .border(
                             1.dp, accent.copy(alpha = 0.35f),
-                            RoundedCornerShape(14.dp)
+                            RoundedCornerShape(Tokens.Radius.md)
                         )
                         .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -979,7 +979,7 @@ fun LabAiChatOverlay(
                                     style = Tokens.Type.caption,
                                     color = LabColors.Danger,
                                     fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                    modifier = Modifier.clip(RoundedCornerShape(Tokens.Radius.pill))
                                     .clickable { sendJob?.cancel()}
                                     .padding(horizontal = 10.dp, vertical = 12.dp)
                                 )
@@ -1020,7 +1020,7 @@ fun LabAiChatOverlay(
                             )
                         },
                         textStyle = Tokens.Type.body,
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(Tokens.Radius.md),
                         maxLines = 4,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(onSend = { sendDraft()}),
@@ -1224,7 +1224,7 @@ private fun LabAiMessageBubble(
                     style = Tokens.Type.caption,
                     color = if (retryEnabled) accent else LabColors.TextTertiary,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                    modifier = Modifier.clip(RoundedCornerShape(Tokens.Radius.pill))
                     .clickable(enabled = retryEnabled) { onRetry()}
                     .padding(horizontal = 10.dp, vertical = 12.dp)
                 )

@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import com.circuitlab.app.ui.perf.FrameRateManager
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -59,8 +60,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -138,6 +137,7 @@ import com.circuitlab.app.ui.circuit.scene.ComponentOrientation
 import com.circuitlab.app.ui.circuit.scene.SceneLayoutMode
 import com.circuitlab.app.ui.circuit.textbookLabel
 import com.circuitlab.app.ui.common.GlassCard
+import com.circuitlab.app.ui.common.LabSwitch
 import com.circuitlab.app.ui.editor.EditorHistory
 import com.circuitlab.app.ui.editor.EditorState
 import com.circuitlab.app.ui.editor.PlacedComponent
@@ -1915,12 +1915,14 @@ fun LabScreen(
         // ================= Snackbar（非法连接警告/保存/删除，可撤销） =================
         AnimatedVisibility(
             visible = snackText != null,
-            enter = slideInVertically(tween(240)) { it / 2 } + fadeIn(tween(180)),
+            enter = slideInVertically(
+                spring(dampingRatio = 0.72f, stiffness = 380f)
+            ) { it / 2 } + fadeIn(tween(180)),
             exit = fadeOut(tween(200)),
             modifier = Modifier.align(Alignment.BottomCenter)
                 .padding(horizontal = 16.dp, vertical = 68.dp)
         ) {
-            val shape = RoundedCornerShape(14.dp)
+            val shape = RoundedCornerShape(Tokens.Radius.lg)
             Row(
                 Modifier.clip(shape)
                     .background(Tokens.Colors.SnackbarSurface.copy(alpha = 0.97f))
@@ -1952,7 +1954,7 @@ fun LabScreen(
         }
 
         // ================= 溢出菜单（4.8，关闭 L11） =================
-        // 分组玻璃/实底圆角面板：圆角 16dp、不透明度 0.96、1dp 描边、
+        // 分组玻璃/实底圆角面板：圆角 28dp（FlClash 档）、不透明度 0.96、1dp 描边、
         // 宽度 ≤72% 屏宽；开关类用 Switch（不再隐藏/显示文案翻转），
         // 速度三段控件占一行；危险区在分隔线下，清空须二次确认。
         AnimatedVisibility(
@@ -2043,8 +2045,12 @@ fun LabScreen(
         // ================= 清空二次确认（4.8） =================
         AnimatedVisibility(
             visible = showClearConfirm,
-            enter = fadeIn(tween(160)),
-            exit = fadeOut(tween(120))
+            // FlClash 式弹窗：弹簧微过冲长出、缩回淡出
+            enter = scaleIn(
+                animationSpec = spring(dampingRatio = 0.62f, stiffness = 400f),
+                initialScale = 0.82f
+            ) + fadeIn(tween(140)),
+            exit = scaleOut(tween(150), targetScale = 0.88f) + fadeOut(tween(130))
         ) {
             Box(
                 Modifier.fillMaxSize()
@@ -2054,9 +2060,9 @@ fun LabScreen(
             ) {
                 Column(
                     Modifier.fillMaxWidth().padding(horizontal = 32.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(Tokens.Radius.lg))
                         .background(Tokens.Colors.Surface)
-                        .border(1.dp, Tokens.Colors.Outline, RoundedCornerShape(16.dp))
+                        .border(1.dp, Tokens.Colors.Outline, RoundedCornerShape(Tokens.Radius.lg))
                         .clickable(
                             interactionSource = remember {
                                 androidx.compose.foundation.interaction.MutableInteractionSource()
@@ -2115,9 +2121,9 @@ fun LabScreen(
             ) {
                 Column(
                     Modifier.fillMaxWidth().padding(horizontal = 28.dp)
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(RoundedCornerShape(Tokens.Radius.lg))
                         .background(Tokens.Colors.CardSurface)
-                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(20.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(Tokens.Radius.lg))
                         .clickable(
                             interactionSource = remember {
                                 androidx.compose.foundation.interaction.MutableInteractionSource()
@@ -2169,9 +2175,9 @@ fun LabScreen(
             ) {
                 Column(
                     Modifier.fillMaxWidth().padding(horizontal = 28.dp)
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(RoundedCornerShape(Tokens.Radius.lg))
                         .background(Tokens.Colors.Surface)
-                        .border(1.dp, Tokens.Colors.Outline, RoundedCornerShape(20.dp))
+                        .border(1.dp, Tokens.Colors.Outline, RoundedCornerShape(Tokens.Radius.lg))
                         .clickable(
                             interactionSource = remember {
                                 androidx.compose.foundation.interaction.MutableInteractionSource()
@@ -2573,7 +2579,7 @@ private fun ToolboxContent(
 /** 工具箱「工具」行：连线模式开关（点选进/出连线模式，不拖放）。 */
 @Composable
 private fun WiringToolRow(active: Boolean, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(Tokens.Radius.md)
     val accent = typeAccent(ComponentType.WIRE)
     Row(
         Modifier.fillMaxWidth().heightIn(min = 64.dp)
@@ -2877,7 +2883,7 @@ private fun ReadingsTable(
                     val selected = c.id == selectedId
                     Row(
                         Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(Tokens.Radius.sm))
                             .background(
                                 if (selected) Tokens.Colors.SelectedContainer
                                 else Color.Transparent
@@ -3150,7 +3156,7 @@ private fun LabOverflowMenu(
     onSaveLoad: () -> Unit,
     onClearRequest: () -> Unit
 ) {
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(Tokens.Radius.lg)
     Column(
         Modifier.fillMaxWidth(0.72f).widthIn(max = 330.dp)
             .heightIn(max = 620.dp)
@@ -3311,16 +3317,10 @@ private fun MenuSwitchRow(
                 )
             }
         }
-        Switch(
+        LabSwitch(
             checked = checked,
-            onCheckedChange = { runCatching { onCheckedChange(it) } },
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Tokens.Colors.TextPrimary,
-                checkedTrackColor = Tokens.Colors.Primary,
-                uncheckedThumbColor = Tokens.Colors.TextSecondary,
-                uncheckedTrackColor = Tokens.Colors.SurfaceVariant,
-                uncheckedBorderColor = Tokens.Colors.Outline
-            )
+            onCheckedChange = onCheckedChange,
+            accent = Tokens.Colors.Primary
         )
     }
 }
@@ -3381,7 +3381,7 @@ private fun SegmentedRow(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(Tokens.Radius.pill)
     Row(
         modifier.clip(shape)
             .background(Tokens.Colors.CanvasBackground.copy(alpha = 0.9f))
@@ -3393,7 +3393,7 @@ private fun SegmentedRow(
             val active = i == selected
             Box(
                 Modifier.weight(1f).height(40.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(Tokens.Radius.pill))
                     .background(
                         if (active) Tokens.Colors.Selected.copy(alpha = 0.22f)
                         else Color.Transparent
@@ -3402,7 +3402,7 @@ private fun SegmentedRow(
                         1.dp,
                         if (active) Tokens.Colors.Selected.copy(alpha = 0.7f)
                         else Color.Transparent,
-                        RoundedCornerShape(10.dp)
+                        RoundedCornerShape(Tokens.Radius.pill)
                     )
                     .clickable { runCatching { onSelect(i) } },
                 contentAlignment = Alignment.Center
@@ -3478,14 +3478,14 @@ private fun CoachMarkOverlay(
             Modifier.align(def.ringAlignment)
                 .padding(18.dp)
                 .size(width = def.ringWidthDp.dp, height = def.ringHeightDp.dp)
-                .border(2.dp, Tokens.Colors.Selected, RoundedCornerShape(18.dp))
+                .border(2.dp, Tokens.Colors.Selected, RoundedCornerShape(Tokens.Radius.md))
         )
         Column(
             Modifier.align(Alignment.BottomCenter)
                 .fillMaxWidth().padding(horizontal = 20.dp, vertical = 76.dp)
-                .clip(RoundedCornerShape(24.dp))
+                .clip(RoundedCornerShape(Tokens.Radius.lg))
                 .background(Tokens.Colors.CardSurface)
-                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(24.dp))
+                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(Tokens.Radius.lg))
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -4143,7 +4143,7 @@ private fun AnimatedReading(label: String, value: Double?, unit: String, rangeTe
 /** 读数 Tile：标签 + 大数值，等宽排布。 */
 @Composable
 private fun ReadingTile(label: String, value: String, modifier: Modifier = Modifier) {
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(20.dp)
     Column(
         modifier.heightIn(min = 58.dp)
             .clip(shape)
@@ -4163,7 +4163,7 @@ private fun ReadingTile(label: String, value: String, modifier: Modifier = Modif
     }
 }
 
-// ==================== 参数滑杆（4dp 轨道 / 20dp 白拇指 / 刻度 / 数值输入校验） =================
+// ==================== 参数滑杆（6dp 轨道 / 24dp 白拇指 / 刻度 / 数值输入校验） =================
 
 @Composable
 private fun ParamSlider(
@@ -4269,8 +4269,9 @@ private fun ParamSlider(
 }
 
 /**
- * 规格滑杆：4dp 轨道、20dp 白色拇指、步进刻度。
- * 玻璃滑杆保留在设置页；参数面板按 V5 规格用此实色滑杆保证刻度/拇指可读。
+ * Material You / FlClash 式滑杆：6dp 全圆轨道、24dp 白色拇指、
+ * 按住时拇指弹簧放大到 28dp 并加柔光环、步进刻度。
+ * 玻璃滑杆保留在设置页；参数面板用此实色滑杆保证刻度/拇指可读。
  */
 @Composable
 private fun LabSlider(
@@ -4286,9 +4287,16 @@ private fun LabSlider(
     val latestRange by androidx.compose.runtime.rememberUpdatedState(range)
     val latestStep by androidx.compose.runtime.rememberUpdatedState(step)
     val latestOnValueChange by androidx.compose.runtime.rememberUpdatedState(onValueChange)
+    // 按压态驱动拇指弹簧放大（Material You 手感）；只重组本 Canvas
+    var pressed by remember { mutableStateOf(false) }
+    val thumbScale by animateFloatAsState(
+        targetValue = if (pressed) 28f / 24f else 1f,
+        animationSpec = spring(dampingRatio = 0.58f, stiffness = 520f),
+        label = "labSliderThumb"
+    )
     Canvas(
         modifier.pointerInput(Unit) {
-            val thumbR = 10.dp.toPx()
+            val thumbR = 12.dp.toPx()
             fun valueAt(x: Float): Float {
                 val r = latestRange
                 val st = latestStep
@@ -4303,18 +4311,19 @@ private fun LabSlider(
             awaitPointerEventScope {
                 while (true) {
                     val event = awaitPointerEvent()
-                    val pressed = event.changes.filter { it.pressed }
-                    if (pressed.isNotEmpty()) {
-                        val v = valueAt(pressed[0].position.x)
+                    val down = event.changes.filter { it.pressed }
+                    pressed = down.isNotEmpty()
+                    if (down.isNotEmpty()) {
+                        val v = valueAt(down[0].position.x)
                         if (v.isFinite()) runCatching { latestOnValueChange(v) }
-                        pressed.forEach { it.consume() }
+                        down.forEach { it.consume() }
                     }
                 }
             }
         }
     ) {
-        val thumbR = 10.dp.toPx() // 拇指直径 20dp
-        val trackH = 4.dp.toPx()  // 轨道 4dp
+        val thumbR = 12.dp.toPx() * thumbScale // 拇指直径 24dp，按住弹簧放大
+        val trackH = 6.dp.toPx()  // 轨道 6dp 全圆
         val cy = size.height / 2f
         val left = thumbR
         val right = size.width - thumbR
@@ -4342,13 +4351,19 @@ private fun LabSlider(
                 val x = left + (right - left) * i / intervals
                 drawLine(
                     Color.White.copy(alpha = 0.45f),
-                    Offset(x, cy + 7.dp.toPx()),
-                    Offset(x, cy + 11.dp.toPx()),
+                    Offset(x, cy + 9.dp.toPx()),
+                    Offset(x, cy + 13.dp.toPx()),
                     1.4.dp.toPx(), StrokeCap.Round
                 )
             }
         }
-        // 白色拇指
+        // 按住柔光环 + 白色拇指
+        if (thumbScale > 1.01f) {
+            drawCircle(
+                Tokens.Colors.Selected.copy(alpha = 0.22f),
+                thumbR + 6.dp.toPx(), Offset(thumbX, cy)
+            )
+        }
         drawCircle(Color.Black.copy(alpha = 0.35f), thumbR, Offset(thumbX, cy + 1.5.dp.toPx()))
         drawCircle(Color.White, thumbR, Offset(thumbX, cy))
         drawCircle(
@@ -4379,7 +4394,7 @@ private fun ToolItem(
     var dragTotal by remember { mutableStateOf(Offset.Zero) }
     var dragging by remember { mutableStateOf(false) }
     var suppressTapUntil by remember { mutableLongStateOf(0L) }
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(Tokens.Radius.md)
     val accent = typeAccent(type)
     val isWireMode = type == ComponentType.WIRE
     Column(
@@ -4865,7 +4880,7 @@ private fun IconCircle(
 
 @Composable
 private fun LabChip(text: String, danger: Boolean = false, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(Tokens.Radius.pill)
     val pressSource = remember {
         androidx.compose.foundation.interaction.MutableInteractionSource()
     }

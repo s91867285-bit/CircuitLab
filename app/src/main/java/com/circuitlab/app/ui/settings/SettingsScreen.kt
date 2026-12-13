@@ -31,14 +31,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.activity.compose.BackHandler
@@ -75,6 +73,8 @@ import com.circuitlab.app.ui.common.ExpandableSection
 import com.circuitlab.app.ui.theme.LabTextFormat
 import com.circuitlab.app.ui.theme.Tokens
 import com.circuitlab.app.ui.common.GlassCard
+import com.circuitlab.app.ui.common.LabSwitch
+import com.circuitlab.app.ui.common.PageTitle
 import com.circuitlab.app.ui.common.ScrollHighRefresh
 import com.circuitlab.app.ui.common.rememberAccentColor
 import com.circuitlab.app.ui.common.SectionTitle
@@ -126,9 +126,9 @@ fun SettingsScreen(
         transitionSpec = {
             // 统一二级页弹性：进入弹簧微过冲、退出弹簧收得利落；
             // 位移与淡入同弹簧参数，内容随页面错峰感由位移差形成
-            val enter = spring<Float>(dampingRatio = 0.78f, stiffness = 320f)
+            val enter = spring<Float>(dampingRatio = 0.72f, stiffness = 300f)
             val exit = spring<Float>(dampingRatio = 0.86f, stiffness = 380f)
-            val enterOffset = spring<IntOffset>(dampingRatio = 0.78f, stiffness = 320f)
+            val enterOffset = spring<IntOffset>(dampingRatio = 0.72f, stiffness = 300f)
             val exitOffset = spring<IntOffset>(dampingRatio = 0.86f, stiffness = 380f)
             if (targetState != 0) {
                 (slideInHorizontally(enterOffset) { it / 5 } + fadeIn(enter)) togetherWith
@@ -173,7 +173,7 @@ private fun SettingsHome(
             .padding(horizontal = Tokens.Spacing.page, vertical = Tokens.Spacing.lg),
         verticalArrangement = Arrangement.spacedBy(Tokens.Spacing.lg)
     ) {
-        SectionTitle("我的", "学习、AI、外观与数据", accent = accent)
+        PageTitle("我的", "学习、AI、外观与数据")
 
         // 区块一：学习
         SectionTitle("学习", accent = accent)
@@ -384,7 +384,7 @@ private fun CrashLogCard() {
                 Spacer(Modifier.height(8.dp))
                 Box(
                     Modifier.fillMaxWidth().height(280.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(Tokens.Radius.md))
                         .background(LabColors.SurfaceVariant)
                         .padding(10.dp)
                 ) {
@@ -408,22 +408,25 @@ private fun CrashLogCard() {
 @Composable
 private fun SubPageScaffold(title: String, onBack: () -> Unit, preview: @Composable () -> Unit, content: @Composable () -> Unit) {
     val accent = rememberAccentColor()
-    Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp)) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = Tokens.Spacing.page)) {
         // 顶栏置顶层（zIndex）防常驻预览/玻璃控件溢出绘制与触控遮挡；
         // 返回区 ≥48dp 高、整块可点（原 TextButton 小且贴顶，易被状态栏/预览盖住点不到）
         Row(
             Modifier.fillMaxWidth().zIndex(2f),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // FlClash 式圆形返回钮（44dp 全圆，语义同「返回」）
             Box(
-                Modifier.heightIn(min = Tokens.Touch.topBar).widthIn(min = 88.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable { safeSettingsAction(onBack) }
-                    .padding(horizontal = 12.dp),
-                contentAlignment = Alignment.CenterStart
+                Modifier.size(Tokens.Touch.min)
+                    .clip(CircleShape)
+                    .background(Tokens.Colors.SurfaceVariant)
+                    .border(Tokens.Stroke.hairline, Tokens.Colors.Outline, CircleShape)
+                    .clickable { safeSettingsAction(onBack) },
+                contentAlignment = Alignment.Center
             ) {
-                Text("‹ 返回", color = accent, style = MaterialTheme.typography.titleMedium)
+                Text("‹", color = accent, style = MaterialTheme.typography.titleLarge)
             }
+            Spacer(Modifier.width(Tokens.Spacing.md))
             Text(title, style = MaterialTheme.typography.titleLarge, color = LabColors.TextPrimary)
         }
         // 常驻预览：约 35% 高，固定不滚动
@@ -473,7 +476,7 @@ private fun AppearancePreview() {
             Text("外观预览（常驻）", style = MaterialTheme.typography.labelMedium, color = LabColors.TextTertiary)
             Spacer(Modifier.height(10.dp))
             Box(
-                Modifier.clip(RoundedCornerShape(16.dp)).background(accent)
+                Modifier.clip(RoundedCornerShape(Tokens.Radius.pill)).background(accent)
                     .padding(horizontal = 22.dp, vertical = 12.dp)
             ) { Text("主要按钮", color = Color(ThemeAccent.paletteFor(accentColor).onAccent)) }
             Spacer(Modifier.height(12.dp))
@@ -630,7 +633,7 @@ private fun GlassParamList() {
             listOf("自动", "完整", "简化", "关闭").forEachIndexed { i, label ->
                 val selected = settings.glassMode == i
                 Box(
-                    Modifier.weight(1f).heightIn(min = Tokens.Touch.min).clip(RoundedCornerShape(14.dp))
+                    Modifier.weight(1f).heightIn(min = Tokens.Touch.min).clip(RoundedCornerShape(Tokens.Radius.pill))
                         .background(if (selected) accent else LabColors.SurfaceVariant)
                         .clickable { safeSettingsAction { AppSettings.update { it.copy(glassMode = i) } } }
                         .padding(vertical = 10.dp),
@@ -805,7 +808,7 @@ private fun AnimationPerformancePage(onBack: () -> Unit) {
                             color = LabColors.TextSecondary
                         )
                     }
-                    Switch(
+                    LabSwitch(
                         checked = frameState.auto,
                         onCheckedChange = { auto ->
                             safeSettingsAction { FrameRateManager.setAuto(auto) }
@@ -851,7 +854,7 @@ private fun AnimationPerformancePage(onBack: () -> Unit) {
                         frameState.manualFps == tier
                     Box(
                         Modifier.heightIn(min = Tokens.Touch.min)
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(Tokens.Radius.pill))
                             .background(if (selected) accent else LabColors.SurfaceVariant)
                             .clickable {
                                 safeSettingsAction { FrameRateManager.setManualFps(tier) }

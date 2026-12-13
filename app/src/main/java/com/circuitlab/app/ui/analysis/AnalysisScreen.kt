@@ -50,7 +50,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -92,6 +91,8 @@ import com.circuitlab.app.ui.circuit.CircuitDiagnosticsOverlay
 import com.circuitlab.app.ui.circuit.textbookLabel
 import com.circuitlab.app.ui.common.EmptyState
 import com.circuitlab.app.ui.common.GlassCard
+import com.circuitlab.app.ui.common.LabSwitch
+import com.circuitlab.app.ui.common.PageTitle
 import com.circuitlab.app.ui.common.SectionTitle
 import com.circuitlab.app.ui.theme.LabColors
 import kotlin.math.abs
@@ -466,10 +467,11 @@ fun AnalysisScreen(
 
     Box(modifier.fillMaxSize()) {
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(horizontal = Tokens.Spacing.page, vertical = Tokens.Spacing.lg),
+            verticalArrangement = Arrangement.spacedBy(Tokens.Spacing.card)
         ) {
-            SectionTitle(
+            PageTitle(
                 if (isProblemMode) "题目分析" else "电路图分析",
                 if (isProblemMode) {
                     "选识别方式 → 拍照/相册 → 提取已知与所求、识别电路 → 核对 → 针对所求讲解"
@@ -1113,7 +1115,7 @@ fun AnalysisScreen(
             modifier = Modifier.align(Alignment.BottomCenter)
                 .padding(horizontal = 16.dp, vertical = 18.dp)
         ) {
-            val shape = RoundedCornerShape(14.dp)
+            val shape = RoundedCornerShape(Tokens.Radius.lg)
             Box(
                 Modifier.clip(shape)
                     .background(Color(0xFF1E2A44).copy(alpha = 0.97f))
@@ -1214,7 +1216,7 @@ private fun StepCard(
     current: Boolean = expanded,
     onToggle: () -> Unit
 ) {
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(Tokens.Radius.lg)
     Column(
         Modifier.fillMaxWidth()
             .clip(shape)
@@ -1300,7 +1302,7 @@ private fun StepCard(
                 )
                 step.formula?.let { formula ->
                     Spacer(Modifier.height(10.dp))
-                    val formulaShape = RoundedCornerShape(12.dp)
+                    val formulaShape = RoundedCornerShape(18.dp)
                     Box(
                         Modifier.clip(formulaShape)
                             .background(Color(0xFF0D1526).copy(alpha = 0.9f))
@@ -1429,7 +1431,7 @@ private fun ModeOption(
     enabled: Boolean,
     onClick: () -> Unit
 ) {
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(Tokens.Radius.md)
     val accent = Color(0xFF38BDF8)
     Column(
         modifier
@@ -1684,7 +1686,7 @@ private fun VerifyValueFields(
                         }
                     }
                     Spacer(Modifier.weight(1f))
-                    Switch(
+                    LabSwitch(
                         checked = c.closed,
                         onCheckedChange = { closed ->
                             update(c.id) { it.copy(closed = closed) }
@@ -1867,7 +1869,7 @@ private fun ComponentQuickEdit(
                             color = LabColors.TextPrimary
                         )
                         Spacer(Modifier.width(8.dp))
-                        Switch(
+                        LabSwitch(
                             checked = selected.closed,
                             onCheckedChange = { closed ->
                                 onApply(

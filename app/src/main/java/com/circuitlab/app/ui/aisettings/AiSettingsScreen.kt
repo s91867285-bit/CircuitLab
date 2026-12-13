@@ -35,8 +35,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -66,6 +64,8 @@ import com.circuitlab.app.ai.QuotaResult
 import com.circuitlab.app.ai.validateBaseUrl
 import com.circuitlab.app.ui.common.ExpandableSection
 import com.circuitlab.app.ui.common.GlassCard
+import com.circuitlab.app.ui.common.LabSwitch
+import com.circuitlab.app.ui.common.PageTitle
 import com.circuitlab.app.ui.common.ScrollHighRefresh
 import com.circuitlab.app.ui.common.rememberAccentColor
 import com.circuitlab.app.ui.common.SectionTitle
@@ -427,15 +427,18 @@ private fun AiSettingsForm(
                     Text("取消", color = LabColors.TextSecondary)
                 }
             },
-            containerColor = LabColors.Surface
+            containerColor = LabColors.Surface,
+            // FlClash 式弹窗：28dp 大圆角（弹出动画由 Dialog 窗口承担）
+            shape = RoundedCornerShape(Tokens.Radius.lg)
         )
     }
 
     val scrollState = rememberScrollState()
     ScrollHighRefresh { scrollState.isScrollInProgress }
     Column(
-        modifier.fillMaxSize().statusBarsPadding().verticalScroll(scrollState).padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        modifier.fillMaxSize().statusBarsPadding().verticalScroll(scrollState)
+            .padding(horizontal = Tokens.Spacing.page, vertical = Tokens.Spacing.lg),
+        verticalArrangement = Arrangement.spacedBy(Tokens.Spacing.card)
     ) {
         if (onBack != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -443,7 +446,7 @@ private fun AiSettingsForm(
                 Text("AI 设置", style = MaterialTheme.typography.titleLarge, color = LabColors.TextPrimary)
             }
         } else {
-            SectionTitle("AI 设置", "服务商 · 模型 · 额度（API Key 仅保存在本机）", accent = accent)
+            PageTitle("AI 设置", "服务商 · 模型 · 额度（API Key 仅保存在本机）")
         }
 
         // 状态徽章：未配置 Key 优先，其次启用/未启用（与英语助手一致）
@@ -479,15 +482,10 @@ private fun AiSettingsForm(
                         color = LabColors.TextSecondary
                     )
                 }
-                Switch(
+                LabSwitch(
                     checked = enabled,
                     onCheckedChange = { enabled = it },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = LabColors.Background,
-                        checkedTrackColor = accent,
-                        uncheckedThumbColor = LabColors.TextSecondary,
-                        uncheckedTrackColor = LabColors.SurfaceVariant
-                    )
+                    accent = accent
                 )
             }
         }
@@ -502,12 +500,12 @@ private fun AiSettingsForm(
                 AIProviderType.values().forEach { p ->
                     val selected = provider == p
                     Box(
-                        Modifier.heightIn(min = Tokens.Touch.min).clip(RoundedCornerShape(14.dp))
+                        Modifier.heightIn(min = Tokens.Touch.min).clip(RoundedCornerShape(Tokens.Radius.pill))
                             .background(if (selected) accent else LabColors.SurfaceVariant)
                             .border(
                                 1.dp,
                                 if (selected) accent else LabColors.Outline,
-                                RoundedCornerShape(14.dp)
+                                RoundedCornerShape(Tokens.Radius.pill)
                             )
                             .clickable {
                                 if (provider != p) {

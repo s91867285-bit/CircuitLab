@@ -77,7 +77,7 @@ import kotlin.math.floor
  * 点主胶囊「实验室」段（或首页入口/分析页转入）以弹性转场盖上主页面，
  * 二级页内不显示主胶囊，顶栏有明确退出键，系统返回/边缘滑动同样退回
  * 进入前的一级页、不退出 App；实验室玻璃操作栏在二级页底部保留。
- * 一级页内容区统一留 92dp 底部空间（胶囊 64dp + 上下各 14dp）避让。
+ * 一级页内容区统一留 100dp 底部空间（悬浮胶囊 68dp + 上下各 16dp）避让。
  * Room 数据（历史/收藏/学习记录/实验）在此接线，核心计算离线可用。
  *
  * 加固：崩溃日志最先安装；设置/AI/DB 初始化任一失败都降级运行（记录到
@@ -103,7 +103,7 @@ import kotlin.math.floor
  *   拖慢整机，离开页对即释放（与旧版行为一致）；分析页以
  *   analysisSeed 为 key，记录页打开新题时强制刷新初始电路。
  * - 二级页（实验室/记录）统一走 [SecondaryPageHost] 弹性转场：
- *   弹簧驱动进度（进入阻尼 0.78 微过冲、退出 0.86），位移/缩放/淡入
+ *   弹簧驱动进度（进入阻尼 0.72 弹性微过冲、退出 0.86），位移/缩放/淡入
  *   与内容错峰（顶栏先行、主体随后，见 host 内两层 transform）同源
  *   一条进度曲线；中途反向（进到一半退出）Animatable 以当前值与
  *   速度接管不跳变；进度只在 graphicsLayer 绘制期读，逐帧不重组。
@@ -171,7 +171,14 @@ private fun DynamicAccentTheme(content: @Composable () -> Unit) {
             inversePrimary = Color(palette.pressed)
         )
     }
-    MaterialTheme(colorScheme = scheme, content = content)
+    // 必须透传外层 shapes/typography：只传 colorScheme 会把
+    // FlClash 圆角档（Theme.shapes）与字阶重置为 Material 默认。
+    MaterialTheme(
+        colorScheme = scheme,
+        typography = MaterialTheme.typography,
+        shapes = MaterialTheme.shapes,
+        content = content
+    )
 }
 
 @Composable
@@ -570,9 +577,9 @@ private fun AppRoot() {
     }
 
     Box(Modifier.fillMaxSize().background(LabColors.Background)) {
-        // 一级页内容区统一留 92dp（胶囊高 64 + 上下 padding 各 14）；
+        // 一级页内容区统一留 100dp（悬浮胶囊高 68 + 上下各 16，FlClash 档）；
         // 实验室为二级页盖在上方（全高，含其玻璃操作栏），不占此区。
-        Box(Modifier.fillMaxSize().padding(bottom = 92.dp)) {
+        Box(Modifier.fillMaxSize().padding(bottom = 100.dp)) {
             // 五页宿主：擦洗页对交叉 / 点按 fade-through / 保活隐藏
             PageHost(
                 tab = tab,
@@ -714,7 +721,9 @@ private fun AppRoot() {
             selectedIndex = capsuleSelected.coerceIn(0, LAST_TAB_INDEX),
             onSelect = { onCapsuleSelect(it) },
             modifier = Modifier.align(Alignment.BottomCenter)
-                .fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp).height(64.dp),
+                // FlClash 式悬浮全圆胶囊：左右留边 20dp、距底 16dp、高 68dp；
+                // 透镜贴合胶囊逻辑在 GlassCapsuleBar 内（lensFitsCapsule），勿动。
+                .fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp).height(68.dp),
             onScrub = { onScrub(it) },
             onDragReverted = { onDragReverted() },
             onSettleFinished = { onSettleFinished(it) },
@@ -723,8 +732,8 @@ private fun AppRoot() {
     }
 }
 
-/** 二级页进入弹簧：阻尼 0.78 微过冲，与玻璃抽屉弹性同级质感。 */
-private val SecondaryEnterSpring = spring<Float>(dampingRatio = 0.78f, stiffness = 320f)
+/** 二级页进入弹簧：阻尼 0.72 弹性微过冲（FlClash 式），与玻璃抽屉弹性同级质感。 */
+private val SecondaryEnterSpring = spring<Float>(dampingRatio = 0.72f, stiffness = 300f)
 
 /** 二级页退出弹簧：阻尼更高、收得利落，不拖泥带水。 */
 private val SecondaryExitSpring = spring<Float>(dampingRatio = 0.86f, stiffness = 380f)

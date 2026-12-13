@@ -291,6 +291,31 @@ object LiquidGlassMath {
         return min(width, height) / 2f * arcFraction.coerceIn(0.10f, 1.0f)
     }
 
+    /**
+     * 透镜贴合胶囊的圆角（V19/V8.9 攒版）：胶囊本体是全圆端
+     * （半径=栏高/2），动作胶囊/单键胶囊的透镜须同形——半径取
+     * 透镜短边一半（全圆端），与胶囊同心、膨胀时随透镜高同步
+     * 放大保持同比例，不再是 55% 圆弧的方块压在胶囊上、膨胀
+     * 上下露怪边。导航常驻透镜仍走 [lensCornerRadius] 圆弧设置。
+     */
+    fun fittedLensCornerRadius(width: Float, height: Float): Float {
+        if (width <= 0f || height <= 0f) return 0f
+        return min(width, height) / 2f
+    }
+
+    /**
+     * 单键胶囊透镜基准宽：与透镜高同为胶囊内缩 4dp/边
+     * （宽=胶囊宽-2×内缩），静止/膨胀都与胶囊同形同心；
+     * 多段透镜仍为段宽+6dp。纯函数供单测。
+     */
+    fun fittedLensBaseWidth(
+        segmentWidth: Float, segmentCount: Int, inset: Float, extra: Float
+    ): Float = if (segmentCount == 1) {
+        (segmentWidth - inset * 2f).coerceAtLeast(0f)
+    } else {
+        segmentWidth + extra
+    }
+
     /** 连续慢帧达到阈值应自动降档（调用方负责计数与提示一次）。 */
     fun shouldAutoDowngrade(consecutiveSlowFrames: Int): Boolean =
         consecutiveSlowFrames >= LiquidGlassTuning.SLOW_FRAME_LIMIT

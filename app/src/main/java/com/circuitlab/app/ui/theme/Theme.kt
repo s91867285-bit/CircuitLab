@@ -1,9 +1,12 @@
 package com.circuitlab.app.ui.theme
 
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.dp
 
 /**
  * 深色科技感实验室风：深墨蓝底 + 青绿/冰蓝/黄铜点缀，文字辨识优先，
@@ -35,15 +38,28 @@ private val scheme = darkColorScheme(
     onBackground = Tokens.Colors.TextPrimary,
     onSurface = Tokens.Colors.TextPrimary,
     onSurfaceVariant = Tokens.Colors.TextSecondary,
+    // 容器层级同深夜词典色板：弹窗/菜单/卡片底不引入新色相
+    surfaceContainerLowest = Tokens.Colors.Background,
+    surfaceContainerLow = Tokens.Colors.Surface,
+    surfaceContainer = Tokens.Colors.Surface,
+    surfaceContainerHigh = Tokens.Colors.SurfaceVariant,
+    surfaceContainerHighest = Tokens.Colors.SurfaceVariant,
+    surfaceBright = Tokens.Colors.SurfaceVariant,
+    surfaceDim = Tokens.Colors.Background,
+    outlineVariant = Tokens.Colors.Outline,
     error = Tokens.Colors.Danger
 )
 
 // 字号阶梯全部 ≥12sp（Tokens.Type 下限），Material 槽位逐一映射，
 // 页面用 MaterialTheme.typography 即可，不再手写 sp。
 private val typography = Typography(
+    displaySmall = Tokens.Type.headline,
+    headlineLarge = Tokens.Type.headline,
     headlineMedium = Tokens.Type.headline,
+    headlineSmall = Tokens.Type.titleLarge,
     titleLarge = Tokens.Type.titleLarge,
     titleMedium = Tokens.Type.title,
+    titleSmall = Tokens.Type.title,
     bodyLarge = Tokens.Type.bodyLarge,
     bodyMedium = Tokens.Type.body,
     bodySmall = Tokens.Type.bodySmall,
@@ -52,7 +68,20 @@ private val typography = Typography(
     labelSmall = Tokens.Type.caption
 )
 
+/**
+ * FlClash / Material You 圆润形状全档：按钮/输入框/芯片/菜单/弹窗
+ * 等 Material 组件默认形状统一走此档（16/20/24/28/32），
+ * 不再是 Material 默认的小圆角。胶囊类组件自身用全圆，不受影响。
+ */
+private val shapes = Shapes(
+    extraSmall = RoundedCornerShape(Tokens.Radius.sm),
+    small = RoundedCornerShape(20.dp),
+    medium = RoundedCornerShape(Tokens.Radius.md),
+    large = RoundedCornerShape(Tokens.Radius.lg),
+    extraLarge = RoundedCornerShape(Tokens.Radius.xl)
+)
+
 @Composable
 fun CircuitLabTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = scheme, typography = typography, content = content)
+    MaterialTheme(colorScheme = scheme, typography = typography, shapes = shapes, content = content)
 }

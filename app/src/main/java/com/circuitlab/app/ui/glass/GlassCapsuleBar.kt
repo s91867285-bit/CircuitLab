@@ -862,11 +862,20 @@ class GlassCapsuleBar @JvmOverloads constructor(
         return segmentIndexAt(centerX).coerceAtLeast(0).toFloat()
     }
 
-    /** 滑块宽 = 单格宽 + 6dp（V7.0 Lens 比格子略宽，盖住相邻边缘）。 */
+    /**
+     * 滑块基准宽：多段=单格宽+6dp（盖住相邻边缘）；单键胶囊
+     * （退出键）=胶囊宽-8dp，与透镜高（栏高-8dp）同为内缩
+     * 4dp/边，透镜与胶囊同形同心，膨胀不露上下怪边（V19）。
+     */
     private fun segmentLensWidth(index: Int): Float {
         val v = segmentViews.getOrNull(index) ?: return dpF(54f)
-        return v.width + dpF(6f)
+        return LiquidGlassMath.fittedLensBaseWidth(
+            v.width.toFloat(), segmentViews.size, dpF(4f), dpF(6f))
     }
+
+    /** 动作胶囊（顶栏/右下/退出）或单键胶囊：透镜形状贴合胶囊。 */
+    private fun lensFitsCapsule(): Boolean =
+        residentActionLens || segmentViews.size == 1
 
     /**
      * 只脏滑块新旧位置并集（纵向整高，横向并集），避免整胶囊重绘；
@@ -1350,10 +1359,17 @@ class GlassCapsuleBar @JvmOverloads constructor(
         return true
     }
 
-    /** V8.5 当前透镜圆角半径（滑块圆弧度设置，默认 0.55 不再全圆）。 */
-    private fun lensCornerRadius(): Float = LiquidGlassMath.lensCornerRadius(
-        lensRect.width(), lensRect.height(), AppSettings.current.glassLensCorner
-    )
+    /**
+     * 当前透镜圆角半径：动作/单键胶囊贴合胶囊全圆端（V19，
+     * 半径=透镜短边一半，膨胀同心同比例）；底部导航常驻透镜
+     * 仍走滑块圆弧度设置（默认 0.55）。
+     */
+    private fun lensCornerRadius(): Float = if (lensFitsCapsule()) {
+        LiquidGlassMath.fittedLensCornerRadius(lensRect.width(), lensRect.height())
+    } else {
+        LiquidGlassMath.lensCornerRadius(
+            lensRect.width(), lensRect.height(), AppSettings.current.glassLensCorner)
+    }
 
     override fun onDraw(canvas: Canvas) {
         val savedCount = canvas.saveCount

@@ -838,7 +838,7 @@ fun CircuitCanvas(
         latestOnExternalCandidate?.invoke(candidate?.wireId, candidate?.flip ?: false)
     }
 
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(Tokens.Radius.lg) // FlClash 外层容器 28dp
     var canvasModifier = modifier
         .onSizeChanged { canvasSizeState.value = it }
         .fillMaxWidth()

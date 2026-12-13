@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.circuitlab.app.ui.common.GlassCard
+import com.circuitlab.app.ui.common.PageTitle
 import com.circuitlab.app.ui.common.ScrollHighRefresh
 import com.circuitlab.app.ui.common.SectionTitle
 import com.circuitlab.app.ui.common.rememberAccentColor
@@ -63,18 +64,11 @@ fun HomeScreen(onEntry: (HomeEntry) -> Unit) {
     Column(
         Modifier.fillMaxSize().statusBarsPadding().verticalScroll(scrollState)
             .padding(horizontal = Tokens.Spacing.page, vertical = Tokens.Spacing.lg),
-        verticalArrangement = Arrangement.spacedBy(Tokens.Spacing.lg)
+        verticalArrangement = Arrangement.spacedBy(Tokens.Spacing.card)
     ) {
         Spacer(Modifier.height(Tokens.Spacing.sm))
-        Column(verticalArrangement = Arrangement.spacedBy(Tokens.Spacing.xs)) {
-            Text("电路实验室", style = MaterialTheme.typography.headlineMedium, color = LabColors.TextPrimary)
-            Text(
-                "九年级物理电学 · 电路识别、计算、搭建与讲解",
-                style = MaterialTheme.typography.bodyMedium,
-                color = LabColors.TextSecondary,
-                maxLines = 2
-            )
-        }
+        // FlClash 式大标题：左对齐特粗
+        PageTitle("电路实验室", "九年级物理电学 · 电路识别、计算、搭建与讲解")
 
         // 主入口大卡：拍照分析（全宽、图标徽章 + 大标题）
         GlassCard(
