@@ -31,7 +31,7 @@ data class AiCircuitCommand(
     val fields: Map<String, Any?>
 )
 
-internal data class AiCommandParseResult(
+data class AiCommandParseResult(
     /** 去掉指令块后的回答文本。 */
     val answer: String,
     val commands: List<AiCircuitCommand>,
@@ -39,7 +39,7 @@ internal data class AiCommandParseResult(
     val parseError: String? = null
 )
 
-internal data class AiCommandExecution(
+data class AiCommandExecution(
     /** 执行后的编辑器状态；无变更/暂缓确认时与输入相同。 */
     val editor: EditorState,
     /** 已执行的改动说明（简短中文，逐条）。 */
@@ -60,7 +60,7 @@ internal data class AiCommandExecution(
 }
 
 /** 单批指令上限：防 AI 一次输出失控把电路改得面目全非。 */
-internal const val AI_COMMAND_MAX = 20
+const val AI_COMMAND_MAX = 20
 
 private val COMMAND_BLOCK = Regex(
     "```\\s*circuit-commands\\s*\\n?(.*?)```",
@@ -68,7 +68,7 @@ private val COMMAND_BLOCK = Regex(
 )
 
 /** 从 AI 回复中分离回答文本与指令块；无指令块时原样返回回答。 */
-internal fun parseAiCommands(response: String): AiCommandParseResult {
+fun parseAiCommands(response: String): AiCommandParseResult {
     val match = COMMAND_BLOCK.find(response)
         ?: return AiCommandParseResult(response.trim(), emptyList())
     val answer = response.removeRange(match.range).trim()
@@ -116,13 +116,13 @@ internal fun parseAiCommands(response: String): AiCommandParseResult {
 }
 
 /** 危险操作（需本地二次确认）：删除元件、清空。 */
-internal fun AiCircuitCommand.isDangerous(): Boolean = op in setOf(
+fun AiCircuitCommand.isDangerous(): Boolean = op in setOf(
     "remove_component", "delete_component", "remove", "delete",
     "clear", "clear_all", "clear_canvas"
 )
 
 /** 学生这句话像不像操作指令（决定输出 token 封顶，指令 JSON 需要空间）。 */
-internal fun labAiWantsOperation(question: String): Boolean = listOf(
+fun labAiWantsOperation(question: String): Boolean = listOf(
     "加一个", "加上", "添加", "增加", "删除", "去掉", "移除", "清空",
     "改成", "改为", "调到", "调成", "连接", "接上", "断开", "拆掉",
     "闭合", "合上开关", "打开开关", "关掉开关", "滑片", "排版",
@@ -133,7 +133,7 @@ internal fun labAiWantsOperation(question: String): Boolean = listOf(
  * 逐条校验并执行指令（纯函数）。合法的执行、不合法的拒绝并说明；
  * 含危险操作且未确认时整批暂缓（editor 原样返回）。
  */
-internal fun executeAiCommands(
+fun executeAiCommands(
     editor: EditorState,
     commands: List<AiCircuitCommand>,
     confirmedDangerous: Boolean
@@ -696,7 +696,7 @@ private fun aiLayoutForm(raw: String?): Pair<SceneLayoutMode, String> =
 
 // ---------------- 类型名 / 标号 ----------------
 
-internal fun aiTypeName(type: ComponentType): String = when (type) {
+fun aiTypeName(type: ComponentType): String = when (type) {
     ComponentType.POWER_SOURCE -> "电源"
     ComponentType.SWITCH -> "开关"
     ComponentType.RESISTOR -> "定值电阻"
