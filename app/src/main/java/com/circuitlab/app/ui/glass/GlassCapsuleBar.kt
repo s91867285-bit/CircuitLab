@@ -1149,11 +1149,19 @@ class GlassCapsuleBar @JvmOverloads constructor(
             backdropBitmap = bitmap
             backdropDirty = true
         }
-        // 采样降频：失效（backdropDirty）立即采；动画帧内最多 32ms
-        // 一次，其间复用缓存快照并记 stale，停帧/落定时尾帧补采。
+        // 采样降频：失效（backdropDirty）立即采；动画帧内最多
+        // max(32ms, 目标帧间隔) 一次，其间复用缓存快照并记
+        // stale，停帧/落定时尾帧补采。低帧率档（如 24fps 帧
+        // 间隔 41ms）下绘制本就被帧门限到该节奏，32ms 重采
+        // 是白采（触摸 invalidate 绕过帧门时尤其明显）；高档
+        // 保持 32ms 不变，玻璃档位与视觉口径不动。
+        val captureIntervalMs = maxOf(
+            BACKDROP_CAPTURE_INTERVAL_MS,
+            1000L / FrameRateManager.currentTargetFps().coerceAtLeast(1)
+        )
         val nowMs = SystemClock.elapsedRealtime()
         val throttled = frameLoopRunning && !backdropDirty &&
-            nowMs - lastBackdropCaptureMs < BACKDROP_CAPTURE_INTERVAL_MS
+            nowMs - lastBackdropCaptureMs < captureIntervalMs
         if (throttled) {
             backdropStale = true
         } else if (frameLoopRunning || backdropDirty) {

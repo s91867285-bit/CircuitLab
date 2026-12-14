@@ -916,7 +916,13 @@ fun LabAiChatOverlay(
                     if (!open) return@LaunchedEffect
                     val count = messages.size + if (sending) 1 else 0
                     if (count > 0) {
-                        runCatching { listState.animateScrollToItem(count - 1) }
+                        // 过帧门：滚动动画按协程上下文帧时钟取帧，
+                        // 低帧率档下与抽屉/转场同节奏（此前满帧）
+                        runCatching {
+                            FrameRateManager.gated {
+                                listState.animateScrollToItem(count - 1)
+                            }
+                        }
                             .onFailure {
                                 if (it is CancellationException) throw it
                                 CrashLog.record(context, "LabAiChat.scroll", it)
@@ -930,7 +936,7 @@ fun LabAiChatOverlay(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (messages.isEmpty()) {
-                        item(key = "empty") {
+                        item(key = "empty", contentType = "empty") {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
                                     if (editor.components.isEmpty()) {
@@ -956,7 +962,12 @@ fun LabAiChatOverlay(
                             }
                         }
                     }
-                    items(messages, key = { it.id}) { msg ->
+                    items(
+                        messages,
+                        key = { it.id },
+                        // 用户/助手气泡布局不同，分 contentType 复用
+                        contentType = { if (it.fromUser) "user" else "ai" }
+                    ) { msg ->
                         Box(
                             Modifier.animateItem(
                                 fadeInSpec = glassSpring(
@@ -973,13 +984,15 @@ fun LabAiChatOverlay(
                             LabAiMessageBubble(
                                 msg = msg,
                                 accent = accent,
-                                retryEnabled =!sending,
+                                // 非失败气泡不随 sending 翻转重组：
+                                // retryEnabled 只对失败行有意义
+                                retryEnabled = !msg.failed || !sending,
                                 onRetry = { retry(msg)}
                             )
                         }
                     }
                     if (sending) {
-                        item(key = "sending") {
+                        item(key = "sending", contentType = "sending") {
                             Row(
                                 Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,

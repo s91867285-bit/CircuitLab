@@ -66,6 +66,7 @@ import com.circuitlab.app.ui.common.AppTopBar
 import com.circuitlab.app.ui.common.EmptyState
 import com.circuitlab.app.ui.common.GlassCard
 import com.circuitlab.app.ui.common.ScrollHighRefresh
+import com.circuitlab.app.ui.common.TransitionFrameRateVote
 import com.circuitlab.app.ui.common.SectionTitle
 import com.circuitlab.app.ui.common.rememberAccentColor
 import com.circuitlab.app.ui.theme.LabColors
@@ -179,6 +180,7 @@ fun RecordsScreen(
             placeholder = "搜索题目或知识点"
         )
 
+        TransitionFrameRateVote(tab) // Tab 转场按目标帧率投屏刷票
         AnimatedContent(
             targetState = tab,
             transitionSpec = {

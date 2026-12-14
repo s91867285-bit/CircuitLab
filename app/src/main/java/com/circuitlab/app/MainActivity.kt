@@ -658,7 +658,8 @@ private fun AppRoot() {
                             },
                             autoLaunchKind = analysisLaunchKind,
                             autoLaunchNonce = analysisLaunchNonce,
-                            onOpenAiSettings = { goTab(AI_SETTINGS_TAB) }
+                            onOpenAiSettings = { goTab(AI_SETTINGS_TAB) },
+                            visible = pageVisible
                         )
                     }
                     // AI设置一级页（下标 3）：onBack=null 走内嵌 Tab 标题，

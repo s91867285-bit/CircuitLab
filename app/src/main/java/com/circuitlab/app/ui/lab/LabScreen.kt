@@ -557,6 +557,10 @@ fun LabScreen(
         deletingIds.forEach { next = next.withoutComponent(it) }
         deletingWireIds.forEach { next = next.withoutWire(it) }
         editorState.value = next
+        // 朝向表同步清掉已删元件：nextId 会复用 id，残留的 VERTICAL
+        // 会让新放置的电源/电池组继承旧元件竖放（撤销时朝向由
+        // 历史状态的 vertical 字段重建，不受影响）。
+        orientations = orientations - deletingIds
         deletingIds = emptySet()
         deletingWireIds = emptySet()
     }
@@ -707,7 +711,21 @@ fun LabScreen(
             return result
         }
         if (result.editor != editorState.value) {
+            val beforeIds = editorState.value.components.map { it.id }.toSet()
             commit(result.editor)
+            // AI 新增元件默认横放、删除/清空不留朝向残留：只保留执行
+            // 前后都存在的元件朝向，防复用 id 继承旧竖放；同批先删
+            // 后加复用 id 时，新元件 vertical=false，清掉竖直残留。
+            val afterById = result.editor.components.associateBy { it.id }
+            val deletedInBatch = result.applied.any {
+                it.startsWith("已删除") || it.startsWith("已清空")
+            }
+            orientations = orientations.filter { (id, orientation) ->
+                val comp = afterById[id]
+                comp != null && id in beforeIds &&
+                    !(deletedInBatch && !comp.vertical &&
+                        orientation == ComponentOrientation.VERTICAL)
+            }
             validateSelection()
         }
         val form = result.layoutForm
@@ -804,6 +822,10 @@ fun LabScreen(
             val w2 = nextId(withPlaced.wires.map { it.id } + w1, "w")
             withPlaced.insertIntoWire(id, wireId, insertFlip, w1, w2)
         }
+        // 新放置默认横放（电源/电池组同此，PlacedComponent.vertical
+        // 缺省 false）：先清同 id 旧元件残留朝向，工具箱拖入与点选
+        // 点放共用此入口，首帧即横放，不继承已删/已清空元件的竖放。
+        orientations = orientations - id
         commit(inserted ?: withPlaced)
         // 放置（点选点画布/拖入画布共用此入口）只放置+选中高亮，
         // 不自动打开参数 Sheet/详情抽屉；拖放时一并关掉工具箱露出画布。
@@ -1962,6 +1984,13 @@ fun LabScreen(
                             runCatching { EditorState.decode(json) }
                                 .onSuccess { loaded ->
                                     commit(loaded)
+                                    // 朝向按存档 vertical 还原并清旧残留，
+                                    // 同 id 不串到载入的元件上。
+                                    orientations = loaded.components
+                                        .filter { it.vertical }
+                                        .associate {
+                                            it.id to ComponentOrientation.VERTICAL
+                                        }
                                     selectedId = null
                                     selectedWireId = null
                                     pendingTerminal = null
@@ -2085,6 +2114,8 @@ fun LabScreen(
                     onExample = {
                         showMoreMenu = false
                         commit(defaultDemo())
+                        // 示例朝向由随后的矩形排版回写，先清旧残留。
+                        orientations = emptyMap()
                         pendingArrangeMode = SceneLayoutMode.RECTANGULAR_LOOP
                         currentLayoutForm = SceneLayoutMode.RECTANGULAR_LOOP
                         rectangularLayout = true
@@ -2155,6 +2186,9 @@ fun LabScreen(
                         onConfirm = {
                             showClearConfirm = false
                             commit(EditorState())
+                            // 朝向表一并清空：否则随后放置的电源复用
+                            // c1 会继承示例矩形排版的竖直朝向。
+                            orientations = emptyMap()
                             selectedId = null; selectedWireId = null
                             pendingTerminal = null; placingType = null
                             sheet = LabSheet.NONE

@@ -285,12 +285,17 @@ fun GlassChip(
         Text(
             text,
             style = MaterialTheme.typography.labelMedium,
+            // danger 底是实色 Danger（tint alpha=1）：字必须深墨色粗体，
+            // 旧版 Danger 红字压同色红底，删除键几乎看不见。filled 同理。
             color = when {
-                danger && !filled -> LabColors.Danger
-                filled -> Tokens.Colors.Background
+                danger || filled -> Tokens.Colors.Background
                 else -> LabColors.TextPrimary
             },
-            fontWeight = if (filled) FontWeight.Bold else FontWeight.Medium,
+            fontWeight = if (danger || filled) {
+                FontWeight.Bold
+            } else {
+                FontWeight.Medium
+            },
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

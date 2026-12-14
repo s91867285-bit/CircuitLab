@@ -180,4 +180,29 @@ class FrameRatePolicyTest {
         assertEquals(60, FrameRatePolicy.sanitizeManualFps(-30))
         assertEquals(90, FrameRatePolicy.sanitizeManualFps(90))
     }
+
+    // ---- 显示 mode 按目标帧率挑档（转场也受帧率设置约束） ----
+
+    @Test
+    fun displayModeRatePicksLowestCoveringTier() {
+        val rates = listOf(60f, 90f, 120f)
+        // 低档真降屏刷，不再无条件投最高 mode
+        assertEquals(60f, FrameRatePolicy.displayModeRateForTarget(rates, 30f))
+        assertEquals(60f, FrameRatePolicy.displayModeRateForTarget(rates, 60f))
+        assertEquals(90f, FrameRatePolicy.displayModeRateForTarget(rates, 61f))
+        assertEquals(120f, FrameRatePolicy.displayModeRateForTarget(rates, 120f))
+        // 目标超过所有 mode 取最高；容差 0.5Hz（59.94 覆盖 60）
+        assertEquals(120f, FrameRatePolicy.displayModeRateForTarget(rates, 144f))
+        assertEquals(
+            59.94f,
+            FrameRatePolicy.displayModeRateForTarget(listOf(59.94f, 120f), 60f)
+        )
+        // 异常输入：空表/全坏值返回 null，目标异常取最高
+        assertEquals(null, FrameRatePolicy.displayModeRateForTarget(emptyList(), 60f))
+        assertEquals(
+            null,
+            FrameRatePolicy.displayModeRateForTarget(listOf(0f, Float.NaN), 60f)
+        )
+        assertEquals(120f, FrameRatePolicy.displayModeRateForTarget(rates, 0f))
+    }
 }

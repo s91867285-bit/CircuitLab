@@ -89,6 +89,7 @@ import com.circuitlab.app.recognition.RecognitionResult
 import com.circuitlab.app.ui.circuit.CircuitCanvas
 import com.circuitlab.app.ui.circuit.CircuitDiagnosticsOverlay
 import com.circuitlab.app.ui.circuit.textbookLabel
+import com.circuitlab.app.ui.perf.FrameRateManager
 import com.circuitlab.app.ui.common.EmptyState
 import com.circuitlab.app.ui.common.GlassCard
 import com.circuitlab.app.ui.common.LabSwitch
@@ -137,7 +138,13 @@ fun AnalysisScreen(
     autoLaunchKind: Int = 0,
     autoLaunchNonce: Int = 0,
     /** AI 未配置/模型不支持图片时直达 AI 设置页。 */
-    onOpenAiSettings: () -> Unit = {}
+    onOpenAiSettings: () -> Unit = {},
+    /**
+     * 本页是否可见（一级页保活隐藏时 false）：隐藏时停交互画布
+     * 粒子时钟——此前保活的分析页在其他标签/实验室下仍逐帧
+     * 推进相位并重绘 alpha=0 的画布层，纯耗电抢帧。
+     */
+    visible: Boolean = true
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1041,6 +1048,7 @@ fun AnalysisScreen(
                                 highlightedIds = highlightIds,
                                 selectedId = selectedId,
                                 onComponentClick = { id -> selectedId = id },
+                                animationRunning = visible,
                                 heightDp = analysisCanvasHeightDp(cur.components.size),
                                 autoFitOnContentChange = true
                             )
@@ -1450,10 +1458,14 @@ private fun StepCard(
             // 箭头弹簧旋转（此前上下图标瞬时互换）
             val chevron = remember { Animatable(0f) }
             LaunchedEffect(expanded) {
-                chevron.animateTo(
-                    if (expanded) 180f else 0f,
-                    glassSpring(GlassSpringKind.POP)
-                )
+                // 过帧门：此前全工程唯一裸 animateTo，低帧率档下
+                // 折叠箭头仍按屏幕满帧跑，与其余动画不一致
+                FrameRateManager.gated {
+                    chevron.animateTo(
+                        if (expanded) 180f else 0f,
+                        glassSpring(GlassSpringKind.POP)
+                    )
+                }
             }
             Icon(
                 Icons.Filled.KeyboardArrowDown,

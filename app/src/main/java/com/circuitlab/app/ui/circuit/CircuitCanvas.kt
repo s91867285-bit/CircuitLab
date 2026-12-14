@@ -59,6 +59,8 @@ import com.circuitlab.app.domain.model.currentFromAToB
 import com.circuitlab.app.ui.circuit.scene.CircuitScene
 import com.circuitlab.app.ui.circuit.scene.CircuitSceneBuilder
 import com.circuitlab.app.ui.circuit.scene.ComponentOrientation
+import com.circuitlab.app.ui.circuit.scene.SceneComponent
+import com.circuitlab.app.ui.circuit.scene.SceneLabel
 import com.circuitlab.app.ui.circuit.scene.SceneLayoutMode
 import com.circuitlab.app.ui.circuit.scene.ScenePoint
 import com.circuitlab.app.ui.circuit.scene.SceneRect
@@ -550,7 +552,9 @@ fun CircuitCanvas(
             FrameRateManager.gated { deletingAlphaAnim.animateTo(deletingAlphaTarget, tween(220)) }
         }
     }
-    val deletingAlpha = deletingAlphaAnim.value
+    // deletingAlpha 只在 Canvas 绘制期读（见下方 delAlpha）：此前
+    // 组合期读 Animatable.value，删除淡出 220ms 内逐帧重组整个
+    // CircuitCanvas（手势层/标签计划/场景 remember 全走一遍）。
     val newestWireId = safeWires?.lastOrNull()?.id
     val wireGrow = remember { Animatable(1f) }
     var lastWireId by remember { mutableStateOf<String?>(null) }
@@ -1437,7 +1441,7 @@ fun CircuitCanvas(
         val transitionT = layoutFraction.value
         val rs = if (transition != null && transitionT < 1f && scene != null) {
             buildRenderScene(
-                interpolateScene(transition.from, scene, transitionT),
+                transition.interpolate(scene, transitionT),
                 safeComponents, solution, connectedKeys, pendingTerminal,
                 highlightedIds, deletingIds, deletingWireIds,
                 labelPlan.valueLineIndex, densityValue
@@ -1458,25 +1462,33 @@ fun CircuitCanvas(
         val changedA = changedAlpha.value
         val pulse = selectPulse.value
         val grow = wireGrow.value
-        val delAlpha = deletingAlpha
+        val delAlpha = deletingAlphaAnim.value
         val camera = Camera(scale, pan, Offset(size.width / 2f, size.height / 2f))
 
-        // 静态层输入指纹：任一变化才重绘静态层；相位/粒子档位不在内（动态层）
-        val inputs: List<Any?> = listOf(
-            rs, size.width, size.height, density, fontScale,
-            showGrid, wiringMode, placementActive, terminalClickable, banner,
-            scale, pan,
-            (pulse * 200f).roundToInt(), (grow * 100f).roundToInt(), newestWireId,
-            (delAlpha * 50f).roundToInt(),
-            // 被拖元件 id：拖动开始/结束各使静态层重建一次（排除/恢复），
-            // 拖动中 id 不变、delta 不进指纹，静态 Bitmap 全程复用。
-            compDrag?.id
-        )
+        // 静态层输入指纹：任一变化才重绘静态层；相位/粒子档位不在内
+        // （动态层）。字段逐个比对（此前每帧 listOf+装箱建指纹表，
+        // 粒子动画期每帧一份垃圾）；被拖元件 id 进指纹：拖动开始/
+        // 结束各使静态层重建一次（排除/恢复），拖动中 id 不变、
+        // delta 不进指纹，静态 Bitmap 全程复用。
+        val pulseQ = (pulse * 200f).roundToInt()
+        val growQ = (grow * 100f).roundToInt()
+        val delQ = (delAlpha * 50f).roundToInt()
         val pxW = size.width.roundToInt().coerceAtLeast(1)
         val pxH = size.height.roundToInt().coerceAtLeast(1)
         val canCache = pxW.toLong() * pxH <= 8_000_000L
-        if (cache.staticInputs != inputs) {
-            cache.staticInputs = inputs
+        if (!cache.staticKeyMatches(
+                rs, size.width, size.height, density, fontScale,
+                showGrid, wiringMode, placementActive, terminalClickable,
+                banner, scale, pan, pulseQ, growQ, newestWireId, delQ,
+                compDrag?.id
+            )
+        ) {
+            cache.storeStaticKey(
+                rs, size.width, size.height, density, fontScale,
+                showGrid, wiringMode, placementActive, terminalClickable,
+                banner, scale, pan, pulseQ, growQ, newestWireId, delQ,
+                compDrag?.id
+            )
             cache.bitmapValid = false
             val now = System.nanoTime()
             cache.rebuildStreak =
@@ -1542,8 +1554,134 @@ fun CircuitCanvas(
     }
 }
 
-/** 排版切换过渡：起点场景（终点为当前场景，绘制期插值）。 */
-private class LayoutTransition(val from: CircuitScene)
+/**
+ * 排版切换过渡：起点场景（终点为当前场景，绘制期插值）。
+ * 查找表与导线沿线权重在过渡开始/终点场景换新时算一次缓存：
+ * 此前每帧 interpolateScene 重建三张 associateBy 表、每根导线
+ * 重算累计长度数组、且 to.component() 逐导线线性扫描，
+ * 500ms 过渡期逐帧 O(元件×导线) + 大量短命分配。
+ */
+private class LayoutTransition(val from: CircuitScene) {
+    private val fromById: Map<String, SceneComponent> =
+        from.components.associateBy { it.id }
+    private val fromLabelById: Map<String, SceneLabel> =
+        from.labels.associateBy { it.componentId }
+    private var planTo: CircuitScene? = null
+    private var toById: Map<String, SceneComponent> = emptyMap()
+    private var wireWeights: Map<String, FloatArray> = emptyMap()
+    private var boundsUnion: SceneRect = from.bounds
+
+    fun interpolate(to: CircuitScene, t: Float): CircuitScene {
+        if (planTo !== to) {
+            planTo = to
+            toById = to.components.associateBy { it.id }
+            boundsUnion = to.bounds.union(from.bounds)
+            val weights = HashMap<String, FloatArray>(to.wires.size)
+            for (w in to.wires) {
+                if (w.points.size < 2) continue
+                val cum = FloatArray(w.points.size)
+                var total = 0f
+                for (i in 1 until w.points.size) {
+                    val dx = w.points[i].x - w.points[i - 1].x
+                    val dy = w.points[i].y - w.points[i - 1].y
+                    total += sqrt(dx * dx + dy * dy)
+                    cum[i] = total
+                }
+                if (total > 0f) {
+                    for (i in cum.indices) cum[i] /= total
+                }
+                weights[w.id] = cum
+            }
+            wireWeights = weights
+        }
+        fun lerp(a: Float, b: Float): Float = a + (b - a) * t
+        fun lerpPoint(a: ScenePoint, b: ScenePoint): ScenePoint =
+            ScenePoint(lerp(a.x, b.x), lerp(a.y, b.y))
+        val comps = to.components.map { c ->
+            val old = fromById[c.id] ?: return@map c
+            val center = lerpPoint(old.center, c.center)
+            val w = lerp(old.rect.width, c.rect.width)
+            val h = lerp(old.rect.height, c.rect.height)
+            c.copy(
+                rect = SceneRect(center.x - w / 2f, center.y - h / 2f, w, h),
+                orientation = if (t < 0.5f) old.orientation else c.orientation,
+                terminalA = lerpPoint(old.terminalA, c.terminalA),
+                terminalB = lerpPoint(old.terminalB, c.terminalB),
+                terminalC = if (old.terminalC != null && c.terminalC != null) {
+                    lerpPoint(old.terminalC, c.terminalC)
+                } else {
+                    c.terminalC
+                }
+            )
+        }
+        val compById = comps.associateBy { it.id }
+        // 每条导线两端位移（插值端子 - 终点端子），内部点按沿线权重混合
+        val wires = to.wires.map { w ->
+            val fromComp = compById[w.fromComponentId]
+            val toComp = compById[w.toComponentId]
+            val targetFrom = toById[w.fromComponentId]
+            val targetTo = toById[w.toComponentId]
+            if (fromComp == null || toComp == null || targetFrom == null ||
+                targetTo == null || w.points.size < 2
+            ) {
+                return@map w
+            }
+            val offStart = fromComp.terminal(w.fromTerminalIndex) -
+                targetFrom.terminal(w.fromTerminalIndex)
+            val offEnd = toComp.terminal(w.toTerminalIndex) -
+                targetTo.terminal(w.toTerminalIndex)
+            val avg = ScenePoint(
+                (offStart.x + offEnd.x) / 2f, (offStart.y + offEnd.y) / 2f
+            )
+            val weights = wireWeights[w.id]
+            val points = w.points.mapIndexed { i, p ->
+                val weight = weights?.getOrElse(i) { 0f } ?: 0f
+                ScenePoint(
+                    p.x + offStart.x + (offEnd.x - offStart.x) * weight,
+                    p.y + offStart.y + (offEnd.y - offStart.y) * weight
+                )
+            }
+            w.copy(
+                points = points,
+                crossings = if (w.crossings.isEmpty()) {
+                    w.crossings
+                } else {
+                    w.crossings.map { arc ->
+                        arc.copy(point = arc.point + avg)
+                    }
+                }
+            )
+        }
+        val labels = to.labels.map { label ->
+            val old = fromLabelById[label.componentId] ?: return@map label
+            val center = lerpPoint(old.rect.center, label.rect.center)
+            val dx = center.x - label.rect.center.x
+            val dy = center.y - label.rect.center.y
+            label.copy(
+                rect = SceneRect(
+                    label.rect.left + dx, label.rect.top + dy,
+                    label.rect.width, label.rect.height
+                ),
+                anchorPoint = ScenePoint(
+                    label.anchorPoint.x + dx, label.anchorPoint.y + dy
+                ),
+                leaderStart = label.leaderStart?.let {
+                    ScenePoint(it.x + dx, it.y + dy)
+                },
+                leaderEnd = label.leaderEnd?.let {
+                    ScenePoint(it.x + dx, it.y + dy)
+                }
+            )
+        }
+        return to.copy(
+            components = comps,
+            wires = wires,
+            labels = labels,
+            junctions = emptyList(),
+            bounds = boundsUnion
+        )
+    }
+}
 
 /**
  * 排版切换位置插值（纯几何）：元件中心/尺寸自 [from] 滑向 [to]
@@ -1552,95 +1690,11 @@ private class LayoutTransition(val from: CircuitScene)
  * 两端位移间平滑跟随（不重新布线，过渡中折线可短暂非正交）；
  * 标签随所属元件平移，跨线弧随所属导线平均位移，节点圆点过渡中
  * 省略（落位后恢复）。连接关系/电流/颜色角色原样保留。
+ * 一次性调用（过渡中再切换取当前显示位置）走此入口；逐帧绘制
+ * 走 [LayoutTransition.interpolate] 复用缓存计划。
  */
-private fun interpolateScene(from: CircuitScene, to: CircuitScene, t: Float): CircuitScene {
-    fun lerp(a: Float, b: Float): Float = a + (b - a) * t
-    fun lerpPoint(a: ScenePoint, b: ScenePoint): ScenePoint =
-        ScenePoint(lerp(a.x, b.x), lerp(a.y, b.y))
-    val fromById = from.components.associateBy { it.id }
-    val comps = to.components.map { c ->
-        val old = fromById[c.id] ?: return@map c
-        val center = lerpPoint(old.center, c.center)
-        val w = lerp(old.rect.width, c.rect.width)
-        val h = lerp(old.rect.height, c.rect.height)
-        c.copy(
-            rect = SceneRect(center.x - w / 2f, center.y - h / 2f, w, h),
-            orientation = if (t < 0.5f) old.orientation else c.orientation,
-            terminalA = lerpPoint(old.terminalA, c.terminalA),
-            terminalB = lerpPoint(old.terminalB, c.terminalB),
-            terminalC = if (old.terminalC != null && c.terminalC != null) {
-                lerpPoint(old.terminalC, c.terminalC)
-            } else {
-                c.terminalC
-            }
-        )
-    }
-    val compById = comps.associateBy { it.id }
-    // 每条导线两端位移（插值端子 - 终点端子），内部点按沿线权重混合
-    val wireAvgOffset = HashMap<String, ScenePoint>()
-    val wires = to.wires.map { w ->
-        val fromComp = compById[w.fromComponentId]
-        val toComp = compById[w.toComponentId]
-        val targetFrom = to.component(w.fromComponentId)
-        val targetTo = to.component(w.toComponentId)
-        if (fromComp == null || toComp == null || targetFrom == null || targetTo == null ||
-            w.points.size < 2
-        ) {
-            return@map w
-        }
-        val offStart = fromComp.terminal(w.fromTerminalIndex) -
-            targetFrom.terminal(w.fromTerminalIndex)
-        val offEnd = toComp.terminal(w.toTerminalIndex) -
-            targetTo.terminal(w.toTerminalIndex)
-        wireAvgOffset[w.id] = ScenePoint(
-            (offStart.x + offEnd.x) / 2f, (offStart.y + offEnd.y) / 2f
-        )
-        var total = 0f
-        val cum = FloatArray(w.points.size)
-        for (i in 1 until w.points.size) {
-            val dx = w.points[i].x - w.points[i - 1].x
-            val dy = w.points[i].y - w.points[i - 1].y
-            total += sqrt(dx * dx + dy * dy)
-            cum[i] = total
-        }
-        val points = w.points.mapIndexed { i, p ->
-            val weight = if (total > 0f) cum[i] / total else 0f
-            ScenePoint(
-                p.x + offStart.x + (offEnd.x - offStart.x) * weight,
-                p.y + offStart.y + (offEnd.y - offStart.y) * weight
-            )
-        }
-        w.copy(
-            points = points,
-            crossings = w.crossings.map { arc ->
-                arc.copy(point = arc.point + (wireAvgOffset[w.id] ?: ScenePoint.ZERO))
-            }
-        )
-    }
-    val fromLabelById = from.labels.associateBy { it.componentId }
-    val labels = to.labels.map { label ->
-        val old = fromLabelById[label.componentId] ?: return@map label
-        val center = lerpPoint(old.rect.center, label.rect.center)
-        val dx = center.x - label.rect.center.x
-        val dy = center.y - label.rect.center.y
-        label.copy(
-            rect = SceneRect(
-                label.rect.left + dx, label.rect.top + dy,
-                label.rect.width, label.rect.height
-            ),
-            anchorPoint = ScenePoint(label.anchorPoint.x + dx, label.anchorPoint.y + dy),
-            leaderStart = label.leaderStart?.let { ScenePoint(it.x + dx, it.y + dy) },
-            leaderEnd = label.leaderEnd?.let { ScenePoint(it.x + dx, it.y + dy) }
-        )
-    }
-    return to.copy(
-        components = comps,
-        wires = wires,
-        labels = labels,
-        junctions = emptyList(),
-        bounds = to.bounds.union(from.bounds)
-    )
-}
+private fun interpolateScene(from: CircuitScene, to: CircuitScene, t: Float): CircuitScene =
+    LayoutTransition(from).interpolate(to, t)
 
 /** 画布显式导线（实验室传入，带 id 可点选/删除）；不传时按同节点端子自动连线。 */
 data class CanvasWire(
@@ -1853,7 +1907,57 @@ private class RenderScene(
  * 粒子自适应档位、复用 Path（每帧零分配）。保留 V4 性能成果。
  */
 private class CanvasCache {
-    var staticInputs: List<Any?>? = null
+    // 静态层指纹字段（逐个比对，绘制帧零分配；rs 按引用判等，
+    // 与旧 listOf 指纹的 RenderScene 引用相等语义一致）
+    private var keyRs: RenderScene? = null
+    private var keyW = 0f
+    private var keyH = 0f
+    private var keyDensity = 0f
+    private var keyFontScale = 0f
+    private var keyShowGrid = false
+    private var keyWiring = false
+    private var keyPlacement = false
+    private var keyTerminalClickable = false
+    private var keyBanner: Pair<String, Color>? = null
+    private var keyScale = 0f
+    private var keyPan = Offset.Zero
+    private var keyPulseQ = 0
+    private var keyGrowQ = 0
+    private var keyNewestWireId: String? = null
+    private var keyDelQ = 0
+    private var keyExcludeId: String? = null
+    private var keyStored = false
+
+    fun staticKeyMatches(
+        rs: RenderScene, w: Float, h: Float, density: Float, fontScale: Float,
+        showGrid: Boolean, wiring: Boolean, placement: Boolean,
+        terminalClickable: Boolean, banner: Pair<String, Color>?,
+        scale: Float, pan: Offset, pulseQ: Int, growQ: Int,
+        newestWireId: String?, delQ: Int, excludeId: String?
+    ): Boolean = keyStored && keyRs === rs && keyW == w && keyH == h &&
+        keyDensity == density && keyFontScale == fontScale &&
+        keyShowGrid == showGrid && keyWiring == wiring &&
+        keyPlacement == placement && keyTerminalClickable == terminalClickable &&
+        keyBanner == banner && keyScale == scale && keyPan == pan &&
+        keyPulseQ == pulseQ && keyGrowQ == growQ &&
+        keyNewestWireId == newestWireId && keyDelQ == delQ &&
+        keyExcludeId == excludeId
+
+    fun storeStaticKey(
+        rs: RenderScene, w: Float, h: Float, density: Float, fontScale: Float,
+        showGrid: Boolean, wiring: Boolean, placement: Boolean,
+        terminalClickable: Boolean, banner: Pair<String, Color>?,
+        scale: Float, pan: Offset, pulseQ: Int, growQ: Int,
+        newestWireId: String?, delQ: Int, excludeId: String?
+    ) {
+        keyRs = rs; keyW = w; keyH = h; keyDensity = density
+        keyFontScale = fontScale; keyShowGrid = showGrid; keyWiring = wiring
+        keyPlacement = placement; keyTerminalClickable = terminalClickable
+        keyBanner = banner; keyScale = scale; keyPan = pan
+        keyPulseQ = pulseQ; keyGrowQ = growQ; keyNewestWireId = newestWireId
+        keyDelQ = delQ; keyExcludeId = excludeId; keyStored = true
+    }
+
     var bitmap: ImageBitmap? = null
     var bitmapCanvas: Canvas? = null
     var bitmapValid: Boolean = false
@@ -1964,32 +2068,39 @@ private fun buildRenderScene(
             selected = w.selected, deleting = w.id in deletingWireIds
         )
     }
-    // 跨线弧朝向：按所在导线在该点的走向（水平导线弧朝上，竖直导线弧朝左）
+    // 跨线弧朝向：按所在导线在该点的走向（水平导线弧朝上，竖直导线弧朝左）。
+    // 直接嵌套遍历导线自带弧（与 scene.crossings 的 flatMap 汇总同序），
+    // 免每帧过渡重建时再分配一份汇总表；朝向仍按 overWireId 查导线。
     val wireById = scene.wires.associateBy { it.id }
-    val crossings = scene.crossings.map { arc ->
-        val wire = wireById[arc.overWireId]
-        var horizontal = true
-        if (wire != null) {
-            for (i in 0 until wire.points.size - 1) {
-                val a = wire.points[i]
-                val b = wire.points[i + 1]
-                val onSeg = arc.point.x >= minOf(a.x, b.x) - 0.01f &&
-                    arc.point.x <= maxOf(a.x, b.x) + 0.01f &&
-                    arc.point.y >= minOf(a.y, b.y) - 0.01f &&
-                    arc.point.y <= maxOf(a.y, b.y) + 0.01f
-                if (onSeg) {
-                    horizontal = abs(a.y - b.y) <= abs(a.x - b.x)
-                    break
+    val crossings = ArrayList<Triple<Offset, Boolean, String>>()
+    for (owner in scene.wires) {
+        for (arc in owner.crossings) {
+            val wire = wireById[arc.overWireId]
+            var horizontal = true
+            if (wire != null) {
+                for (i in 0 until wire.points.size - 1) {
+                    val a = wire.points[i]
+                    val b = wire.points[i + 1]
+                    val onSeg = arc.point.x >= minOf(a.x, b.x) - 0.01f &&
+                        arc.point.x <= maxOf(a.x, b.x) + 0.01f &&
+                        arc.point.y >= minOf(a.y, b.y) - 0.01f &&
+                        arc.point.y <= maxOf(a.y, b.y) + 0.01f
+                    if (onSeg) {
+                        horizontal = abs(a.y - b.y) <= abs(a.x - b.x)
+                        break
+                    }
                 }
             }
+            crossings += Triple(arc.point.toBase(), horizontal, arc.overWireId)
         }
-        Triple(arc.point.toBase(), horizontal, arc.overWireId)
     }
+    // 标签按元件查表（此前逐元件 scene.labelFor 线性扫描）
+    val labelById = scene.labels.associateBy { it.componentId }
     val comps = scene.components.mapNotNull { sc ->
         val c = byId[sc.id] ?: return@mapNotNull null
         val result = solution?.results?.get(c.id)
         val iAb = currentFromAToB(c, result)
-        val label = scene.labelFor(c.id)
+        val label = labelById[c.id]
         val connA = "${c.id}#A" in connectedKeys
         val connB = "${c.id}#B" in connectedKeys
         val connC = "${c.id}#C" in connectedKeys

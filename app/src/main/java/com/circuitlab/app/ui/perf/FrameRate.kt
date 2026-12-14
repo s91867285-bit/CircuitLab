@@ -107,6 +107,25 @@ object FrameRatePolicy {
     /** 设置值清洗：自动开关原样，手动帧率钳到 24–144（设备上限另行钳）。 */
     fun sanitizeManualFps(fps: Int): Int =
         if (fps <= 0) 60 else fps.coerceIn(MIN_FPS, MAX_FPS)
+
+    /**
+     * 为目标帧率挑显示 mode 的刷新率：取能覆盖目标的最低一档
+     * （容差 0.5Hz，59.94/89.9 这类面板实际值覆盖 60/90 档；
+     * 容差再大 61fps 会误选 60Hz mode 被屏刷封顶），
+     * 没有覆盖档时取最高档。
+     * 此前窗口投票无条件投同分辨率最高 mode：用户选 30fps 时
+     * preferredRefreshRate=30 却同时投 120Hz mode，Compose 内部
+     * 转场（AnimatedVisibility/AnimatedContent，无法注入帧时钟）
+     * 仍按 120Hz 跑，帧率设置对转场不生效且白耗电。按目标挑
+     * mode 后低档真降屏刷、高档（自动=设备最高）与旧行为一致。
+     * [rates] 为同分辨率 mode 刷新率表；空/全异常返回 null。
+     */
+    fun displayModeRateForTarget(rates: List<Float>, targetFps: Float): Float? {
+        val sane = rates.filter { it.isFinite() && it > 0f }
+        if (sane.isEmpty()) return null
+        if (!targetFps.isFinite() || targetFps <= 0f) return sane.max()
+        return sane.filter { it >= targetFps - 0.5f }.minOrNull() ?: sane.max()
+    }
 }
 
 /**

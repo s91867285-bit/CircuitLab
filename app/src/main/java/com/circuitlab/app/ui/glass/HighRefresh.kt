@@ -1,6 +1,7 @@
 package com.circuitlab.app.ui.glass
 
 import com.circuitlab.app.ui.perf.FrameRateManager
+import com.circuitlab.app.ui.perf.FrameRatePolicy
 
 import android.app.Activity
 import android.app.ActivityManager
@@ -60,6 +61,13 @@ object HighRefresh {
     @Volatile
     private var cachedRate: Float = 0f
 
+    /** 同分辨率全部 mode（modeId to 刷新率），按目标帧率挑档用。 */
+    @Volatile
+    private var cachedModes: List<Pair<Int, Float>> = emptyList()
+
+    @Volatile
+    private var cachedModeRates: List<Float> = emptyList()
+
     /**
      * 设备最高刷新率（与当前 mode 同分辨率优先）与 144 取小。
      * 结果缓存：胶囊构造、每次滚动投票都不再查 DisplayManager。
@@ -92,11 +100,28 @@ object HighRefresh {
                     (it.physicalWidth == current.physicalWidth &&
                         it.physicalHeight == current.physicalHeight)
             }
-            val best = (sameRes.ifEmpty { modes.toList() })
-                .maxByOrNull { it.refreshRate } ?: return
+            val pool = sameRes.ifEmpty { modes.toList() }
+            val best = pool.maxByOrNull { it.refreshRate } ?: return
             cachedModeId = best.modeId
             cachedRate = best.refreshRate
+            cachedModes = pool.map { it.modeId to it.refreshRate }
+            cachedModeRates = cachedModes.map { it.second }
         }
+    }
+
+    /**
+     * 按目标帧率挑 modeId：能覆盖目标的最低一档（见
+     * [FrameRatePolicy.displayModeRateForTarget]）。用户选低帧率时
+     * 不再投最高刷 mode——否则无法注入帧时钟的 Compose 内部
+     * 转场仍满刷跑，帧率设置对转场不生效。无缓存返回 0（不投）。
+     */
+    private fun modeIdFor(fps: Float): Int {
+        val modes = cachedModes
+        if (modes.isEmpty()) return cachedModeId
+        val rate = FrameRatePolicy.displayModeRateForTarget(
+            cachedModeRates, fps
+        ) ?: return 0
+        return modes.firstOrNull { it.second == rate }?.first ?: cachedModeId
     }
 
     /**
@@ -107,52 +132,96 @@ object HighRefresh {
         params: WindowManager.LayoutParams,
         context: Context
     ) {
-        params.preferredRefreshRate = targetFps(context)
-        if (cachedModeId != 0) params.preferredDisplayModeId = cachedModeId
+        val fps = targetFps(context)
+        params.preferredRefreshRate = fps
+        val modeId = modeIdFor(fps)
+        if (modeId != 0) params.preferredDisplayModeId = modeId
     }
 
     // ---- 窗口级投票（token 幂等计数）----
 
-    /** token -> 其投票的窗口。弱键：投票者被回收时不泄漏。 */
-    private val voters = WeakHashMap<Any, Window>()
+    /** token -> (其投票的窗口, 目标帧率)。弱键：投票者被回收时不泄漏。 */
+    private val voters = WeakHashMap<Any, Pair<Window, Float>>()
 
-    /** 窗口 -> 当前投票数与投票前的原值（全部释放后恢复）。 */
+    /** 窗口 -> 投票前的原值与当前已投帧率（全部释放后恢复原值）。 */
     private class WindowVote(
-        var count: Int,
         val origRate: Float,
-        val origModeId: Int
+        val origModeId: Int,
+        var appliedFps: Float
     )
 
     private val windowVotes = WeakHashMap<Window, WindowVote>()
 
     /**
-     * 以 [token] 为身份为 [view] 所在窗口投高刷票。同一 token 重复
-     * 调用无副作用（胶囊每帧 MOVE 都会 begin，不能逐次计数）。
-     * 必须最终配对 [clearVote]（同一 token）；静止释放不常驻。
+     * 把窗口投票刷到当前全部投票者的最高目标帧率；与已投值相同
+     * 时不动 attributes（逐次 setAttributes 会触发 relayout）。
+     * 此前首个投票者定档、后续投票与帧率设置变更都不更新窗口：
+     * 滚动中改帧率、或低档投票者先到时，转场/滚动仍按旧档跑。
+     * 调用方须持 voters 锁。
+     */
+    private fun applyWindowVoteLocked(window: Window) {
+        val vote = windowVotes[window] ?: return
+        var fps = 0f
+        for ((w, f) in voters.values) if (w === window && f > fps) fps = f
+        if (fps <= 0f || fps == vote.appliedFps) return
+        vote.appliedFps = fps
+        runCatching {
+            val attrs = window.attributes
+            attrs.preferredRefreshRate = fps
+            val modeId = modeIdFor(fps)
+            if (modeId != 0) attrs.preferredDisplayModeId = modeId
+            window.attributes = attrs
+        }
+    }
+
+    /**
+     * 以 [token] 为身份为 [view] 所在窗口投帧率票。同一 token 重复
+     * 调用只更新其目标帧率、不重复计数（胶囊每帧 MOVE 都会 begin）；
+     * 窗口实际档位取全部投票者最高目标，设置变更下一次 begin 即
+     * 生效。必须最终配对 [clearVote]（同一 token）；静止释放不常驻。
      */
     fun requestVote(token: Any, view: View, fps: Float = targetFps(view.context)) {
         runOnMain(view) {
             setViewFrameRate(view, fps)
             val window = findWindow(view) ?: return@runOnMain
             synchronized(voters) {
-                if (voters.containsKey(token)) return@runOnMain
-                voters[token] = window
-                val vote = windowVotes[window]
-                if (vote != null) {
-                    vote.count++
-                } else {
+                val prev = voters[token]
+                if (prev != null && prev.first === window && prev.second == fps) {
+                    return@runOnMain // 同票重复 begin：零副作用
+                }
+                if (windowVotes[window] == null) {
                     val attrs = window.attributes
                     windowVotes[window] = WindowVote(
-                        count = 1,
                         origRate = attrs.preferredRefreshRate,
-                        origModeId = attrs.preferredDisplayModeId
+                        origModeId = attrs.preferredDisplayModeId,
+                        appliedFps = 0f
                     )
-                    // 只在 0→1 时改一次 attributes，避免逐帧 relayout。
-                    attrs.preferredRefreshRate = fps
-                    if (cachedModeId != 0) attrs.preferredDisplayModeId = cachedModeId
-                    window.attributes = attrs
+                }
+                voters[token] = window to fps
+                applyWindowVoteLocked(window)
+                // token 换窗（极少）：旧窗按剩余投票者重算/释放
+                if (prev != null && prev.first !== window) {
+                    releaseWindowIfEmptyLocked(prev.first)
                 }
             }
+        }
+    }
+
+    /** 窗口已无投票者时恢复原值并清票；否则按剩余最高目标重投。持锁调用。 */
+    private fun releaseWindowIfEmptyLocked(window: Window) {
+        val vote = windowVotes[window] ?: return
+        if (voters.values.any { it.first === window }) {
+            // 最高目标可能因离开者下降：强制重投一次
+            vote.appliedFps = 0f
+            applyWindowVoteLocked(window)
+            return
+        }
+        windowVotes.remove(window)
+        runCatching {
+            val attrs = window.attributes
+            attrs.preferredRefreshRate = vote.origRate
+            attrs.preferredDisplayModeId = vote.origModeId
+            window.attributes = attrs
         }
     }
 
@@ -161,18 +230,8 @@ object HighRefresh {
         val runner: () -> Unit = {
             if (view != null) setViewFrameRate(view, 0f)
             synchronized(voters) {
-                val window = voters.remove(token) ?: return@synchronized
-                val vote = windowVotes[window] ?: return@synchronized
-                vote.count--
-                if (vote.count <= 0) {
-                    windowVotes.remove(window)
-                    runCatching {
-                        val attrs = window.attributes
-                        attrs.preferredRefreshRate = vote.origRate
-                        attrs.preferredDisplayModeId = vote.origModeId
-                        window.attributes = attrs
-                    }
-                }
+                val window = voters.remove(token)?.first ?: return@synchronized
+                releaseWindowIfEmptyLocked(window)
             }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) runner()

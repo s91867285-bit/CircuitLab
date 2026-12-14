@@ -56,6 +56,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,6 +83,7 @@ import com.circuitlab.app.ai.AIConfig
 import com.circuitlab.app.ai.AIConfigStore
 import com.circuitlab.app.common.CrashLog
 import com.circuitlab.app.ui.aisettings.AiSettingsScreen
+import com.circuitlab.app.ui.common.TransitionFrameRateVote
 import com.circuitlab.app.ui.common.EntryRow
 import com.circuitlab.app.ui.common.ExpandableSection
 import com.circuitlab.app.ui.theme.LabTextFormat
@@ -137,6 +139,7 @@ fun SettingsScreen(
     // 与 MainActivity 全局拦截的关系：本 handler 仅二级页 enabled，
     // 且注册晚于根部，按 dispatcher LIFO 优先；A 路全局应只管一级页。
     BackHandler(enabled = visible && page != 0) { page = 0 } // 保活隐藏时不拦截返回
+    TransitionFrameRateVote(page) // AnimatedContent 转场按目标帧率投屏刷票
     AnimatedContent(
         targetState = page,
         transitionSpec = {
@@ -160,7 +163,7 @@ fun SettingsScreen(
             1 -> AppearancePage(onBack = { page = 0 })
             2 -> GlassPage(onBack = { page = 0 })
             3 -> AiSettingsScreen(onBack = { page = 0 })
-            4 -> AnimationPerformancePage(onBack = { page = 0 })
+            4 -> AnimationPerformancePage(onBack = { page = 0 }, visible = visible)
             else -> SettingsHome(
                 onOpen = { page = it },
                 onOpenRecords = onOpenRecords,
@@ -826,7 +829,7 @@ private fun GlassParam(
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AnimationPerformancePage(onBack: () -> Unit) {
+private fun AnimationPerformancePage(onBack: () -> Unit, visible: Boolean = true) {
     val accent = rememberAccentColor()
     val context = LocalContext.current
     val frameState by FrameRateManager.state.collectAsStateWithLifecycle()
@@ -841,8 +844,10 @@ private fun AnimationPerformancePage(onBack: () -> Unit) {
             dragFps = null
         }
     }
-    // 实际帧率每半秒刷新一次实测值（静止时显示没动画在动）
-    LaunchedEffect(Unit) {
+    // 实际帧率每半秒刷新一次实测值（静止时显示没动画在动）；
+    // 保活隐藏时停循环（此前切走标签后仍每半秒唤醒发布状态）
+    LaunchedEffect(visible) {
+        if (!visible) return@LaunchedEffect
         while (true) {
             FrameRateManager.refreshActualFps()
             delay(500)
@@ -850,7 +855,7 @@ private fun AnimationPerformancePage(onBack: () -> Unit) {
     }
     val sliderMax = FrameRatePolicy.sliderMaxFps(frameState.deviceMaxHz)
     val shownTarget = dragFps?.roundToInt() ?: frameState.targetFps
-    SubPageScaffold("动画与性能", onBack, preview = { FrameRatePreview(accent) }) {
+    SubPageScaffold("动画与性能", onBack, preview = { FrameRatePreview(accent, visible = visible) }) {
         GlassCard(Modifier.fillMaxWidth(), accentBorder = accent) {
             Column(verticalArrangement = Arrangement.spacedBy(Tokens.Spacing.sm)) {
                 Text(
@@ -988,15 +993,19 @@ private fun AnimationPerformancePage(onBack: () -> Unit) {
  * 选低帧率时能直接看出画面一秒刷新变少，实际帧率数它实测。
  */
 @Composable
-private fun FrameRatePreview(accent: Color) {
-    var phase by remember { mutableStateOf(0f) }
-    LaunchedEffect(Unit) {
+private fun FrameRatePreview(accent: Color, visible: Boolean = true) {
+    // 相位只在 graphicsLayer 绘制期读：此前 phase 是组合期状态，
+    // 预览小球每帧重组整张预览卡（BoxWithConstraints+玻璃表面）。
+    // 保活隐藏时停帧循环，不再后台逐帧推进。
+    val phaseState = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(visible) {
+        if (!visible) return@LaunchedEffect
         var last = FrameRateManager.withThrottledFrameNanos { it }
         while (true) {
             val now = FrameRateManager.withThrottledFrameNanos { it }
             val dtSec = ((now - last) / 1_000_000_000f).coerceIn(0f, 0.1f)
             last = now
-            phase = (phase + dtSec * 0.9f) % 1f
+            phaseState.floatValue = (phaseState.floatValue + dtSec * 0.9f) % 1f
         }
     }
     GlassCard(Modifier.fillMaxSize(), accentBorder = accent) {
@@ -1017,7 +1026,8 @@ private fun FrameRatePreview(accent: Color) {
                 Box(
                     Modifier.size(28.dp)
                         .graphicsLayer {
-                            translationX = (0.5f + 0.5f * sin(phase * 6.2831855f)) * travelPx
+                            translationX = (0.5f + 0.5f *
+                                sin(phaseState.floatValue * 6.2831855f)) * travelPx
                         }
                         .clip(CircleShape)
                         .background(accent)

@@ -66,6 +66,7 @@ import com.circuitlab.app.ui.theme.LabColors
 import com.circuitlab.app.ui.theme.LabTextFormat
 import com.circuitlab.app.ui.theme.Tokens
 import com.circuitlab.app.ui.glass.components.glassSpring
+import kotlinx.coroutines.delay
 
 // 静态复用：GlassCard 在列表里每项一个、重组频繁，
 // shape 逐次新建是纯分配浪费，提到顶层只建一次；表面走引擎 glassSurface。
@@ -440,6 +441,32 @@ fun ScrollHighRefresh(isScrolling: () -> Boolean) {
             if (scrolling) HighRefresh.requestVote(token, view)
             else HighRefresh.clearVote(token, view)
         }
+    }
+    DisposableEffect(view, token) {
+        onDispose { HighRefresh.clearVote(token, view) }
+    }
+}
+
+/**
+ * 转场期帧率投票：AnimatedContent/AnimatedVisibility 是 Compose
+ * 内部动画，无法注入帧时钟；[key] 变化（切页/切 Tab）时投
+ * 窗口帧率票约 700ms（覆盖弹簧转场），使显示 mode 按用户目标
+ * 帧率挑档（低档真降屏刷、高档投高刷），落定即释放不常驻。
+ * 首次组合不投（进页无转场）。系统是否采纳投票为诚实边界。
+ */
+@Composable
+fun TransitionFrameRateVote(key: Any?) {
+    val view = LocalView.current
+    val token = remember { Any() }
+    val first = remember { booleanArrayOf(true) }
+    LaunchedEffect(key, view, token) {
+        if (first[0]) {
+            first[0] = false
+            return@LaunchedEffect
+        }
+        HighRefresh.requestVote(token, view)
+        delay(700)
+        HighRefresh.clearVote(token, view)
     }
     DisposableEffect(view, token) {
         onDispose { HighRefresh.clearVote(token, view) }
