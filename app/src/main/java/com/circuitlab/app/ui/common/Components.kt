@@ -111,10 +111,15 @@ fun GlassCard(
     }
     m = m
         .clip(CardShape)
+        .then(
+            if (accentBorder != null) Modifier.border(
+                1.dp, accentBorder.copy(alpha = 0.45f), CardShape
+            ) else Modifier
+        )
         .glassSurface(
             role = GlassRole.CARD,
             cornerRadiusDp = 28f,
-            tint = accentBorder?.copy(alpha = 0.35f),
+            tint = accentBorder?.copy(alpha = 0.14f),
             pressFraction = { fraction.value }
         )
     if (onClick != null) {

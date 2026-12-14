@@ -919,9 +919,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
             v.width.toFloat(), segmentViews.size, dpF(4f), dpF(6f))
     }
 
-    /** 动作胶囊（顶栏/右下/退出）或单键胶囊：透镜形状贴合胶囊。 */
-    private fun lensFitsCapsule(): Boolean =
-        residentActionLens || segmentViews.size == 1
+    /** 所有胶囊透镜贴合胶囊：底栏常驻透镜同样钳进胶囊内同形，
+     *  不再按滑块大小溢出上下左右露方块边（V24 真机缺陷）。 */
+    private fun lensFitsCapsule(): Boolean = true
 
     /**
      * 只脏滑块新旧位置并集（纵向整高，横向并集），避免整胶囊重绘；

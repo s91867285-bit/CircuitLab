@@ -415,10 +415,12 @@ fun GlassTabs(
             }
         }
     }
+    // 固定栏高：旧版 heightIn(min) + 透镜 fillMaxHeight 在
+    // 详情抽屉等高约束父级里把整栏撑满，透镜变巨型圆遮挡。
     BoxWithConstraints(
         modifier
             .fillMaxWidth()
-            .heightIn(min = Tokens.Touch.min + 8.dp)
+            .height(if (badges != null) 68.dp else 52.dp)
             .clip(RoundedCornerShape(Tokens.Radius.pill))
             .glassSurface(role = GlassRole.CAPSULE_BAR, cornerRadiusDp = 999f)
             .padding(4.dp)
@@ -439,8 +441,8 @@ fun GlassTabs(
                 .graphicsLayer {
                     if (!degraded) {
                         GlassMorphMath.lensTravelStretch(position.velocity, out = stretch)
-                        scaleX = stretch[0]
-                        scaleY = stretch[1]
+                        scaleX = stretch[0].coerceIn(1f, 1.12f)
+                        scaleY = stretch[1].coerceIn(0.92f, 1f)
                     }
                 }
                 .clip(RoundedCornerShape(Tokens.Radius.pill))

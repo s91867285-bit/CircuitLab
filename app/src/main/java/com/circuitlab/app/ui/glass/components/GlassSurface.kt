@@ -98,8 +98,10 @@ fun Modifier.glassSurface(
     val recipe = remember(role) { GlassEngine.recipe(role) }
     val baseBrush = remember(material, recipe, tint) {
         if (material.flat) {
-            // 纯色档：不透明实色（语义 tint 保留），无渐变
-            val solid = tint?.copy(alpha = 1f) ?: GlassPalette.InkMid
+            // 纯色档：tint 按其 alpha 混入墨蓝（alpha=1 的填充钮/
+            // 徽标保持实色；卡片 0.14 只作点缀，不整片染主题色）
+            val solid = if (tint == null) GlassPalette.InkMid
+                else lerp(GlassPalette.InkMid, tint, tint.alpha)
             Brush.verticalGradient(listOf(solid, solid))
         } else if (tint == null) {
             val alpha = recipe.surfaceAlpha
@@ -111,12 +113,18 @@ fun Modifier.glassSurface(
                 )
             )
         } else {
+            // tint.alpha 是混合比而非被 surfaceAlpha 覆盖：旧版
+            // 卡片传 accent 0.35 却整片主题黄、图标副标题看不见。
+            // 现按 alpha 混入墨蓝渐变，alpha=1 的语义填充不变。
             val alpha = recipe.surfaceAlpha
+            val mix = tint.alpha.coerceIn(0f, 1f)
             Brush.verticalGradient(
                 listOf(
-                    lerp(tint, Color.White, 0.22f).copy(alpha = alpha),
-                    tint.copy(alpha = alpha),
-                    lerp(tint, Color.Black, 0.18f).copy(alpha = alpha)
+                    lerp(GlassPalette.InkTop, lerp(tint, Color.White, 0.22f), mix)
+                        .copy(alpha = alpha),
+                    lerp(GlassPalette.InkMid, tint, mix).copy(alpha = alpha),
+                    lerp(GlassPalette.InkBottom, lerp(tint, Color.Black, 0.18f), mix)
+                        .copy(alpha = alpha)
                 )
             )
         }
