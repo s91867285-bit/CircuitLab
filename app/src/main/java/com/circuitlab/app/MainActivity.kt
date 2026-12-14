@@ -10,6 +10,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,6 +31,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -763,7 +766,10 @@ private fun AppRoot() {
             modifier = Modifier.align(Alignment.BottomCenter)
                 // FlClash 式悬浮全圆胶囊：左右留边 20dp、距底 16dp、高 68dp；
                 // 透镜贴合胶囊逻辑在 GlassCapsuleBar 内（lensFitsCapsule），勿动。
-                .fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp).height(68.dp),
+                .navigationBarsPadding()
+                .fillMaxWidth().padding(horizontal = 20.dp)
+                .padding(bottom = 16.dp).height(68.dp)
+                .shadow(18.dp, RoundedCornerShape(999.dp), clip = false),
             onScrub = { onScrub(it) },
             onDragReverted = { onDragReverted() },
             onSettleFinished = { onSettleFinished(it) },

@@ -204,7 +204,7 @@ internal data class LabAiPanelGeometry(
  *
  * 坐标：画布底距窗口底 [belowCanvasDp]（底部操作栏 64dp，实测），
  * 键盘顶距窗口底 = [imeBottomDp]。窗底距画布底取
- * max(静止间隙 10, ime - belowCanvas)：键盘未升过操作栏时窗静止在
+ * max(静止间隙 90（悬浮底栏上方）, ime - belowCanvas)：键盘未升过操作栏时窗静止在
  * 画布左下；升过后窗底距窗口底恒等于 ime，即严丝合缝贴键盘顶，
  * 随键盘动画逐帧升降。宽高在小窗与「占满键盘上方」之间按
  * ime/260dp 平滑插值（smoothstep），不做布尔整档切换——打开不跳、
@@ -220,7 +220,7 @@ internal fun labAiPanelGeometry(
     val below = belowCanvasDp.coerceIn(0f, 240f)
     val raw = (ime / 260f).coerceIn(0f, 1f)
     val eased = raw * raw * (3f - 2f * raw)
-    val bottomGap = maxOf(10f, ime - below)
+    val bottomGap = maxOf(90f, ime - below) // V29 悬浮底栏高 64+距底 16，静止窗在其上方 10dp
     // 键盘上方可用高：画布顶留 10dp，窗底在 bottomGap 处
     val availHeight = (maxHeightDp - bottomGap - 10f).coerceAtLeast(0f)
     val restHeight = minOf((maxHeightDp - 20f).coerceAtLeast(0f) * 0.86f, 520f)

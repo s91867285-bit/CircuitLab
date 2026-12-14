@@ -80,6 +80,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -1542,7 +1544,7 @@ fun LabScreen(
                         }
                     },
                     modifier = Modifier.align(Alignment.BottomEnd)
-                        .padding(10.dp).width(88.dp).height(50.dp)
+                        .padding(end = 10.dp, bottom = 92.dp).width(88.dp).height(50.dp)
                 )
 
                 // AI 对话窗覆盖层：必须挂在画布 Box 内（fillMaxSize
@@ -1566,14 +1568,19 @@ fun LabScreen(
                 )
             }
 
-            // ================= 底部玻璃操作栏（4.6，关闭 L10） =================
+        }
+
+        // ================= 悬浮底部玻璃操作栏（V29） =================
+        // 不再占 Column 高度贴底排布：悬浮覆盖画布底部，左右留边
+        // 20dp、距底 16dp + 导航栏避让、玻璃胶囊 + 投影，画布在
+        // 其下方完整延展；抽屉覆盖层在其后绘制，打开时仍完整盖住。
             // 四键进玻璃连体胶囊（与主底部胶囊同组件、非常驻动作模式：
             // 透镜滑动跟手、松手瞬时触发、静止 90% 拖动扩大）；等宽分段、
             // 图标 24dp + 12sp 文字；运行·暂停显示当前状态（运行中 ⏸
             // 主色 / 已暂停 ▶，不常驻蓝框），暂停时单步作第五段出现
             // （段数增减只重建段行，胶囊不挤坏），重置在运行键长按
-            // 与溢出菜单。外层占高与 V6 一致（64dp），画布尺寸不变；
-            // 主胶囊 92dp 预留由 MainActivity 外层统一处理，此处不重复。
+            // 与溢出菜单。悬浮覆盖画布（V29），不占画布高度；
+            // 主胶囊在实验室二级页隐藏，此处不重复预留。
             // 抽屉打开时近不透明玻璃抽屉贴底完整覆盖本栏（见下方覆盖层），
             // 本栏不透出、不可点，无幽灵图标。
             val labBarSegments = remember(sheet, wiringMode, animRunning) { buildList {
@@ -1624,8 +1631,12 @@ fun LabScreen(
                 )
             } }
             Box(
-                Modifier.fillMaxWidth().height(64.dp)
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                Modifier.align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .fillMaxWidth().height(80.dp)
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 16.dp)
+                    .shadow(18.dp, RoundedCornerShape(999.dp), clip = false)
             ) {
                 GlassActionBar(
                     segments = labBarSegments,
@@ -1669,7 +1680,6 @@ fun LabScreen(
                     modifier = Modifier.fillMaxSize()
                 )
             }
-        }
 
         // ================= BottomSheet 覆盖层（不改变画布尺寸） =================
         // 三档高度：弹簧驱动，State 只在 LabBottomSheet 的 layout 阶段
@@ -1854,6 +1864,38 @@ fun LabScreen(
                                 resultPower = solution.results[selected.id]?.power,
                                 connectedCount = editor.connectedTerminalCount(selected.id),
                                 shortCircuit = solution.fault == CircuitFault.SHORT_CIRCUIT,
+                                vertical = orientations[selected.id]
+                                    ?.let { it == ComponentOrientation.VERTICAL }
+                                    ?: selected.vertical,
+                                onOrientation = { wantVertical ->
+                                    val currentVertical = orientations[selected.id]
+                                        ?.let { it == ComponentOrientation.VERTICAL }
+                                        ?: selected.vertical
+                                    if (wantVertical != currentVertical) {
+                                        // 朝向表与元件 vertical 字段同步写：
+                                        // 画布按朝向表立即重排端点，字段随
+                                        // EditorState 入历史（可撤销）并随
+                                        // 保存实验/自动保存落盘；显式写
+                                        // HORIZONTAL 防旧 vertical 兜底串回。
+                                        commit(
+                                            editorState.value.withComponent(
+                                                selected.copy(vertical = wantVertical)
+                                            )
+                                        )
+                                        orientations = orientations + (
+                                            selected.id to if (wantVertical) {
+                                                ComponentOrientation.VERTICAL
+                                            } else {
+                                                ComponentOrientation.HORIZONTAL
+                                            }
+                                        )
+                                        currentLayoutForm = null
+                                        pendingArrangeMode = null
+                                        rectangularLayout = false
+                                        changedId = selected.id
+                                        changedSignal++
+                                    }
+                                },
                                 onParam = { key, transform ->
                                     updateParam(selected.id, key, transform)
                                 },
@@ -3636,6 +3678,8 @@ private fun ParameterPanel(
     resultPower: Double?,
     connectedCount: Int,
     shortCircuit: Boolean,
+    vertical: Boolean,
+    onOrientation: (Boolean) -> Unit,
     onParam: (String, (PlacedComponent) -> PlacedComponent) -> Unit,
     onToggleSwitch: () -> Unit,
     onDelete: () -> Unit,
@@ -3733,6 +3777,40 @@ private fun ParameterPanel(
                 )
                 else -> Unit
             }
+        }
+        // 摆放方向（V29：所有元件可调横竖，不只用电器）：切换后
+        // 画布符号与接线端点立即随朝向走（横放左端/右端、竖放
+        // 上端/下端，单刀双掷公共端位置随之旋转），连接关系不变。
+        Spacer(Modifier.height(10.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "摆放方向",
+                    color = LabColors.TextPrimary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    if (c.type == ComponentType.SPDT_SWITCH) {
+                        if (vertical) "竖放：公共端在上，右上/右下路在下"
+                        else "横放：公共端在左，右上/右下路在右"
+                    } else if (vertical) {
+                        "竖放：接线端在上端和下端"
+                    } else {
+                        "横放：接线端在左端和右端"
+                    },
+                    color = LabColors.TextSecondary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            GlassChip("横放", filled = !vertical) { onOrientation(false) }
+            GlassChip("竖放", filled = vertical) { onOrientation(true) }
         }
         Spacer(Modifier.height(8.dp))
         when (c.type) {

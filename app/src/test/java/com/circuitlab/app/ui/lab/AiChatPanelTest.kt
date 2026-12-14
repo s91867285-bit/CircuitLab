@@ -107,9 +107,9 @@ class AiChatPanelTest {
 
     @Test
     fun panelGeometryRestAndKeyboardFlush() {
-        // 静止：左下小窗，窗底距画布底 10dp
+        // 静止：左下小窗，窗底在悬浮底栏上方（64+16+10=90dp）
         val rest = labAiPanelGeometry(0f, 64f, 400f, 700f)
-        assertEquals(10f, rest.bottomGapDp, 0.01f)
+        assertEquals(90f, rest.bottomGapDp, 0.01f)
         assertEquals(380f, rest.widthDp, 0.01f)
         assertEquals(520f, rest.heightDp, 0.01f)
         assertEquals(0f, rest.imeFraction, 0.01f)
@@ -142,7 +142,7 @@ class AiChatPanelTest {
             assertTrue(kotlin.math.abs(cur.heightDp - prev.heightDp) <= 4.1f)
             assertTrue(kotlin.math.abs(cur.bottomGapDp - prev.bottomGapDp) <= 4.01f)
             // 键盘升过操作栏后窗底恒贴键盘顶（逐帧跟手）
-            if (ime >= 74f) assertEquals(ime, 64f + cur.bottomGapDp, 0.01f)
+            if (ime >= 154f) assertEquals(ime, 64f + cur.bottomGapDp, 0.01f)
             prev = cur
             ime += 4f
         }
