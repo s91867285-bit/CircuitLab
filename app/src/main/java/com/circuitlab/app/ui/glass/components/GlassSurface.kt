@@ -1,12 +1,10 @@
 package com.circuitlab.app.ui.glass.components
 
-import android.content.Context
 import android.os.Build
-import android.os.PowerManager
-import android.provider.Settings as AndroidSettings
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -20,10 +18,13 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.circuitlab.app.ui.glass.AppSettings
+import com.circuitlab.app.ui.glass.GlassEnvironment
 import com.circuitlab.app.ui.glass.engine.GlassEngine
 import com.circuitlab.app.ui.glass.engine.GlassMaterial
 import com.circuitlab.app.ui.glass.engine.GlassMorphMath
 import com.circuitlab.app.ui.glass.engine.GlassRole
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /**
  * V23 玻璃组件层 · 表面：所有 Compose 玻璃控件共用同一表面绘制，
@@ -49,31 +50,31 @@ object GlassPalette {
 
 /**
  * 订阅设置并派生当前材质：玻璃参数滑动、改主题色、档位切换
- * 即时重组所有玻璃控件；省电/移除动画在组合时判定一次。
+ * 即时重组所有玻璃控件；省电/移除动画/shader 失败/自动降档
+ * 走 [GlassEnvironment] 共享状态，与胶囊/滑杆/弹窗同档。
  */
 @Composable
 fun rememberGlassMaterial(): GlassMaterial {
-    val settings by AppSettings.settings.collectAsState()
+    // 只订玻璃子集流：改主题色/帧率/口令等无关字段不重组
+    // 全屏玻璃控件（此前订整份 Settings，任一字段变化全重组）。
+    val glass by AppSettings.glassSettings.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val environment = remember(context) {
-        val powerSave = runCatching {
-            (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)
-                ?.isPowerSaveMode == true
-        }.getOrDefault(false)
-        val reduced = runCatching {
-            AndroidSettings.Global.getFloat(
-                context.contentResolver,
-                AndroidSettings.Global.ANIMATOR_DURATION_SCALE, 1f
-            ) == 0f
-        }.getOrDefault(false)
-        powerSave to reduced
+    // 共享环境状态：shader 失败/自动降档全应用同档；省电广播与
+    // 动画时长变化实时回写，运行中切换省电/移除动画立即生效
+    // （旧版组合时读一次，切换后胶囊与组件档位不一致）。
+    val environment by GlassEnvironment.state.collectAsStateWithLifecycle()
+    DisposableEffect(context) {
+        val release = GlassEnvironment.watch(context)
+        onDispose { release() }
     }
-    return remember(settings, environment) {
+    return remember(glass, environment) {
         GlassEngine.material(
-            settings = settings,
+            glass = glass,
             sdkInt = Build.VERSION.SDK_INT,
-            powerSave = environment.first,
-            reducedMotion = environment.second
+            powerSave = environment.powerSave,
+            shaderFailed = environment.shaderFailed,
+            autoDowngraded = environment.autoDowngraded,
+            reducedMotion = environment.reducedMotion
         )
     }
 }
@@ -96,8 +97,12 @@ fun Modifier.glassSurface(
     val material = rememberGlassMaterial()
     val recipe = remember(role) { GlassEngine.recipe(role) }
     val baseBrush = remember(material, recipe, tint) {
-        val alpha = if (material.flat) 0.97f else recipe.surfaceAlpha
-        if (tint == null) {
+        if (material.flat) {
+            // 纯色档：不透明实色（语义 tint 保留），无渐变
+            val solid = tint?.copy(alpha = 1f) ?: GlassPalette.InkMid
+            Brush.verticalGradient(listOf(solid, solid))
+        } else if (tint == null) {
+            val alpha = recipe.surfaceAlpha
             Brush.verticalGradient(
                 listOf(
                     GlassPalette.InkTop.copy(alpha = alpha),
@@ -106,6 +111,7 @@ fun Modifier.glassSurface(
                 )
             )
         } else {
+            val alpha = recipe.surfaceAlpha
             Brush.verticalGradient(
                 listOf(
                     lerp(tint, Color.White, 0.22f).copy(alpha = alpha),
@@ -115,27 +121,37 @@ fun Modifier.glassSurface(
             )
         }
     }
+    // 反光/底影/高光边笔刷缓存：参数不变的静止重绘（滚动等）
+    // 不再每帧新建 Brush+颜色列表；按压动画期参数逐帧变则
+    // 自然 miss 重建，与旧行为一致、数值不变。
+    val brushCache = remember { GlassSurfaceBrushCache() }
     return this.drawBehind {
         val corner = CornerRadius(
             minOf(cornerRadiusDp.dp.toPx(), size.minDimension / 2f)
         )
         val press = pressFraction()
-        val bendGain = GlassMorphMath.pressBendGain(press)
+        val bendGain = if (material.reducedMotion) 1f
+            else GlassMorphMath.pressBendGain(press)
         val strength = material.simulationStrength
         val rimAlpha = (material.rimStrength * recipe.rimStrengthScale * strength)
             .coerceIn(0f, 1.6f)
         // 基面
         drawRoundRect(brush = baseBrush, cornerRadius = corner)
+        if (material.reducedMotion && press > 0.01f) {
+            // 降级按压反馈：不膨胀/不弯曲，只叠一层均匀微亮
+            drawRoundRect(
+                color = Color.White.copy(
+                    alpha = 0.10f * GlassMorphMath.clamp01(press)
+                ),
+                cornerRadius = corner
+            )
+        }
         if (!material.flat) {
             // 顶部 35% 极柔反光（按压弯曲时增强并下探）
             val sheenH = size.height * (0.35f + 0.12f * GlassMorphMath.clamp01(press))
             drawRoundRect(
-                brush = Brush.verticalGradient(
-                    listOf(
-                        Color.White.copy(alpha = (0.10f * rimAlpha * bendGain).coerceIn(0f, 0.30f)),
-                        Color.Transparent
-                    ),
-                    startY = 0f, endY = sheenH
+                brush = brushCache.sheen(
+                    sheenH, (0.10f * rimAlpha * bendGain).coerceIn(0f, 0.30f)
                 ),
                 size = Size(size.width, sheenH),
                 cornerRadius = corner
@@ -143,10 +159,7 @@ fun Modifier.glassSurface(
             // 底内阴影：托住玻璃厚度
             val shadowH = size.height * 0.32f
             drawRoundRect(
-                brush = Brush.verticalGradient(
-                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.20f * strength)),
-                    startY = size.height - shadowH, endY = size.height
-                ),
+                brush = brushCache.shadow(size.height, shadowH, 0.20f * strength),
                 topLeft = Offset(0f, size.height - shadowH),
                 size = Size(size.width, shadowH),
                 cornerRadius = corner
@@ -188,18 +201,27 @@ fun Modifier.glassSurface(
                 )
             }
         }
+        if (material.flat) {
+            // 纯色档只留均匀发丝描边（可辨边界），无渐变高光边
+            val hairline = 1.dp.toPx()
+            drawRoundRect(
+                color = Color.White.copy(alpha = 0.14f),
+                topLeft = Offset(hairline / 2f, hairline / 2f),
+                size = Size(
+                    (size.width - hairline).coerceAtLeast(0f),
+                    (size.height - hairline).coerceAtLeast(0f)
+                ),
+                cornerRadius = CornerRadius(
+                    (corner.x - hairline / 2f).coerceAtLeast(0f)
+                ),
+                style = Stroke(width = hairline)
+            )
+            return@drawBehind
+        }
         // 角度渐变高光边：左上亮、两侧弱、右下次亮（与 shader 同配方）
         val rimWidth = recipe.rimWidthDp.dp.toPx()
         drawRoundRect(
-            brush = Brush.linearGradient(
-                listOf(
-                    Color.White.copy(alpha = (0.70f * rimAlpha * bendGain).coerceIn(0f, 1f)),
-                    Color.White.copy(alpha = (0.08f * rimAlpha).coerceIn(0f, 1f)),
-                    Color.White.copy(alpha = (0.35f * rimAlpha).coerceIn(0f, 1f))
-                ),
-                start = Offset(0f, 0f),
-                end = Offset(size.width, size.height)
-            ),
+            brush = brushCache.rim(size.width, size.height, rimAlpha, bendGain),
             topLeft = Offset(rimWidth / 2f, rimWidth / 2f),
             size = Size(
                 (size.width - rimWidth).coerceAtLeast(0f),
@@ -209,4 +231,93 @@ fun Modifier.glassSurface(
             style = Stroke(width = rimWidth)
         )
     }
+}
+
+/**
+ * 玻璃表面三支渐变笔刷的单槽缓存（每控件一份，绘制期用）：
+ * 键为全部数值参数，静止重绘命中零分配；按压动画期参数
+ * 逐帧变化则重建，视觉数值与逐帧新建完全一致。
+ */
+private class GlassSurfaceBrushCache {
+    private var sheenKey = Long.MIN_VALUE
+    private var sheenBrush: Brush? = null
+    private var shadowKey = Long.MIN_VALUE
+    private var shadowBrush: Brush? = null
+    private var rimKey = Long.MIN_VALUE
+    private var rimBrush: Brush? = null
+
+    private fun key(a: Float, b: Float, c: Float = 0f, d: Float = 0f): Long {
+        var h = a.toBits().toLong()
+        h = h * 31 + b.toBits()
+        h = h * 31 + c.toBits()
+        h = h * 31 + d.toBits()
+        return h
+    }
+
+    fun sheen(heightPx: Float, alpha: Float): Brush {
+        val k = key(heightPx, alpha)
+        if (k != sheenKey || sheenBrush == null) {
+            sheenKey = k
+            sheenBrush = Brush.verticalGradient(
+                listOf(Color.White.copy(alpha = alpha), Color.Transparent),
+                startY = 0f, endY = heightPx
+            )
+        }
+        return sheenBrush!!
+    }
+
+    fun shadow(totalHeightPx: Float, shadowHeightPx: Float, alpha: Float): Brush {
+        val k = key(totalHeightPx, shadowHeightPx, alpha)
+        if (k != shadowKey || shadowBrush == null) {
+            shadowKey = k
+            shadowBrush = Brush.verticalGradient(
+                listOf(Color.Transparent, Color.Black.copy(alpha = alpha)),
+                startY = totalHeightPx - shadowHeightPx, endY = totalHeightPx
+            )
+        }
+        return shadowBrush!!
+    }
+
+    fun rim(widthPx: Float, heightPx: Float, rimAlpha: Float, bendGain: Float): Brush {
+        val k = key(widthPx, heightPx, rimAlpha, bendGain)
+        if (k != rimKey || rimBrush == null) {
+            rimKey = k
+            rimBrush = Brush.linearGradient(
+                listOf(
+                    Color.White.copy(
+                        alpha = (0.70f * rimAlpha * bendGain).coerceIn(0f, 1f)
+                    ),
+                    Color.White.copy(alpha = (0.08f * rimAlpha).coerceIn(0f, 1f)),
+                    Color.White.copy(alpha = (0.35f * rimAlpha).coerceIn(0f, 1f))
+                ),
+                start = Offset(0f, 0f),
+                end = Offset(widthPx, heightPx)
+            )
+        }
+        return rimBrush!!
+    }
+}
+
+/**
+ * 只订「是否降级」（关闭档/省电/移除动画）一个布尔：
+ * 按压缩放/进度只需要它，此前每个按压控件都订整份材质，
+ * 玻璃参数滑动时全屏按压控件跟着重组。布尔 distinct 后
+ * 只有真正翻转降级时才重组。
+ */
+@Composable
+fun rememberGlassMotionDegraded(): Boolean {
+    val environment by GlassEnvironment.state.collectAsStateWithLifecycle()
+    val flat by remember {
+        AppSettings.glassSettings
+            .map { it.glassMode == 3 }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = AppSettings.current.glassMode == 3
+    )
+    val context = LocalContext.current
+    DisposableEffect(context) {
+        val release = GlassEnvironment.watch(context)
+        onDispose { release() }
+    }
+    return flat || environment.motionDegraded
 }

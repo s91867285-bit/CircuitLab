@@ -6,6 +6,9 @@ import android.content.Context
 import android.graphics.Color as AndroidColor
 import android.util.Log
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -17,6 +20,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import com.circuitlab.app.ui.glass.components.GlassButton
 import com.circuitlab.app.ui.glass.components.liquidPress
+import com.circuitlab.app.ui.glass.components.rememberGlassPressFraction
+import com.circuitlab.app.ui.glass.components.glassSurface
 import com.circuitlab.app.ui.glass.engine.GlassRole
 import com.circuitlab.app.ui.glass.engine.GlassSpringKind
 import androidx.compose.foundation.layout.Arrangement
@@ -395,10 +400,27 @@ private fun CrashLogCard() {
                     }
                 )
             }
-            status?.let {
-                Text(it, style = MaterialTheme.typography.labelMedium, color = LabColors.TextTertiary)
+            AnimatedVisibility(
+                visible = status != null,
+                enter = expandVertically(glassSpring(GlassSpringKind.POP)) +
+                    fadeIn(glassSpring(GlassSpringKind.POP)),
+                exit = shrinkVertically(glassSpring(GlassSpringKind.SETTLE)) +
+                    fadeOut(glassSpring(GlassSpringKind.SETTLE))
+            ) {
+                Text(
+                    status ?: "",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = LabColors.TextTertiary
+                )
             }
-            if (expanded) {
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(glassSpring(GlassSpringKind.POP)) +
+                    fadeIn(glassSpring(GlassSpringKind.POP)),
+                exit = shrinkVertically(glassSpring(GlassSpringKind.SETTLE)) +
+                    fadeOut(glassSpring(GlassSpringKind.SETTLE))
+            ) {
+              Column {
                 Spacer(Modifier.height(8.dp))
                 Box(
                     Modifier.fillMaxWidth().height(280.dp)
@@ -418,6 +440,7 @@ private fun CrashLogCard() {
                         )
                     }
                 }
+              }
             }
         }
     }
@@ -435,12 +458,17 @@ private fun SubPageScaffold(title: String, onBack: () -> Unit, preview: @Composa
         ) {
             // FlClash 式圆形返回钮（44dp 全圆，语义同「返回」）
             val backPress = remember { MutableInteractionSource() }
+            val backFraction = rememberGlassPressFraction(
+                backPress, GlassRole.ICON_BUTTON
+            )
             Box(
                 Modifier.size(Tokens.Touch.min)
                     .liquidPress(backPress, GlassRole.ICON_BUTTON)
                     .clip(CircleShape)
-                    .background(Tokens.Colors.SurfaceVariant)
-                    .border(Tokens.Stroke.hairline, Tokens.Colors.Outline, CircleShape)
+                    .glassSurface(
+                        role = GlassRole.ICON_BUTTON, cornerRadiusDp = 999f,
+                        pressFraction = { backFraction.value }
+                    )
                     .clickable(interactionSource = backPress, indication = null, role = Role.Button) { safeSettingsAction(onBack) }
                     .semantics { contentDescription = "返回" },
                 contentAlignment = Alignment.Center
@@ -560,7 +588,7 @@ private fun PresetGrid() {
     GlassCard(Modifier.fillMaxWidth(), accentBorder = Color(accentColor)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             ThemeAccent.PRESETS.forEach { preset ->
-                val selected = accentColor == preset.color
+                val isSelected = accentColor == preset.color
                 Box(
                     Modifier.size(Tokens.Touch.min)
                         .liquidClickable(GlassRole.ICON_BUTTON) {
@@ -570,13 +598,13 @@ private fun PresetGrid() {
                         }
                         .semantics {
                             contentDescription = "主题色：${preset.name}"
-                            selected = selected
+                            selected = isSelected
                         },
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
                         Modifier.size(36.dp).clip(CircleShape).background(Color(preset.color))
-                            .border(if (selected) 3.dp else 1.dp, if (selected) Color.White else LabColors.Outline, CircleShape)
+                            .border(if (isSelected) 3.dp else 1.dp, if (isSelected) Color.White else LabColors.Outline, CircleShape)
                     )
                 }
             }

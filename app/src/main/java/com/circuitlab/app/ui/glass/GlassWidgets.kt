@@ -18,7 +18,7 @@ import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,7 +78,7 @@ fun GlassBottomBar(
 ) {
     // 主题色实时桥接：改色即重组本栏并在 update 里刷 accentColor
     // （透镜按压/点按/选中点亮色），不重启、不等下次切页。
-    val themeAccent by AppSettings.accentColors.collectAsState()
+    val themeAccent by AppSettings.accentColors.collectAsStateWithLifecycle()
     val onSelectState = rememberUpdatedState(onSelect)
     val onScrubState = rememberUpdatedState(onScrub)
     val onDragRevertedState = rememberUpdatedState(onDragReverted)
@@ -198,7 +198,7 @@ fun GlassActionBar(
     modifier: Modifier = Modifier,
     onLongPress: ((Int) -> Boolean)? = null
 ) {
-    val themeAccent by AppSettings.accentColors.collectAsState()
+    val themeAccent by AppSettings.accentColors.collectAsStateWithLifecycle()
     val onSelectState = rememberUpdatedState(onSelect)
     val onLongPressState = rememberUpdatedState(onLongPress)
     // 已应用到 View 的段内容：update 只 diff 刷新，避免每次重组
@@ -335,7 +335,7 @@ fun GlassIconCapsule(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val themeAccent by AppSettings.accentColors.collectAsState()
+    val themeAccent by AppSettings.accentColors.collectAsStateWithLifecycle()
     val onSelectState = rememberUpdatedState(onSelect)
     var appliedSegments by remember { mutableStateOf<List<GlassIconSegment>?>(null) }
     fun selectSafely(index: Int) {
@@ -909,7 +909,7 @@ fun GlassSlider(
     modifier: Modifier = Modifier
 ) {
     // 改色时重组并 invalidate，GlassSeekBar 绘制期重读 ThemeAccent
-    val themeAccent by AppSettings.accentColors.collectAsState()
+    val themeAccent by AppSettings.accentColors.collectAsStateWithLifecycle()
     val onValueChangeState = rememberUpdatedState(onValueChange)
     val rangeState = rememberUpdatedState(valueRange)
     AndroidView(

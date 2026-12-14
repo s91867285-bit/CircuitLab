@@ -1,9 +1,6 @@
 package com.circuitlab.app
 
-import android.content.Context
 import android.os.Bundle
-import android.os.PowerManager
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -21,7 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.key
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -53,6 +50,7 @@ import com.circuitlab.app.ui.analysis.AnalysisScreen
 import com.circuitlab.app.ui.editor.EditorState
 import com.circuitlab.app.ui.glass.AppSettings
 import com.circuitlab.app.ui.glass.GlassBottomBar
+import com.circuitlab.app.ui.glass.GlassEnvironment
 import com.circuitlab.app.ui.glass.ThemeAccent
 import com.circuitlab.app.ui.glass.components.GlassSweepOverlay
 import com.circuitlab.app.ui.glass.components.GlassToast
@@ -69,6 +67,7 @@ import com.circuitlab.app.ui.theme.CircuitLabTheme
 import com.circuitlab.app.ui.theme.LabColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -155,7 +154,7 @@ class MainActivity : ComponentActivity() {
  */
 @Composable
 private fun DynamicAccentTheme(content: @Composable () -> Unit) {
-    val accentColor by AppSettings.accentColors.collectAsState()
+    val accentColor by AppSettings.accentColors.collectAsStateWithLifecycle()
     val palette = remember(accentColor) { ThemeAccent.paletteFor(accentColor) }
     val base = MaterialTheme.colorScheme
     val scheme = remember(palette, base) {
@@ -231,10 +230,9 @@ private fun AppRoot() {
                 emit(emptyList())
             } ?: flowOf(emptyList())
     }
-    val history by historyFlow.collectAsState(initial = emptyList())
-    val favorites by favoritesFlow.collectAsState(initial = emptyList())
-    val studyRecords by studyRecordsFlow.collectAsState(initial = emptyList())
-    val experiments by experimentsFlow.collectAsState(initial = emptyList())
+    // Room 四流不在根部收集：下沉到 RecordsDataHost/LabDataHost
+    // 子作用域预收集（打开页面不闪空），DB 写入只重组子作用域，
+    // 不再连带 AppRoot 与全部保活页面重组。
 
     var tab by remember { mutableIntStateOf(0) } // 五项：0首页 1实验室 2分析 3AI设置 4我的
     var recordTab by remember { mutableIntStateOf(-1) }
@@ -250,6 +248,16 @@ private fun AppRoot() {
     var labMounted by remember { mutableStateOf(false) }
     var labReturnTab by remember { mutableIntStateOf(0) }
     val labProgress = remember { Animatable(0f) }
+    // Toast 页面倾靠进度（动画驱动，不再随 leanProgress 瞬跳）
+    val toastLean = remember { Animatable(0f) }
+    LaunchedEffect(GlassToast.leanProgress.value) {
+        FrameRateManager.gated {
+            toastLean.animateTo(
+                GlassToast.leanProgress.value,
+                glassSpring(GlassSpringKind.POP)
+            )
+        }
+    }
     var analysisCircuit by remember { mutableStateOf<Circuit?>(null) }
     var analysisText by remember { mutableStateOf("") }
     // ---- V4 scrub / 点按过渡状态（英语助手 dragStartPage 等对应物）----
@@ -270,11 +278,6 @@ private fun AppRoot() {
     /** 分析页刷新代次：记录页打开新题时递增，强制以新初始电路重建。 */
     var analysisSeed by remember { mutableIntStateOf(0) }
     val capsuleLabels = remember { listOf("首页", "实验室", "分析", "AI设置", "我的") }
-    // 实验列表映射只在数据变化时算，不随切页重组反复 take/map
-    val experimentPairs = remember(experiments) {
-        experiments.take(1000).map { it.name to it.stateJson }
-    }
-
     /** DB 写入统一入口：异常只记录不闪退；取消异常照常上抛。 */
     fun launchDb(tag: String, block: suspend (AppDatabase) -> Unit) {
         val database = db ?: return
@@ -318,15 +321,14 @@ private fun AppRoot() {
         if (index in 0..LAST_TAB_INDEX) visitedMask = visitedMask or (1 shl index)
     }
 
-    /** 省电/移除动画降级判定（英语助手 degradedPageTransition 同）。 */
+    /**
+     * 转场降级判定：关闭档/省电/移除动画（与玻璃组件同一判定；
+     * 此前漏关闭档，关玻璃后页面仍位移缩放+弹簧过冲）。
+     */
     fun degradedTransition(): Boolean = runCatching {
-        val powerSave = (context.getSystemService(Context.POWER_SERVICE)
-            as? PowerManager)?.isPowerSaveMode == true
-        val reducedMotion = Settings.Global.getFloat(
-            context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f
-        ) == 0f
-        powerSave || reducedMotion
-    }.getOrDefault(false)
+        GlassEnvironment.refreshIfStale(context)
+        GlassEnvironment.motionDegraded()
+    }.getOrDefault(AppSettings.current.glassMode == 3)
 
     /** 当前画面中某页的 alpha（打断接管时作点按过渡起点，不跳变）。 */
     fun currentPageAlpha(index: Int): Float {
@@ -589,9 +591,8 @@ private fun AppRoot() {
         Box(
             Modifier.fillMaxSize().padding(bottom = 100.dp)
                 .graphicsLayer {
-                    val lean = GlassMorphMath.toastPageLean(
-                        GlassToast.leanProgress.value
-                    )
+                    val lean = if (GlassEnvironment.motionDegraded()) 0f
+                        else GlassMorphMath.toastPageLean(toastLean.value)
                     // lean 为 0..0.006 的倾靠量：内容微缩并向底部靠
                     scaleX = 1f - lean
                     scaleY = 1f - lean
@@ -658,6 +659,8 @@ private fun AppRoot() {
                 }
             }
             // 记录页叠在标签页之上（单页入场，标签页保活不释放）
+            RecordsDataHost(historyFlow, favoritesFlow, studyRecordsFlow) {
+                history, favorites, studyRecords ->
             if (recordTab in 0..2) {
                 SecondaryPageHost(pageKey = 100 + recordTab, direction = pageDirection) {
                     RecordsScreen(
@@ -696,9 +699,11 @@ private fun AppRoot() {
                     )
                 }
             }
+            }
         }
         // 实验室二级页层：全高盖住一级页与主胶囊，弹性转场进出；
         // 退出动画期间保活，进度归零后卸载（自动保存 onDispose 补存）
+        LabDataHost(experimentsFlow) { experimentPairs ->
         if (labMounted) {
             SecondaryPageHost(
                 progress = labProgress,
@@ -733,6 +738,7 @@ private fun AppRoot() {
                 )
             }
         }
+        }
         // 主胶囊只在一级页显示；实验室二级页内隐藏（退出回一级页恢复）
         if (!labMounted) GlassBottomBar(
             labels = capsuleLabels,
@@ -749,10 +755,20 @@ private fun AppRoot() {
         )
         // Sweep 转场：点按切页与实验室进出时色彩波横扫（scrub 擦洗
         // 期不叠加，避免与透镜 scrub 打架）；只绘制不拦截触摸。
-        if (!scrubActive) {
+        // Sweep 只在转场进行中挂载：静止时不常驻全屏 Canvas 与
+        // 材质/主题色订阅（进度在 0/1 两端本就不绘制）。
+        val tapSweepActive by remember {
+            derivedStateOf { tapProgress.floatValue in 0.001f..0.999f }
+        }
+        val labSweepActive by remember {
+            derivedStateOf { labProgress.value in 0.001f..0.999f }
+        }
+        if (!scrubActive && tapSweepActive) {
             GlassSweepOverlay(progress = { tapProgress.floatValue })
         }
-        GlassSweepOverlay(progress = { labProgress.value })
+        if (labSweepActive) {
+            GlassSweepOverlay(progress = { labProgress.value })
+        }
         // 全局玻璃 Toast：底部居中，避开主胶囊（100dp）与实验室操作栏
         GlassToastHost(
             modifier = Modifier.align(Alignment.BottomCenter)
@@ -760,6 +776,43 @@ private fun AppRoot() {
                 .zIndex(10f)
         )
     }
+}
+
+/**
+ * 记录数据预收集宿主：常驻收集三流（打开记录页不闪空），
+ * 但收集作用域独立于 AppRoot，DB 写入只重组本宿主与
+ * （可见时的）记录页，不连带保活的一级页面。
+ */
+@Composable
+private fun RecordsDataHost(
+    historyFlow: Flow<List<ProblemEntity>>,
+    favoritesFlow: Flow<List<ProblemEntity>>,
+    studyRecordsFlow: Flow<List<StudyRecordEntity>>,
+    content: @Composable (
+        List<ProblemEntity>, List<ProblemEntity>, List<StudyRecordEntity>
+    ) -> Unit
+) {
+    val history by historyFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val favorites by favoritesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val studyRecords by studyRecordsFlow.collectAsStateWithLifecycle(
+        initialValue = emptyList()
+    )
+    content(history, favorites, studyRecords)
+}
+
+/** 实验数据预收集宿主：同上，映射在子作用域内只随数据变化算。 */
+@Composable
+private fun LabDataHost(
+    experimentsFlow: Flow<List<ExperimentEntity>>,
+    content: @Composable (List<Pair<String, String>>) -> Unit
+) {
+    val experiments by experimentsFlow.collectAsStateWithLifecycle(
+        initialValue = emptyList()
+    )
+    val experimentPairs = remember(experiments) {
+        experiments.take(1000).map { it.name to it.stateJson }
+    }
+    content(experimentPairs)
 }
 
 /** 二级页进入弹簧：阻尼 0.72 弹性微过冲（FlClash 式），与玻璃抽屉弹性同级质感。 */

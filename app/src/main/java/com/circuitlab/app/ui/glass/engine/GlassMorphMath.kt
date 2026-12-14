@@ -96,6 +96,17 @@ object GlassMorphMath {
         return floatArrayOf(s, 1f / s)
     }
 
+    /** 零分配版：结果写入调用方复用的 [out]（绘制期逐帧调用）。 */
+    fun lensTravelStretch(
+        velocityPxPerSec: Float,
+        maxStretch: Float = 0.22f,
+        out: FloatArray
+    ) {
+        val s = 1f + (abs(velocityPxPerSec) / 2400f).coerceIn(0f, maxStretch)
+        out[0] = s
+        out[1] = 1f / s
+    }
+
     /**
      * 透镜下内容放大倍率随旅行进度：静止 [restMagnify]，旅行中段
      * （两段之间）升到 [travelMagnify]，落定回落——视频里选中透镜

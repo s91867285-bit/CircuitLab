@@ -126,6 +126,39 @@ data class Settings(
 }
 
 /**
+ * 玻璃材质输入子集（GlassEngine.material 实际读取的字段）。
+ * 独立成流供玻璃控件订阅，见 [AppSettings.glassSettings]。
+ */
+data class GlassSettings(
+    val glassMode: Int,
+    val glassRefractionDp: Float,
+    val glassEdgeBandDp: Float,
+    val glassBlurDp: Float,
+    val glassDispersionDp: Float,
+    val glassTintOpacity: Float,
+    val glassRimStrength: Float,
+    val glassMagnify: Float,
+    val glassInertia: Float,
+    val glassLensSize: Float,
+    val glassLensCorner: Float
+)
+
+/** 提取玻璃材质子集（等值比较供 StateFlow 去重）。 */
+fun Settings.glassSnapshot(): GlassSettings = GlassSettings(
+    glassMode = glassMode,
+    glassRefractionDp = glassRefractionDp,
+    glassEdgeBandDp = glassEdgeBandDp,
+    glassBlurDp = glassBlurDp,
+    glassDispersionDp = glassDispersionDp,
+    glassTintOpacity = glassTintOpacity,
+    glassRimStrength = glassRimStrength,
+    glassMagnify = glassMagnify,
+    glassInertia = glassInertia,
+    glassLensSize = glassLensSize,
+    glassLensCorner = glassLensCorner
+)
+
+/**
  * 统一设置存储：SharedPreferences「app_settings」+ [StateFlow]。
  *
  * - [init] 幂等，可在 Application 与 Activity 重复调用；
@@ -156,6 +189,16 @@ object AppSettings {
     private val _accentColors = MutableStateFlow(Settings.DEFAULT.accentColor)
     val accentColors: StateFlow<Int> = _accentColors.asStateFlow()
 
+    /**
+     * 玻璃材质相关字段单独成流（性能第四轮）：每个玻璃控件此前
+     * collectAsState 整份 Settings，改口令/帧率/主题色等无关字段
+     * 也会让全屏几十个玻璃面逐个重组。现只发材质真正读的
+     * glass* 子集，StateFlow 等值去重，无关字段变化零重组；
+     * 与 settings 同步维护（init/update 两处）。
+     */
+    private val _glassSettings = MutableStateFlow(Settings.DEFAULT.glassSnapshot())
+    val glassSettings: StateFlow<GlassSettings> = _glassSettings.asStateFlow()
+
     /** 当前设置快照（等价于 settings.value）。 */
     val current: Settings get() = _settings.value
 
@@ -168,6 +211,7 @@ object AppSettings {
             prefs = p
             _settings.value = readFrom(p).sanitized()
             _accentColors.value = _settings.value.accentColor
+            _glassSettings.value = _settings.value.glassSnapshot()
         }
     }
 
@@ -182,6 +226,7 @@ object AppSettings {
             prefs?.let { writeTo(it, next) }
             _settings.value = next
             _accentColors.value = next.accentColor
+            _glassSettings.value = next.glassSnapshot()
         }
     }
 

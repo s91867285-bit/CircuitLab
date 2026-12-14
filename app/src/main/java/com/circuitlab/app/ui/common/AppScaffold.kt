@@ -1,15 +1,13 @@
 package com.circuitlab.app.ui.common
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.runtime.LaunchedEffect
-import com.circuitlab.app.ui.perf.FrameRateManager
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import com.circuitlab.app.ui.glass.components.GlassTabs
-import com.circuitlab.app.ui.glass.components.liquidPress
+import com.circuitlab.app.ui.glass.components.glassPressScale
+import com.circuitlab.app.ui.glass.components.rememberGlassPressFraction
+import com.circuitlab.app.ui.glass.components.glassSurface
 import com.circuitlab.app.ui.glass.engine.GlassRole
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -70,6 +68,10 @@ enum class AppDestination(val label: String, val icon: ImageVector) {
     AI_SETTINGS("AI设置", Icons.Filled.SmartToy),
     ME("我的", Icons.Filled.Person)
 }
+
+/** 底栏标签静态表：每重组 entries.map 新建列表是纯分配。 */
+private val AppDestinationLabels: List<String> =
+    AppDestination.entries.map { it.label }
 
 /**
  * 统一页面骨架（edge-to-edge 安全区一处处理，页面不再各自拼 insets）：
@@ -149,12 +151,17 @@ fun AppTopBar(
         if (onBack != null) {
             // FlClash 式圆形返回钮：全圆实色底 + 粗箭头，触控 44dp
             val backPress = remember { MutableInteractionSource() }
+            val backFraction = rememberGlassPressFraction(
+                backPress, GlassRole.ICON_BUTTON
+            )
             Box(
                 Modifier.size(Tokens.Touch.min)
-                    .liquidPress(backPress, GlassRole.ICON_BUTTON)
+                    .glassPressScale(backFraction, GlassRole.ICON_BUTTON)
                     .clip(CircleShape)
-                    .background(Tokens.Colors.SurfaceVariant)
-                    .border(Tokens.Stroke.hairline, Tokens.Colors.Outline, CircleShape)
+                    .glassSurface(
+                        role = GlassRole.ICON_BUTTON, cornerRadiusDp = 999f,
+                        pressFraction = { backFraction.value }
+                    )
                     .clickable(interactionSource = backPress, indication = null, role = Role.Button) { runCatching { onBack() } }
                     .semantics { contentDescription = "返回" },
                 contentAlignment = Alignment.Center
@@ -202,7 +209,7 @@ fun AppBottomNav(
 ) {
     val accentColor = accent ?: rememberAccentColor()
     GlassTabs(
-        labels = AppDestination.entries.map { it.label },
+        labels = AppDestinationLabels,
         selectedIndex = selected.ordinal,
         onSelect = { index ->
             AppDestination.entries.getOrNull(index)?.let {

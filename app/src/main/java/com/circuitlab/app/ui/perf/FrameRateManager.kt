@@ -62,6 +62,9 @@ object FrameRateManager {
     private var powerSave = false
     private var lastActualPublishNanos = 0L
 
+    private var tiersCacheHz = Float.NaN
+    private var tiersCache: List<Int> = emptyList()
+
     private val _state = MutableStateFlow(FrameRateState())
     val state: StateFlow<FrameRateState> = _state.asStateFlow()
 
@@ -187,13 +190,20 @@ object FrameRateManager {
         } else {
             FrameRatePolicy.clampTargetFps(manual, deviceMaxHz)
         }
-        _state.value = _state.value.copy(
+        // 档位表按设备上限缓存；状态无变化不发布，避免设置页
+        // 订阅者被同值 copy 反复重组。
+        if (tiersCacheHz != deviceMaxHz) {
+            tiersCacheHz = deviceMaxHz
+            tiersCache = FrameRatePolicy.supportedTiers(deviceMaxHz)
+        }
+        val next = _state.value.copy(
             auto = auto,
             manualFps = manual,
             targetFps = target,
             deviceMaxHz = deviceMaxHz,
-            supportedTiers = FrameRatePolicy.supportedTiers(deviceMaxHz)
+            supportedTiers = tiersCache
         )
+        if (next != _state.value) _state.value = next
     }
 
     /** 屏幕最高刷新率：与当前模式同分辨率的模式里取最高，避免切分辨率。 */
@@ -219,36 +229,41 @@ object FrameRateManager {
      * 任何回调，静止零负担。放行时刻记入实际帧率实测。
      */
     private class ThrottledFrameClock : MonotonicFrameClock {
-        private val waiters = mutableListOf<CancellableContinuation<Long>>()
+        // 双缓冲等待表：放行时整表交换，免每帧 toList() 拷贝；
+        // 放行后清空旧表留作下一轮等待表。
+        private var waiters = mutableListOf<CancellableContinuation<Long>>()
+        private var spare = mutableListOf<CancellableContinuation<Long>>()
         private val gate = FrameGate()
         private var callbackPosted = false
 
         private val frameCallback = Choreographer.FrameCallback { frameNanos ->
-            val toResume: List<CancellableContinuation<Long>>
-            synchronized(waiters) {
+            val toResume: MutableList<CancellableContinuation<Long>>
+            synchronized(lock) {
                 callbackPosted = false
                 if (waiters.isEmpty()) return@FrameCallback
                 if (!gate.tryAcquire(frameNanos, currentTargetFps())) {
                     postLocked()
                     return@FrameCallback
                 }
-                toResume = waiters.toList()
-                waiters.clear()
+                toResume = waiters
+                waiters = spare
+                spare = toResume
             }
             noteRenderedFrame(frameNanos)
             toResume.forEach { if (it.isActive) it.resume(frameNanos) }
+            synchronized(lock) { toResume.clear() }
         }
 
         override suspend fun <R> withFrameNanos(
             onFrame: (frameTimeNanos: Long) -> R
         ): R {
             val frameNanos = suspendCancellableCoroutine<Long> { cont ->
-                synchronized(waiters) {
+                synchronized(lock) {
                     waiters.add(cont)
                     postLocked()
                 }
                 cont.invokeOnCancellation {
-                    synchronized(waiters) { waiters.remove(cont) }
+                    synchronized(lock) { waiters.remove(cont) }
                 }
             }
             return onFrame(frameNanos)

@@ -4,6 +4,7 @@ import com.circuitlab.app.ui.glass.GlassDrawParams
 import com.circuitlab.app.ui.glass.GlassTier
 import com.circuitlab.app.ui.glass.LiquidGlassMath
 import com.circuitlab.app.ui.glass.LiquidGlassTuning
+import com.circuitlab.app.ui.glass.GlassSettings
 import com.circuitlab.app.ui.glass.Settings
 import kotlin.math.max
 
@@ -145,17 +146,24 @@ data class GlassMaterial(
     val lensSize: Float,
     val lensCorner: Float,
     val inertia: Float,
-    /** 玻璃关闭档（glassMode=3）：不透明纯色、无反光。 */
+    /**
+     * 纯色无玻璃档：关闭（glassMode=3）或省电。不透明纯色、
+     * 无反光/色散/内柔光/渐变高光边、不采样不模糊。
+     */
     val flat: Boolean,
-    /** 省电/移除动画：线性无形变降级。 */
+    /**
+     * 无过冲/无形变：关闭/省电/移除动画任一成立。弹簧临界阻尼、
+     * 按压不膨胀、透镜不拉伸，只保留线性淡入淡出与位移落定。
+     */
     val reducedMotion: Boolean
 ) {
-    /** 模拟折射强度 0..1：兜底档只保留高光边，完整档全量。 */
+    /** 模拟折射强度 0..1：纯色档恒 0，兜底档保留弱高光边。 */
     val simulationStrength: Float
-        get() = when (tier) {
-            GlassTier.FULL -> 1f
-            GlassTier.SIMPLIFIED -> 0.65f
-            GlassTier.FALLBACK -> if (flat) 0.25f else 0.45f
+        get() = when {
+            flat -> 0f
+            tier == GlassTier.FULL -> 1f
+            tier == GlassTier.SIMPLIFIED -> 0.65f
+            else -> 0.45f
         }
 }
 
@@ -216,8 +224,34 @@ object GlassEngine {
         lensSize = settings.glassLensSize,
         lensCorner = settings.glassLensCorner,
         inertia = settings.glassInertia,
-        flat = settings.glassMode == 3,
-        reducedMotion = reducedMotion || powerSave
+        flat = settings.glassMode == 3 || powerSave,
+        reducedMotion = reducedMotion || powerSave || settings.glassMode == 3
+    )
+
+    /** 玻璃子集版（Compose 玻璃控件订阅子集流用，数值与整份版一致）。 */
+    fun material(
+        glass: GlassSettings,
+        sdkInt: Int,
+        powerSave: Boolean = false,
+        shaderFailed: Boolean = false,
+        autoDowngraded: Boolean = false,
+        reducedMotion: Boolean = false
+    ): GlassMaterial = GlassMaterial(
+        tier = LiquidGlassMath.glassTier(
+            glass.glassMode, sdkInt, powerSave, shaderFailed, autoDowngraded
+        ),
+        refractionDp = glass.glassRefractionDp,
+        edgeBandDp = glass.glassEdgeBandDp,
+        blurDp = glass.glassBlurDp,
+        dispersionDp = glass.glassDispersionDp,
+        tintOpacity = glass.glassTintOpacity,
+        rimStrength = glass.glassRimStrength,
+        magnify = glass.glassMagnify,
+        lensSize = glass.glassLensSize,
+        lensCorner = glass.glassLensCorner,
+        inertia = glass.glassInertia,
+        flat = glass.glassMode == 3 || powerSave,
+        reducedMotion = reducedMotion || powerSave || glass.glassMode == 3
     )
 
     /**
@@ -263,15 +297,36 @@ object GlassEngine {
     }
 
     /**
+     * 降级弹簧：[degraded]（关闭/省电/移除动画）时临界阻尼，
+     * 任何用途都不再过冲；刚度保留设置派生值，落定速度不拖沓。
+     * 全应用弹簧入口（glassSpring/胶囊/滑杆）统一走此判定，
+     * 不再出现胶囊线性、组件仍果冻过冲的同屏不一致。
+     */
+    fun spring(
+        kind: GlassSpringKind, settings: Settings, degraded: Boolean
+    ): GlassSpringSpec {
+        val spec = spring(kind, settings)
+        return if (degraded) spec.copy(dampingRatio = 1f) else spec
+    }
+
+    /** 纵向降级弹簧（同 [spring] 三参版）。 */
+    fun springY(
+        kind: GlassSpringKind, settings: Settings, degraded: Boolean
+    ): GlassSpringSpec {
+        val spec = springY(kind, settings)
+        return if (degraded) spec.copy(dampingRatio = 1f) else spec
+    }
+
+    /**
      * 胶囊透镜拖动追赶弹簧：跟手须比旅行弹簧硬且近临界阻尼，
      * 否则匀速拖动产生固定滞后/过冲。下限 720/0.90 为旧手感
      * 常量，收编于此（调用处禁止再 maxOf 散写覆盖）。
      */
-    fun lensDragSpring(settings: Settings): GlassSpringSpec {
-        val travel = spring(GlassSpringKind.LENS_TRAVEL, settings)
+    fun lensDragSpring(settings: Settings, degraded: Boolean = false): GlassSpringSpec {
+        val travel = spring(GlassSpringKind.LENS_TRAVEL, settings, degraded)
         return GlassSpringSpec(
             stiffness = max(travel.stiffness, 720f),
-            dampingRatio = max(travel.dampingRatio, 0.90f)
+            dampingRatio = if (degraded) 1f else max(travel.dampingRatio, 0.90f)
         )
     }
 
@@ -279,8 +334,9 @@ object GlassEngine {
      * 胶囊透镜松手吸附弹簧：旅行刚度 + 惯性设置修正阻尼
      * （惯性越大阻尼越低、过冲滑行越远）。公式收编于此。
      */
-    fun lensSettleSpring(settings: Settings): GlassSpringSpec {
-        val travel = spring(GlassSpringKind.LENS_TRAVEL, settings)
+    fun lensSettleSpring(settings: Settings, degraded: Boolean = false): GlassSpringSpec {
+        val travel = spring(GlassSpringKind.LENS_TRAVEL, settings, degraded)
+        if (degraded) return travel // 降级：惯性不再换过冲滑行
         return travel.copy(
             dampingRatio = LiquidGlassMath.inertiaDampingRatio(
                 travel.dampingRatio, settings.glassInertia
@@ -297,8 +353,19 @@ object GlassEngine {
         )
     }
 
+    /**
+     * 角色配方缓存：配方是常量表，此前每次调用新建
+     * GlassRoleRecipe——胶囊每帧栏+透镜各调数次、drawParams 再调，
+     * 绘制帧零分配被它打破。进程内只建一份，调用方只读不改。
+     */
+    private val recipes: Map<GlassRole, GlassRoleRecipe> by lazy {
+        GlassRole.entries.associateWith { buildRecipe(it) }
+    }
+
+    fun recipe(role: GlassRole): GlassRoleRecipe = recipes.getValue(role)
+
     /** 角色配方表（唯一定义处；数值承 V22 手感，勿在控件里另调）。 */
-    fun recipe(role: GlassRole): GlassRoleRecipe = when (role) {
+    private fun buildRecipe(role: GlassRole): GlassRoleRecipe = when (role) {
         GlassRole.BUTTON -> GlassRoleRecipe(
             pressScaleX = 1.06f, pressScaleY = 1.08f,
             refractionScale = 1.15f, edgeBandScale = 0.85f, blurScale = 0.35f,
@@ -479,6 +546,22 @@ object GlassEngine {
         into: GlassDrawParams? = null
     ): GlassDrawParams {
         val r = recipe(role)
+        // 档位门（防御性收编）：纯色/兜底档采样参数全归零、
+        // 简化档无折射/色散/放大——即使调用方误走采样路径，
+        // 关闭/省电档也不会再折射或采样。完整档数值不变。
+        if (material.flat || material.tier == GlassTier.FALLBACK) {
+            val zero = into ?: GlassDrawParams(
+                refractionPx = 0f, edgeBandPx = 0f, blurPx = 0f,
+                dispersionPx = 0f, fillWhite = 0f, rimWidthPx = 0f,
+                rimStrength = 0f, magnify = 1f
+            )
+            zero.refractionPx = 0f; zero.edgeBandPx = 0f; zero.blurPx = 0f
+            zero.dispersionPx = 0f; zero.fillWhite = 0f; zero.rimWidthPx = 0f
+            zero.rimStrength = 0f; zero.magnify = 1f
+            zero.saturation = 1f; zero.brightness = 0f; zero.suppress = 0f
+            zero.fastBlur = false
+            return zero
+        }
         val isLens = role == GlassRole.CAPSULE_LENS || role == GlassRole.TABS_LENS ||
             role == GlassRole.SLIDER_THUMB
         val liftC = lift.coerceIn(0f, 1f)
@@ -503,15 +586,18 @@ object GlassEngine {
             refractionPx = 0f, edgeBandPx = 0f, blurPx = 0f, dispersionPx = 0f,
             fillWhite = 0f, rimWidthPx = 0f, rimStrength = 0f, magnify = 1f
         )
-        params.refractionPx = refractionDp * density
+        params.refractionPx = if (material.tier == GlassTier.SIMPLIFIED) 0f
+            else refractionDp * density
         params.edgeBandPx = edgeBandDp * density
         params.blurPx = blurDp * density
-        params.dispersionPx = if (degraded) 0f
+        params.dispersionPx = if (degraded ||
+            material.tier == GlassTier.SIMPLIFIED) 0f
             else material.dispersionDp * r.dispersionScale * density
         params.fillWhite = r.fillWhite ?: material.tintOpacity
         params.rimWidthPx = r.rimWidthDp * density
         params.rimStrength = material.rimStrength * r.rimStrengthScale
-        params.magnify = if (r.magnifyFromSettings) material.magnify else 1f
+        params.magnify = if (r.magnifyFromSettings &&
+            material.tier == GlassTier.FULL) material.magnify else 1f
         params.saturation = r.saturation
         params.brightness = r.brightness
         // 防印字对比度压制：基准 + 色调微调，运动期不降。

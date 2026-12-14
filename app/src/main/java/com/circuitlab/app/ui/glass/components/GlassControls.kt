@@ -1,7 +1,6 @@
 package com.circuitlab.app.ui.glass.components
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -51,6 +50,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -66,6 +66,7 @@ import com.circuitlab.app.ui.common.rememberAccentColor
 import com.circuitlab.app.ui.glass.engine.GlassMorphMath
 import com.circuitlab.app.ui.glass.engine.GlassRole
 import com.circuitlab.app.ui.glass.engine.GlassSpringKind
+import com.circuitlab.app.ui.perf.FrameRateManager
 import com.circuitlab.app.ui.theme.LabColors
 import com.circuitlab.app.ui.theme.LabTextFormat
 import com.circuitlab.app.ui.theme.Tokens
@@ -148,20 +149,22 @@ fun GlassActionButton(
 ) {
     val pressSource = remember { MutableInteractionSource() }
     val fraction = rememberGlassPressFraction(pressSource, GlassRole.ACTION_BUTTON)
-    val melt by animateFloatAsState(
+    val melt by rememberGatedFloatAsState(
         targetValue = if (done) 1f else 0f,
-        animationSpec = glassSpring(GlassSpringKind.POP),
-        label = "actionDropletMelt"
+        animationSpec = glassSpring(GlassSpringKind.POP)
     )
     val morph = remember { FloatArray(3) }
+    val degraded = rememberGlassMotionDegraded()
     Box(
         modifier
             .heightIn(min = Tokens.Touch.comfortable)
             .glassPressScale(fraction, GlassRole.ACTION_BUTTON)
             .graphicsLayer {
                 alpha = if (enabled) 1f else 0.45f
-                GlassMorphMath.actionDropletMelt(melt, morph)
-                scaleX *= morph[2]
+                if (!degraded) {
+                    GlassMorphMath.actionDropletMelt(melt, morph)
+                    scaleX *= morph[2]
+                }
             }
             .clip(RoundedCornerShape(Tokens.Radius.pill))
             .glassSurface(
@@ -189,11 +192,16 @@ fun GlassActionButton(
             Box(
                 Modifier.size(26.dp).graphicsLayer {
                     GlassMorphMath.actionDropletMelt(melt, morph)
-                    translationX = morph[0] * 14.dp.toPx()
-                    val s = morph[1].coerceAtLeast(0.001f)
-                    scaleX = s
-                    scaleY = s
-                    alpha = if (morph[1] <= 0.02f) 0f else 1f
+                    if (degraded) {
+                        // 降级：液滴不靠拢拉颈，只随完成态淡出
+                        alpha = 1f - GlassMorphMath.clamp01(melt)
+                    } else {
+                        translationX = morph[0] * 14.dp.toPx()
+                        val s = morph[1].coerceAtLeast(0.001f)
+                        scaleX = s
+                        scaleY = s
+                        alpha = if (morph[1] <= 0.02f) 0f else 1f
+                    }
                 }
                     .clip(CircleShape)
                     .glassSurface(
@@ -212,8 +220,10 @@ fun GlassActionButton(
                     tint = contentColor,
                     modifier = Modifier.size(20.dp).graphicsLayer {
                         val s = ((melt - 0.55f) / 0.45f).coerceIn(0f, 1f)
-                        scaleX = s
-                        scaleY = s
+                        if (!degraded) {
+                            scaleX = s
+                            scaleY = s
+                        }
                         alpha = s
                     }
                 )
@@ -332,6 +342,7 @@ fun GlassBadge(
 ) {
     val text = LabTextFormat.countBadge(count)
     val bend = remember { FloatArray(2) }
+    val degraded = rememberGlassMotionDegraded()
     Box(
         modifier
             .heightIn(min = 20.dp)
@@ -357,9 +368,11 @@ fun GlassBadge(
                     else LabColors.TextSecondary,
                     maxLines = 1,
                     modifier = Modifier.graphicsLayer {
-                        translationY = bendY * 12.dp.toPx()
-                        scaleX = bendScale
-                        scaleY = bendScale
+                        if (!degraded) {
+                            translationY = bendY * 12.dp.toPx()
+                            scaleX = bendScale
+                            scaleY = bendScale
+                        }
                     }
                 )
             }
@@ -385,11 +398,21 @@ fun GlassTabs(
     val count = labels.size.coerceAtLeast(1)
     val selected = selectedIndex.coerceIn(0, count - 1)
     val position = remember { Animatable(selected.toFloat()) }
+    val degraded = rememberGlassMotionDegraded()
     var dragging by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val stretch = remember { FloatArray(2) }
+    // 拖动 snap 协程只保留最新一份：此前每个 MOVE 新建协程
+    // 排队 snap，快速拖动时旧位置逐个执行造成追赶延迟。
+    val snapJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
     LaunchedEffect(selected, dragging) {
         if (!dragging && abs(position.value - selected) > 0.001f) {
-            position.animateTo(selected.toFloat(), glassSpring(GlassSpringKind.LENS_TRAVEL))
+            // 透镜旅行同样过帧门（此前裸 animateTo 满帧）
+            FrameRateManager.gated {
+                position.animateTo(
+                    selected.toFloat(), glassSpring(GlassSpringKind.LENS_TRAVEL)
+                )
+            }
         }
     }
     BoxWithConstraints(
@@ -414,9 +437,11 @@ fun GlassTabs(
                 .width(segmentWidth)
                 .fillMaxHeight()
                 .graphicsLayer {
-                    val stretch = GlassMorphMath.lensTravelStretch(position.velocity)
-                    scaleX = stretch[0]
-                    scaleY = stretch[1]
+                    if (!degraded) {
+                        GlassMorphMath.lensTravelStretch(position.velocity, out = stretch)
+                        scaleX = stretch[0]
+                        scaleY = stretch[1]
+                    }
                 }
                 .clip(RoundedCornerShape(Tokens.Radius.pill))
                 .glassSurface(
@@ -441,7 +466,8 @@ fun GlassTabs(
                     detectHorizontalDragGestures(
                         onDragStart = { offset ->
                             dragging = true
-                            scope.launch {
+                            snapJob[0]?.cancel()
+                            snapJob[0] = scope.launch {
                                 position.snapTo(
                                     (offset.x / segmentPx - 0.5f)
                                         .coerceIn(0f, (count - 1).toFloat())
@@ -457,7 +483,8 @@ fun GlassTabs(
                         onDragCancel = { dragging = false },
                         onHorizontalDrag = { change, _ ->
                             change.consume()
-                            scope.launch {
+                            snapJob[0]?.cancel()
+                            snapJob[0] = scope.launch {
                                 position.snapTo(
                                     (change.position.x / segmentPx - 0.5f)
                                         .coerceIn(0f, (count - 1).toFloat())
@@ -494,6 +521,7 @@ fun GlassTabs(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.graphicsLayer {
+                            if (degraded) return@graphicsLayer
                             val magnify = GlassMorphMath.lensTravelMagnify(
                                 position.value,
                                 restMagnify = 1f,
@@ -533,14 +561,17 @@ fun GlassSlideToConfirm(
 ) {
     val accent = rememberAccentColor()
     val tint = if (danger) Tokens.Colors.Danger else accent
-    var progress by remember(label) { mutableFloatStateOf(0f) }
+    val progressState = remember(label) { mutableFloatStateOf(0f) }
+    var progress by progressState
     var confirmed by remember(label) { mutableStateOf(false) }
     var dragging by remember(label) { mutableStateOf(false) }
-    val animated by animateFloatAsState(
+    // 进度只在 layout/draw 阶段读（见下方填充与拇指），
+    // 拖动/回弹逐帧不重组整个滑动确认控件。
+    val animatedState = rememberGatedFloatAsState(
         targetValue = progress,
-        animationSpec = glassSpring(GlassSpringKind.TOGGLE),
-        label = "slideConfirmProgress"
+        animationSpec = glassSpring(GlassSpringKind.TOGGLE)
     )
+    val degraded = rememberGlassMotionDegraded()
     BoxWithConstraints(
         modifier
             .fillMaxWidth()
@@ -569,11 +600,23 @@ fun GlassSlideToConfirm(
         val thumbPx = with(density) { 48.dp.toPx() }
         val travelPx = (trackPx - thumbPx - with(density) { 8.dp.toPx() })
             .coerceAtLeast(1f)
-        // 进度填充（拇指身后被点亮的轨道）
+        // 进度填充（拇指身后被点亮的轨道）：宽度在 layout 阶段
+        // 按进度状态量取，逐帧只重排不重组，视觉宽度不变。
         Box(
             Modifier
                 .fillMaxHeight()
-                .width((maxWidth.value * if (dragging) progress else animated).dp)
+                .layout { measurable, constraints ->
+                    val frac = if (dragging) progressState.floatValue
+                        else animatedState.value
+                    val w = (constraints.maxWidth * frac).roundToInt()
+                        .coerceIn(0, constraints.maxWidth)
+                    val placeable = measurable.measure(
+                        constraints.copy(minWidth = w, maxWidth = w)
+                    )
+                    layout(w, placeable.height) {
+                        placeable.placeRelative(0, 0)
+                    }
+                }
                 .clip(RoundedCornerShape(Tokens.Radius.pill))
                 .background(tint.copy(alpha = 0.45f))
         )
@@ -584,16 +627,25 @@ fun GlassSlideToConfirm(
             modifier = Modifier.align(Alignment.Center)
         )
         // 玻璃拇指：拖动中直接跟手（不经弹簧防拉扯），松手回弹/确认走弹簧
-        val displayProgress = if (dragging) progress else animated
         Box(
             Modifier
                 .align(Alignment.CenterStart)
-                .offset { IntOffset((4.dp.toPx() + displayProgress * travelPx).roundToInt(), 0) }
+                .offset {
+                    val displayProgress = if (dragging) progressState.floatValue
+                        else animatedState.value
+                    IntOffset((4.dp.toPx() + displayProgress * travelPx).roundToInt(), 0)
+                }
                 .size(48.dp)
                 .graphicsLayer {
-                    val stretch = GlassMorphMath.slideThumbStretch(displayProgress, dragging)
-                    scaleX = stretch
-                    scaleY = 1f / kotlin.math.sqrt(stretch)
+                    if (!degraded) {
+                        val displayProgress = if (dragging) progressState.floatValue
+                            else animatedState.value
+                        val stretch = GlassMorphMath.slideThumbStretch(
+                            displayProgress, dragging
+                        )
+                        scaleX = stretch
+                        scaleY = 1f / kotlin.math.sqrt(stretch)
+                    }
                 }
                 .clip(CircleShape)
                 .glassSurface(
@@ -671,12 +723,12 @@ fun GlassSwitch(
 ) {
     val themeAccent = rememberAccentColor()
     val track = accent ?: themeAccent
-    val progress by animateFloatAsState(
+    val progress by rememberGatedFloatAsState(
         targetValue = if (checked) 1f else 0f,
-        animationSpec = glassSpring(GlassSpringKind.TOGGLE),
-        label = "glassSwitchProgress"
+        animationSpec = glassSpring(GlassSpringKind.TOGGLE)
     )
     val knob = remember { FloatArray(2) }
+    val degraded = rememberGlassMotionDegraded()
     val pressSource = remember { MutableInteractionSource() }
     // 触摸区 54×44dp（≥44 下限），视觉轨道仍 54×32dp 居中不放大
     Box(
@@ -712,6 +764,10 @@ fun GlassSwitch(
             val density = LocalDensity.current
             val travelPx = with(density) { (maxWidth - 26.dp).toPx() }
             GlassMorphMath.switchKnobGlass(progress, knob)
+            if (degraded) {
+                // 降级：旋钮不膨胀玻璃化，实心平移落定
+                knob[0] = 0f; knob[1] = 1f
+            }
             Box(
                 Modifier
                     .offset {
@@ -769,13 +825,14 @@ fun GlassCheckbox(
     val tint = accent ?: themeAccent
     val pressSource = remember { MutableInteractionSource() }
     val fraction = rememberGlassPressFraction(pressSource, GlassRole.CHECKBOX_CAP)
-    val checkProgress by animateFloatAsState(
+    val checkProgress by rememberGatedFloatAsState(
         targetValue = if (checked) 1f else 0f,
-        animationSpec = glassSpring(GlassSpringKind.TOGGLE),
-        label = "glassCheckboxProgress"
+        animationSpec = glassSpring(GlassSpringKind.TOGGLE)
     )
     val cap = remember { FloatArray(3) }
+    val degraded = rememberGlassMotionDegraded()
     GlassMorphMath.checkboxCap(fraction.value, checkProgress, cap)
+    if (degraded) cap[0] = 1f // 降级：玻璃盖不膨胀
     val corner = if (round) 999f else 8f
     Box(
         modifier

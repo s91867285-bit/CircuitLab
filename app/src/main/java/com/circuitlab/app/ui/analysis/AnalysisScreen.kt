@@ -8,6 +8,7 @@ import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -60,6 +61,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -1255,9 +1257,12 @@ private fun StepCard(
     Column(
         Modifier.fillMaxWidth()
             .clip(shape)
-            .background(
-                if (current) Tokens.Colors.StepCurrentSurface.copy(alpha = 0.96f)
-                else Tokens.Colors.Surface.copy(alpha = 0.92f)
+            .glassSurface(
+                role = GlassRole.ACCORDION,
+                cornerRadiusDp = 28f,
+                tint = if (current) {
+                    Tokens.Colors.Selected.copy(alpha = 0.35f)
+                } else null
             )
             .border(
                 if (current) 1.5.dp else 1.dp,
@@ -1314,11 +1319,19 @@ private fun StepCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            // 箭头弹簧旋转（此前上下图标瞬时互换）
+            val chevron = remember { Animatable(0f) }
+            LaunchedEffect(expanded) {
+                chevron.animateTo(
+                    if (expanded) 180f else 0f,
+                    glassSpring(GlassSpringKind.POP)
+                )
+            }
             Icon(
-                if (expanded) Icons.Filled.KeyboardArrowUp
-                else Icons.Filled.KeyboardArrowDown,
+                Icons.Filled.KeyboardArrowDown,
                 contentDescription = if (expanded) "收起" else "展开",
-                tint = LabColors.TextSecondary
+                tint = LabColors.TextSecondary,
+                modifier = Modifier.graphicsLayer { rotationZ = chevron.value }
             )
         }
         AnimatedVisibility(

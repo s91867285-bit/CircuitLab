@@ -14,6 +14,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.State
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -170,6 +171,12 @@ fun CircuitCanvas(
     insertPreviewEligible: Boolean = false,
     /** 工具箱拖入时手指在画布内的屏幕坐标 px（不在拖动为 null）：预览高亮+振动同上。 */
     externalInsertPoint: Offset? = null,
+    /**
+     * 同上但以 State 传入（性能第四轮）：调用方拖动每 MOVE 只写
+     * 状态，画布 snapshotFlow 收集算候选，Lab 与画布都不因
+     * 拖动点逐帧重组。非空时优先于 [externalInsertPoint]。
+     */
+    externalInsertPointState: State<Offset?>? = null,
     /** 工具箱拖入候选变化回调 (导线 id 或 null, 左右对调)，松手放置时调用方据此串入。 */
     onExternalInsertCandidate: ((String?, Boolean) -> Unit)? = null,
     onRheostatDrag: ((String, Double) -> Unit)? = null,
@@ -817,25 +824,36 @@ fun CircuitCanvas(
 
     // 工具箱拖入预览：手指点变化即重算候选（高亮+振动），并报给调用方
     // 供松手放置串入；点为 null（拖动结束/取消）清候选。
-    LaunchedEffect(externalInsertPoint, insertPreviewEligible) {
-        val point = externalInsertPoint
-        val candidate = if (point != null && insertPreviewEligible &&
-            latestOnExternalCandidate != null
-        ) {
-            val halfLeadPx = 36f * densityValue * scaleState.value
-            findInsertCandidate(
-                center = point,
-                a = point - Offset(halfLeadPx, 0f),
-                b = point + Offset(halfLeadPx, 0f),
-                excludeCompId = null,
-                canvasW = canvasSizeState.value.width,
-                canvasH = canvasSizeState.value.height
+    LaunchedEffect(
+        externalInsertPointState, externalInsertPoint, insertPreviewEligible
+    ) {
+        fun handleExternalPoint(point: Offset?) {
+            val candidate = if (point != null && insertPreviewEligible &&
+                latestOnExternalCandidate != null
+            ) {
+                val halfLeadPx = 36f * densityValue * scaleState.value
+                findInsertCandidate(
+                    center = point,
+                    a = point - Offset(halfLeadPx, 0f),
+                    b = point + Offset(halfLeadPx, 0f),
+                    excludeCompId = null,
+                    canvasW = canvasSizeState.value.width,
+                    canvasH = canvasSizeState.value.height
+                )
+            } else {
+                null
+            }
+            updateInsertCandidate(candidate)
+            latestOnExternalCandidate?.invoke(
+                candidate?.wireId, candidate?.flip ?: false
             )
-        } else {
-            null
         }
-        updateInsertCandidate(candidate)
-        latestOnExternalCandidate?.invoke(candidate?.wireId, candidate?.flip ?: false)
+        val pointState = externalInsertPointState
+        if (pointState != null) {
+            snapshotFlow { pointState.value }.collect { handleExternalPoint(it) }
+        } else {
+            handleExternalPoint(externalInsertPoint)
+        }
     }
 
     val shape = RoundedCornerShape(Tokens.Radius.lg) // FlClash 外层容器 28dp

@@ -35,9 +35,18 @@ class GlassEngineTest {
         val off = GlassEngine.material(defaults.copy(glassMode = 3), sdkInt = 34)
         assertEquals(GlassTier.FALLBACK, off.tier)
         assertTrue(off.flat)
+        assertTrue(off.reducedMotion)
+        // 省电与关闭同为纯色 flat（此前省电仍模拟反光/色散）
         val save = GlassEngine.material(defaults, sdkInt = 34, powerSave = true)
         assertEquals(GlassTier.FALLBACK, save.tier)
+        assertTrue(save.flat)
         assertTrue(save.reducedMotion)
+        // 移除动画：只禁过冲/形变，玻璃面保留（flat=false）
+        val reduced = GlassEngine.material(
+            defaults, sdkInt = 34, reducedMotion = true
+        )
+        assertFalse(reduced.flat)
+        assertTrue(reduced.reducedMotion)
         // shader 失败降简化；自动降档再降一档
         assertEquals(
             GlassTier.SIMPLIFIED,
@@ -73,10 +82,18 @@ class GlassEngineTest {
             GlassEngine.material(defaults, sdkInt = 31).simulationStrength,
             0.001f
         )
+        // 关闭/省电纯色档模拟强度恒 0（无反光/色散/渐变高光边）
         assertEquals(
-            0.25f,
+            0f,
             GlassEngine.material(
                 defaults.copy(glassMode = 3), sdkInt = 34
+            ).simulationStrength,
+            0.001f
+        )
+        assertEquals(
+            0f,
+            GlassEngine.material(
+                defaults, sdkInt = 34, powerSave = true
             ).simulationStrength,
             0.001f
         )
@@ -290,5 +307,76 @@ class GlassEngineTest {
             defaults.copy(glassInertia = 1.5f)
         )
         assertTrue(moreInertia.dampingRatio < settle.dampingRatio)
+    }
+
+    @Test
+    fun degradedSprings_neverOvershoot() {
+        // 关闭/省电/移除动画：所有弹簧临界阻尼（阻尼比 1），无过冲
+        GlassSpringKind.values().forEach { kind ->
+            assertEquals(
+                1f,
+                GlassEngine.spring(kind, defaults, degraded = true)
+                    .dampingRatio,
+                0.001f
+            )
+            assertEquals(
+                1f,
+                GlassEngine.springY(kind, defaults, degraded = true)
+                    .dampingRatio,
+                0.001f
+            )
+        }
+        assertEquals(
+            1f,
+            GlassEngine.lensDragSpring(defaults, degraded = true)
+                .dampingRatio,
+            0.001f
+        )
+        // 降级松手吸附：惯性不再换过冲滑行
+        assertEquals(
+            1f,
+            GlassEngine.lensSettleSpring(
+                defaults.copy(glassInertia = 1.5f), degraded = true
+            ).dampingRatio,
+            0.001f
+        )
+    }
+
+    @Test
+    fun drawParams_flatAndFallbackZeroSampling() {
+        // 关闭/省电/兜底：采样参数全归零，误走采样路径也不折射
+        val materials = listOf(
+            GlassEngine.material(defaults.copy(glassMode = 3), sdkInt = 34),
+            GlassEngine.material(defaults, sdkInt = 34, powerSave = true),
+            GlassEngine.material(defaults, sdkInt = 30)
+        )
+        materials.forEach { m ->
+            val p = GlassEngine.drawParams(
+                GlassRole.CAPSULE_LENS, m, density = 2f, lift = 1f
+            )
+            assertEquals(0f, p.refractionPx, 0.001f)
+            assertEquals(0f, p.edgeBandPx, 0.001f)
+            assertEquals(0f, p.blurPx, 0.001f)
+            assertEquals(0f, p.dispersionPx, 0.001f)
+            assertEquals(0f, p.fillWhite, 0.001f)
+            assertEquals(0f, p.rimStrength, 0.001f)
+            assertEquals(1f, p.magnify, 0.001f)
+            assertEquals(1f, p.saturation, 0.001f)
+            assertEquals(0f, p.suppress, 0.001f)
+        }
+    }
+
+    @Test
+    fun drawParams_simplifiedNoRefractionDispersionMagnify() {
+        val m = GlassEngine.material(defaults.copy(glassMode = 2), sdkInt = 34)
+        val p = GlassEngine.drawParams(
+            GlassRole.CAPSULE_LENS, m, density = 2f, lift = 1f
+        )
+        assertEquals(0f, p.refractionPx, 0.001f)
+        assertEquals(0f, p.dispersionPx, 0.001f)
+        assertEquals(1f, p.magnify, 0.001f)
+        // 简化档仍采样模糊（防印字下限保留）
+        assertTrue(p.blurPx > 0f)
+        assertTrue(p.suppress > 0f)
     }
 }

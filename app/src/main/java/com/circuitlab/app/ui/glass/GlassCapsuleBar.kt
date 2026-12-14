@@ -95,8 +95,8 @@ class GlassCapsuleBar @JvmOverloads constructor(
     private val density = resources.displayMetrics.density
     private fun dpF(v: Float): Float = v * density
 
-    /** 申请帧率 = min(144, 设备最高刷新率)，构造时算一次缓存。 */
-    private val targetFps = HighRefresh.targetFps(context)
+    /** 申请帧率 = min(144, 设备最高, 用户目标)，动画开始时刷新。 */
+    private var targetFps = HighRefresh.targetFps(context)
 
     /** ADPF 提示会话：滑动动画期间开启，每帧上报绘制耗时，结束关闭。 */
     private val animationHint = AnimationHint(context, targetFps)
@@ -242,6 +242,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
     /** 背景位图已失效，下次透镜绘制前重新采样一帧。 */
     private var backdropDirty = true
 
+    /** 当前背景位图缩放：真采样 1，程序化渐变半分辨率 0.5。 */
+    private var backdropScale = 1f
+
     /**
      * 背景采样节流（V4 帧率）：动画帧内重采最多每 32ms 一次，
      * 其间复用缓存快照（透镜/页面都在动，32ms 内快照滞后被
@@ -277,16 +280,24 @@ class GlassCapsuleBar @JvmOverloads constructor(
     /** 移除动画（DOWN/attach 时刷新）：120ms 线性无形变。 */
     private var reducedMotionCached = false
 
-    /** 线性无形变模式：移除动画或省电。 */
-    private val linearMotion: Boolean get() = reducedMotionCached || powerSave
+    /**
+     * 线性无形变模式：移除动画/省电/玻璃关闭档/强制兜底。
+     * 关闭档此前漏在此处：档位已兜底不采样，透镜却仍抬起
+     * 1.24 过冲、速度拉伸、弹跳——与 Compose 组件不一致。
+     */
+    private val linearMotion: Boolean
+        get() = reducedMotionCached || powerSave ||
+            AppSettings.current.glassMode == 3 || forceFallbackTier
 
-    /** 连续掉帧自动降一档（提示一次后不再重复提示）。 */
-    private var autoDowngraded = false
+    /** 纯色无玻璃绘制：关闭/省电/强制兜底（移除动画保留玻璃面）。 */
+    private val flatVisual: Boolean
+        get() = powerSave || AppSettings.current.glassMode == 3 ||
+            forceFallbackTier
+
+    /** 连续掉帧计数（降档状态本身走 GlassEnvironment 全局共享）。 */
     private var consecutiveSlowFrames = 0
 
     companion object {
-        /** 自动降档提示全进程只弹一次（多栏实例共用）。 */
-        private var downgradeToastShown = false
 
         /** 动画帧内背景重采最小间隔（ms），尾帧补采保证落定精确。 */
         private const val BACKDROP_CAPTURE_INTERVAL_MS = 32L
@@ -316,19 +327,49 @@ class GlassCapsuleBar @JvmOverloads constructor(
 
     /** 刷新省电/移除动画环境状态（不每帧查系统服务）。 */
     private fun refreshEnvironment() {
-        reducedMotionCached = reducedMotion()
-        powerSave = runCatching {
-            (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)
-                ?.isPowerSaveMode == true
-        }.getOrDefault(false)
+        val env = GlassEnvironment.refresh(context)
+        reducedMotionCached = env.reducedMotion
+        powerSave = env.powerSave
+    }
+
+    // 材质缓存（性能第四轮）：一帧内档位/栏/透镜/简化档此前
+    // 各新建一份 GlassMaterial。设置与环境对象不变即复用。
+    private var cachedMaterialSettings: Settings? = null
+    private var cachedMaterialEnv: GlassEnvironmentState? = null
+    private var cachedMaterialPowerSave = false
+    private var cachedMaterialReduced = false
+    private var cachedMaterialShaderFailed = false
+    private var cachedMaterial:
+        com.circuitlab.app.ui.glass.engine.GlassMaterial? = null
+
+    private fun currentMaterial(settings: Settings):
+        com.circuitlab.app.ui.glass.engine.GlassMaterial {
+        val env = GlassEnvironment.current
+        val shaderFailed = refraction.shaderFailed || env.shaderFailed
+        val cached = cachedMaterial
+        if (cached != null && cachedMaterialSettings === settings &&
+            cachedMaterialEnv === env &&
+            cachedMaterialPowerSave == powerSave &&
+            cachedMaterialReduced == reducedMotionCached &&
+            cachedMaterialShaderFailed == shaderFailed
+        ) return cached
+        val built = GlassEngine.material(
+            settings, Build.VERSION.SDK_INT, powerSave,
+            shaderFailed, env.autoDowngraded, reducedMotionCached
+        )
+        cachedMaterialSettings = settings
+        cachedMaterialEnv = env
+        cachedMaterialPowerSave = powerSave
+        cachedMaterialReduced = reducedMotionCached
+        cachedMaterialShaderFailed = shaderFailed
+        cachedMaterial = built
+        return built
     }
 
     /** 当前玻璃档位（设置 + API + 省电 + shader 失败 + 自动降档）。 */
     private fun effectiveTier(settings: Settings): GlassTier =
-        if (forceFallbackTier) GlassTier.FALLBACK else GlassEngine.material(
-            settings, Build.VERSION.SDK_INT, powerSave,
-            refraction.shaderFailed, autoDowngraded, reducedMotionCached
-        ).tier
+        if (forceFallbackTier) GlassTier.FALLBACK
+        else currentMaterial(settings).tier
 
     private fun reducedMotion(): Boolean = runCatching {
         AndroidSettings.Global.getFloat(
@@ -366,8 +407,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
 
     /** 滑块大小目标：触摸中=调节值，静止=90%。 */
     private fun lensSizeTarget(): Float =
-        if (touching) AppSettings.current.glassLensSize.coerceIn(0.70f, 1.80f)
-        else LENS_SIZE_REST
+        if (touching && !linearMotion) {
+            AppSettings.current.glassLensSize.coerceIn(0.70f, 1.80f)
+        } else LENS_SIZE_REST
 
     private fun lensSizeSettled(): Boolean =
         abs(lensSizeScale - lensSizeTarget()) <= 0.002f &&
@@ -885,11 +927,38 @@ class GlassCapsuleBar @JvmOverloads constructor(
      * 只脏滑块新旧位置并集（纵向整高，横向并集），避免整胶囊重绘；
      * 滑块消失后脏区回到上一帧位置，保证残影被擦除。
      */
+    // 上一帧父级溢出脏区（父坐标系）：透镜缩小时并集覆盖防残影
+    private val lastParentDirty = android.graphics.Rect()
+    private var hasParentDirty = false
+
+    /**
+     * 父级有界失效：只脏栏 bounds 外扩 [padPx] 的区域并与上一帧
+     * 脏区取并集。此前整父级 invalidate() 每帧全窗重绘；透镜
+     * 溢出范围有限，有界脏区足够擦除残影且不露边。
+     */
+    private fun invalidateParentBounded(padPx: Float) {
+        val p = parent as? View ?: return
+        val pad = padPx.toInt() + 2
+        val rect = android.graphics.Rect(
+            left - pad, top - pad, right + pad, bottom + pad
+        )
+        if (hasParentDirty) rect.union(lastParentDirty)
+        lastParentDirty.set(
+            left - pad, top - pad, right + pad, bottom + pad
+        )
+        hasParentDirty = true
+        p.invalidate(rect.left, rect.top, rect.right, rect.bottom)
+    }
+
     private fun invalidateLens() {
-        // V8.3 大透镜溢出栏外：整栏+父级失效防残影（按动画中实际大小判定）
-        if (maxOf(lensSizeScale, lensSizeTarget()) > 1.02f) {
+        // V8.3 大透镜溢出栏外：整栏+父级有界失效防残影
+        // （按动画中实际大小判定，外扩量随放大倍率走）
+        val overflowScale = maxOf(lensSizeScale, lensSizeTarget())
+        if (overflowScale > 1.02f) {
             invalidate()
-            (parent as? View)?.invalidate()
+            val excess = (overflowScale - 1f) *
+                maxOf(width, height).toFloat() / 2f
+            invalidateParentBounded(dpF(28f) + excess)
             lastLensDirtyLeft = -1f
             lastLensDirtyRight = -1f
             return
@@ -1057,14 +1126,21 @@ class GlassCapsuleBar @JvmOverloads constructor(
         val bmpH = height + (margin * 2).toInt()
         val capture = backdropCapture
         if (capture == null) {
+            // 程序化渐变本身平滑无文字：半分辨率建图（内存与纹理
+            // 采样带宽降为 1/4），shader 按 backdropScale 映射，
+            // 简化档级联相对比例不变，视觉等价。
+            backdropScale = 0.5f
+            val halfW = (bmpW / 2).coerceAtLeast(1)
+            val halfH = (bmpH / 2).coerceAtLeast(1)
             var bitmap = proceduralBitmap
-            if (bitmap == null || bitmap.width != bmpW || bitmap.height != bmpH) {
-                bitmap = LiquidGlassRefraction.createProceduralBackdrop(bmpW, bmpH)
+            if (bitmap == null || bitmap.width != halfW || bitmap.height != halfH) {
+                bitmap = LiquidGlassRefraction.createProceduralBackdrop(halfW, halfH)
                 proceduralBitmap = bitmap
                 backdropVersion++
             }
             return bitmap
         }
+        backdropScale = 1f
         var bitmap = backdropBitmap
         if (bitmap == null || bitmap.width != bmpW || bitmap.height != bmpH) {
             bitmap = runCatching {
@@ -1116,10 +1192,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
         // V23 统一引擎派生绘制参数（数值与 V22 一致，含防印字
         // suppress、透镜模糊下限、运动期降档），控件不再散调参。
         val role = if (isLens) GlassRole.CAPSULE_LENS else GlassRole.CAPSULE_BAR
-        val material = GlassEngine.material(
-            settings, Build.VERSION.SDK_INT, powerSave,
-            refraction.shaderFailed, autoDowngraded, reducedMotionCached
-        )
+        val material = currentMaterial(settings)
         val rimWidthDp = GlassEngine.recipe(role).rimWidthDp
         val rimStrength = material.rimStrength *
             GlassEngine.recipe(role).rimStrengthScale
@@ -1130,7 +1203,8 @@ class GlassCapsuleBar @JvmOverloads constructor(
             )
             val drawn = refraction.drawGlass(
                 canvas, rect, corner, alpha, params,
-                backdrop, backdropMarginPx(settings)
+                backdrop, backdropMarginPx(settings),
+                backdropScale = backdropScale
             )
             if (drawn) return
             // shader 异常：shaderFailed 已置位，本帧起自动降简化档
@@ -1164,7 +1238,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
         // V8.7 简化档透镜也级联到 1/4（旧 1/2 字形仍可辨）。
         val divisor = GlassEngine.simplifiedDivisor(
             if (isLens) GlassRole.CAPSULE_LENS else GlassRole.CAPSULE_BAR,
-            GlassEngine.material(settings, Build.VERSION.SDK_INT, powerSave)
+            currentMaterial(settings)
         )
         val smallW = (backdrop.width / divisor).coerceAtLeast(1)
         val smallH = (backdrop.height / divisor).coerceAtLeast(1)
@@ -1243,11 +1317,28 @@ class GlassCapsuleBar @JvmOverloads constructor(
         drawCanvasRim(canvas, rect, corner, alpha, settings, isLens)
     }
 
-    /** 兜底档：88% 不透明纯色 + 渐变高光边 + 顶部柔反光，不采样。 */
+    /**
+     * 兜底档不采样。纯色档（关闭/省电/强制兜底）：不透明实色 +
+     * 均匀发丝描边，无渐变/反光/内柔光；低版本/自动降档兜底
+     * 保留渐变高光边模拟（与 Compose simulationStrength 一致）。
+     */
     private fun drawFallbackGlass(
         canvas: Canvas, rect: RectF, corner: Float, alpha: Float,
         isLens: Boolean, settings: Settings, rimWidthDp: Float, rimStrength: Float
     ) {
+        if (flatVisual) {
+            fillPaint.shader = null
+            fillPaint.color = if (isLens) Color.WHITE else colSurface2
+            fillPaint.alpha = (alpha * (if (isLens) 0.18f else 1f) * 255f)
+                .toInt().coerceIn(0, 255)
+            canvas.drawRoundRect(rect, corner, corner, fillPaint)
+            rimPaint.shader = null
+            rimPaint.strokeWidth = dpF(1f)
+            rimPaint.color = Color.WHITE
+            rimPaint.alpha = (alpha * 36f).toInt().coerceIn(0, 255)
+            canvas.drawRoundRect(rect, corner, corner, rimPaint)
+            return
+        }
         if (isLens) {
             fillPaint.shader = null
             fillPaint.color = Color.WHITE
@@ -1375,14 +1466,20 @@ class GlassCapsuleBar @JvmOverloads constructor(
         if (width == 0 || height == 0) return
         val settings = AppSettings.current
         if (settings != lastSettings) {
+            // 只有影响快照余量（折射/色散）的变化才让背景失效；
+            // 其余设置变化走订阅失效或绘制参数即时生效。
+            val prev = lastSettings
+            if (prev == null ||
+                prev.glassRefractionDp != settings.glassRefractionDp ||
+                prev.glassDispersionDp != settings.glassDispersionDp
+            ) backdropDirty = true
             lastSettings = settings
-            backdropDirty = true
         }
         val tier = effectiveTier(settings)
         val corner = height / 2f
         // 接触阴影 0/1/3 黑 25% 近似：下偏移 1dp 填充，栏体覆盖后
         // 只露出底部一线（环境阴影走 elevation+outline，见 init 说明）
-        contactShadowPaint.alpha = 64
+        contactShadowPaint.alpha = if (flatVisual) 0 else 64
         shadowRect.set(
             capsuleRect.left, capsuleRect.top + dpF(1f),
             capsuleRect.right, capsuleRect.bottom + dpF(1f)
@@ -1455,7 +1552,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
             val lift = (pressScale - 1f).coerceIn(0f, 0.24f) / 0.24f
             // 投影两层偏移扩散填充（抬起时扩散/下移/加深）
             val spread = dpF(3f + 6f * lift)
-            lensShadowPaint.alpha = (26 + 30 * lift).toInt()
+            lensShadowPaint.alpha = if (flatVisual) 0 else (26 + 30 * lift).toInt()
             shadowRect.set(
                 lensRect.left - spread, lensRect.top - spread + dpF(2f + 4f * lift),
                 lensRect.right + spread, lensRect.bottom + spread + dpF(2f + 4f * lift)
@@ -1464,7 +1561,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
             canvas.drawRoundRect(
                 shadowRect, lensCorner + spread, lensCorner + spread,
                 lensShadowPaint)
-            lensShadowPaint.alpha = (40 + 40 * lift).toInt()
+            lensShadowPaint.alpha = if (flatVisual) 0 else (40 + 40 * lift).toInt()
             shadowRect.set(
                 lensRect.left - spread / 2f,
                 lensRect.top - spread / 2f + dpF(1f + 2f * lift),
@@ -1483,7 +1580,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
         // 触点光：半径 56dp 白 18% 径向渐变，裁切在胶囊内
         canvas.save()
         canvas.clipPath(clipPath)
-        if (touchLightAlpha > 0.01f) {
+        if (!flatVisual && touchLightAlpha > 0.01f) {
             val radius = dpF(56f)
             gradientMatrix.setScale(radius, radius)
             gradientMatrix.postTranslate(touchLightX, touchLightY)
@@ -1580,8 +1677,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
         // 随透镜 alpha 淡入，点亮层在其上，字形只剩氛围不成字。
         fillPaint.shader = null
         fillPaint.color = 0xFF0B1020.toInt()
-        fillPaint.alpha = (lensAlpha.coerceIn(0f, 1f) * 0.34f * 255f)
-            .toInt().coerceIn(0, 255)
+        fillPaint.alpha = if (flatVisual) 0 else
+            (lensAlpha.coerceIn(0f, 1f) * 0.34f * 255f)
+                .toInt().coerceIn(0, 255)
         canvas.drawRect(lensRect, fillPaint)
         // 放大只取中心放大倍率：按下抬起已缩放透镜矩形本身，
         // 旧版再乘 pressScale 使内容二次放大、与底层错位更重。
@@ -1589,7 +1687,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
         // V18：透镜内图标/文字随按下抬起动态放大（静止 glassMagnify，
         // 按满约 +0.20），放大清晰且绕透镜中心不漂移。
         val liftNow = (pressScale - 1f).coerceIn(0f, 0.24f) / 0.24f
-        val iconScale = if (segmentViews.size == 1) 1f
+        val iconScale = if (segmentViews.size == 1 || linearMotion) 1f
             else settings.glassMagnify + 0.20f * liftNow
         canvas.scale(iconScale, iconScale, lensRect.centerX(), lensRect.centerY())
         // 点亮层只覆盖透镜矩形（本地坐标，变换由 canvas 矩阵处理）
@@ -1651,7 +1749,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
         } else {
             kept
         }
-        springVelocity = LiquidGlassMath.inertiaVelocity(
+        springVelocity = if (linearMotion) 0f else LiquidGlassMath.inertiaVelocity(
             chosen, AppSettings.current.glassInertia)
         lensVelocityX = springVelocity
         linearFromX = lensCenterX
@@ -1693,6 +1791,10 @@ class GlassCapsuleBar @JvmOverloads constructor(
 
     /** 滑动动画开始：投高帧率票 + 开 ADPF 会话（幂等）。 */
     private fun beginAnimationHints() {
+        // 构造时捕获的目标帧率可能已过期（用户后改帧率设置）：
+        // 每次动画开始按当前设置刷新投票与 ADPF 目标。
+        targetFps = HighRefresh.targetFps(context)
+        animationHint.updateTargetFps(targetFps)
         HighRefresh.requestSurfaceFrameRate(this, targetFps)
         animationHint.start()
     }
@@ -1836,14 +1938,15 @@ class GlassCapsuleBar @JvmOverloads constructor(
         lastFrameTimeNanos = frameTimeNanos
         // 连续掉帧自动降档：帧时长 >25ms 连续 30 帧降一档并提示一次；
         // 超长间隔（切后台等）不计。降档后不再重复提示/降档。
-        if (!autoDowngraded && FrameRateManager.currentTargetFps() >= 45 && rawDtSec in 0.001f..0.1f) {
+        if (!GlassEnvironment.current.autoDowngraded &&
+            FrameRateManager.currentTargetFps() >= 45 &&
+            rawDtSec in 0.001f..0.1f) {
             if (rawDtSec * 1000f > LiquidGlassTuning.SLOW_FRAME_MS) {
                 consecutiveSlowFrames++
                 if (LiquidGlassMath.shouldAutoDowngrade(consecutiveSlowFrames)) {
-                    autoDowngraded = true
-                    backdropDirty = true
-                    if (!downgradeToastShown) {
-                        downgradeToastShown = true
+                    // 全局降档：胶囊/组件/滑杆/弹窗同档，提示只弹一次
+                    if (GlassEnvironment.markAutoDowngraded()) {
+                        backdropDirty = true
                         runCatching {
                             GlassToast.show("玻璃效果已自动降档以保持流畅")
                         }
@@ -2261,7 +2364,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
         } else {
             springTargetX = lensCenterX
             springTargetWidth = lensWidth
-            springVelocity = LiquidGlassMath.inertiaVelocity(
+            springVelocity = if (linearMotion) 0f else LiquidGlassMath.inertiaVelocity(
                 initialVelocity, AppSettings.current.glassInertia)
             lensVelocityX = springVelocity
             linearFromX = lensCenterX
@@ -2524,8 +2627,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
                     val index = if (persistentSelection) {
                         LiquidGlassMath.projectedIndex(
                             fingerCenterX, velocityX, segmentCenters(),
-                            LiquidGlassMath.inertiaProjectionSec(
-                                AppSettings.current.glassInertia)
+                            if (linearMotion) 0f else LiquidGlassMath
+                                .inertiaProjectionSec(
+                                    AppSettings.current.glassInertia)
                         ).coerceAtLeast(0)
                     } else releaseIndex
                     if (isDisabled(index)) {
@@ -2613,10 +2717,21 @@ class GlassCapsuleBar @JvmOverloads constructor(
         settingsScope?.cancel()
         settingsScope = CoroutineScope(SupervisorJob() + Dispatchers.Main).also { scope ->
             scope.launch {
-                AppSettings.settings.collect {
+                // 只在玻璃子集/主题色真正变化时失效：此前订整份
+                // 设置，改帧率/口令/语音等无关字段也让每颗胶囊
+                // 整栏+整父级失效重采样。
+                var lastGlass: GlassSettings? = null
+                var lastAccent = Int.MIN_VALUE
+                AppSettings.settings.collect { settings ->
+                    val glass = settings.glassSnapshot()
+                    if (glass == lastGlass &&
+                        settings.accentColor == lastAccent
+                    ) return@collect
+                    lastGlass = glass
+                    lastAccent = settings.accentColor
                     backdropDirty = true
                     invalidate()
-                    (parent as? View)?.invalidate() // 溢出透镜残影清理
+                    invalidateParentBounded(dpF(28f)) // 溢出透镜残影清理
                 }
             }
         }

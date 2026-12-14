@@ -4,8 +4,6 @@ import android.os.Build
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.asState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
@@ -74,6 +72,8 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import com.circuitlab.app.ui.common.rememberAccentColor
+import com.circuitlab.app.ui.glass.GlassEnvironment
+import com.circuitlab.app.ui.glass.GlassTier
 import com.circuitlab.app.ui.glass.engine.GlassMorphMath
 import com.circuitlab.app.ui.glass.engine.GlassRole
 import com.circuitlab.app.ui.glass.engine.GlassSpringKind
@@ -81,6 +81,7 @@ import com.circuitlab.app.ui.perf.FrameRateManager
 import com.circuitlab.app.ui.theme.LabColors
 import com.circuitlab.app.ui.theme.Tokens
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * V23 玻璃组件层 · 浮层与输入：Select/Dropdown/Menu/Popover 从
@@ -108,7 +109,7 @@ fun rememberGlassGrowProgress(visible: Boolean): State<Float> {
             )
         }
     }
-    return progress.asState()
+    return progress // Animatable 本身即 State<Float>
 }
 
 /** 从锚点长出的 transform：原点在锚点侧，纵向滞后拉颈。 */
@@ -119,9 +120,15 @@ fun Modifier.glassGrow(
 ): Modifier = this.graphicsLayer {
     val morph = FloatArray(4)
     GlassMorphMath.growFromAnchor(progress.value, out = morph)
-    scaleX = morph[0]
-    scaleY = morph[1]
-    alpha = morph[2]
+    if (GlassEnvironment.motionDegraded()) {
+        // 降级：菜单不长出形变，只淡入淡出
+        scaleX = 1f; scaleY = 1f
+        alpha = GlassMorphMath.clamp01(progress.value)
+    } else {
+        scaleX = morph[0]
+        scaleY = morph[1]
+        alpha = morph[2]
+    }
     transformOrigin = androidx.compose.ui.graphics.TransformOrigin(originX, originY)
 }
 
@@ -135,9 +142,14 @@ fun GlassMenuSurface(
     modifier: Modifier = Modifier,
     originX: Float = 0.5f,
     originY: Float = 0f,
+    onExitFinished: (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
     val progress = rememberGlassGrowProgress(visible)
+    // 收起动画跑完才通知宿主卸载 Popup（此前关闭即卸载、无缩回）
+    LaunchedEffect(visible, progress.value <= 0.01f) {
+        if (!visible && progress.value <= 0.01f) onExitFinished?.invoke()
+    }
     if (!visible && progress.value <= 0.01f) return
     Box(
         modifier
@@ -168,7 +180,19 @@ fun GlassSelect(
 ) {
     val themeAccent = accent ?: rememberAccentColor()
     var expanded by remember { mutableStateOf(false) }
+    var mounted by remember { mutableStateOf(false) }
+    if (expanded) mounted = true
     val density = LocalDensity.current
+    // 箭头旋转弹簧（此前瞬时翻转）
+    val chevron = remember { Animatable(0f) }
+    LaunchedEffect(expanded) {
+        FrameRateManager.gated {
+            chevron.animateTo(
+                if (expanded) 180f else 0f,
+                glassSpring(GlassSpringKind.POP)
+            )
+        }
+    }
     Box(modifier) {
         val pressSource = remember { MutableInteractionSource() }
         val fraction = rememberGlassPressFraction(pressSource, GlassRole.BUTTON)
@@ -204,11 +228,11 @@ fun GlassSelect(
                 style = MaterialTheme.typography.titleLarge,
                 color = themeAccent,
                 modifier = Modifier.graphicsLayer {
-                    rotationZ = if (expanded) 180f else 0f
+                    rotationZ = chevron.value
                 }
             )
         }
-        if (expanded) {
+        if (mounted) {
             Popup(
                 alignment = Alignment.TopStart,
                 offset = IntOffset(0, with(density) { 58.dp.roundToPx() }),
@@ -216,10 +240,11 @@ fun GlassSelect(
                 properties = PopupProperties(focusable = true)
             ) {
                 GlassMenuSurface(
-                    visible = true,
+                    visible = expanded,
                     modifier = Modifier.widthIn(min = 240.dp, max = 340.dp),
                     originX = 0.5f,
-                    originY = 0f
+                    originY = 0f,
+                    onExitFinished = { mounted = false }
                 ) {
                     Column(
                         Modifier.heightIn(max = 360.dp)
@@ -283,7 +308,9 @@ fun GlassPopover(
     content: @Composable () -> Unit
 ) {
     val density = LocalDensity.current
-    if (!visible) return
+    var mounted by remember { mutableStateOf(false) }
+    if (visible) mounted = true
+    if (!mounted) return
     Popup(
         alignment = alignment,
         offset = IntOffset(
@@ -294,10 +321,11 @@ fun GlassPopover(
         properties = PopupProperties(focusable = true)
     ) {
         GlassMenuSurface(
-            visible = true,
+            visible = visible,
             modifier = modifier,
             originX = originX,
-            originY = originY
+            originY = originY,
+            onExitFinished = { mounted = false }
         ) {
             content()
         }
@@ -315,8 +343,21 @@ fun GlassDialog(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
+    var closing by remember { mutableStateOf(false) }
+    val progress = remember { Animatable(0f) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    fun requestClose() {
+        if (closing) return
+        closing = true
+        scope.launch {
+            FrameRateManager.gated {
+                progress.animateTo(0f, glassSpring(GlassSpringKind.SETTLE))
+            }
+            onDismiss()
+        }
+    }
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { requestClose() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         val view = LocalView.current
@@ -327,7 +368,9 @@ fun GlassDialog(
                     ?: return@runCatching
                 window.setBackgroundDrawableResource(android.R.color.transparent)
                 window.setDimAmount(0f)
-                if (Build.VERSION.SDK_INT >= 31 && !material.flat) {
+                // 纯色/兜底档不做窗口模糊采样（自动降档后同步关闭）
+                if (Build.VERSION.SDK_INT >= 31 && !material.flat &&
+                    material.tier != GlassTier.FALLBACK) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
                     window.attributes = window.attributes.apply {
                         blurBehindRadius = 48
@@ -335,7 +378,6 @@ fun GlassDialog(
                 }
             }
         }
-        val progress = remember { Animatable(0f) }
         LaunchedEffect(Unit) {
             FrameRateManager.gated {
                 progress.animateTo(1f, glassSpring(GlassSpringKind.POP))
@@ -356,7 +398,7 @@ fun GlassDialog(
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
-                ) { onDismiss() }
+                ) { requestClose() }
                 .padding(horizontal = 28.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -366,10 +408,14 @@ fun GlassDialog(
                     .widthIn(max = 420.dp)
                     .graphicsLayer {
                         GlassMorphMath.dialogRise(progress.value, morph)
-                        translationY = morph[0] * size.height
-                        scaleX = morph[1]
-                        scaleY = morph[1]
-                        alpha = morph[2]
+                        if (material.reducedMotion) {
+                            alpha = GlassMorphMath.clamp01(progress.value)
+                        } else {
+                            translationY = morph[0] * size.height
+                            scaleX = morph[1]
+                            scaleY = morph[1]
+                            alpha = morph[2]
+                        }
                     }
                     .clip(RoundedCornerShape(Tokens.Radius.lg))
                     .glassSurface(role = GlassRole.DIALOG, cornerRadiusDp = 28f)
@@ -423,11 +469,15 @@ fun GlassToastHost(modifier: Modifier = Modifier) {
     val progress = remember { Animatable(0f) }
     LaunchedEffect(data?.tick) {
         if (data == null) {
-            progress.animateTo(0f, glassSpring(GlassSpringKind.SETTLE))
             GlassToast.leanProgress.value = 0f
+            FrameRateManager.gated {
+                progress.animateTo(0f, glassSpring(GlassSpringKind.SETTLE))
+            }
         } else {
-            progress.animateTo(1f, glassSpring(GlassSpringKind.POP))
             GlassToast.leanProgress.value = 1f
+            FrameRateManager.gated {
+                progress.animateTo(1f, glassSpring(GlassSpringKind.POP))
+            }
             delay(3200L)
             if (GlassToast.current.value?.tick == data?.tick) {
                 GlassToast.dismiss()
@@ -437,8 +487,8 @@ fun GlassToastHost(modifier: Modifier = Modifier) {
     val morph = remember { FloatArray(3) }
     AnimatedVisibility(
         visible = data != null,
-        enter = fadeIn(),
-        exit = fadeOut(),
+        enter = fadeIn(glassSpring(GlassSpringKind.POP)),
+        exit = fadeOut(glassSpring(GlassSpringKind.SETTLE)),
         modifier = modifier
     ) {
         val shown = data ?: return@AnimatedVisibility
@@ -447,10 +497,14 @@ fun GlassToastHost(modifier: Modifier = Modifier) {
                 .padding(horizontal = 16.dp, vertical = 18.dp)
                 .graphicsLayer {
                     GlassMorphMath.toastRise(progress.value, morph)
-                    translationY = morph[0] * 64.dp.toPx()
-                    scaleX = morph[1]
-                    scaleY = morph[1]
-                    alpha = morph[2]
+                    if (GlassEnvironment.motionDegraded()) {
+                        alpha = GlassMorphMath.clamp01(progress.value)
+                    } else {
+                        translationY = morph[0] * 64.dp.toPx()
+                        scaleX = morph[1]
+                        scaleY = morph[1]
+                        alpha = morph[2]
+                    }
                 }
                 .clip(RoundedCornerShape(Tokens.Radius.pill))
                 .glassSurface(role = GlassRole.TOAST, cornerRadiusDp = 999f)
@@ -490,10 +544,9 @@ fun GlassClearDroplet(
     modifier: Modifier = Modifier,
     contentDescription: String = "清除"
 ) {
-    val progress by animateFloatAsState(
+    val progress by rememberGatedFloatAsState(
         targetValue = if (visible) 1f else 0f,
-        animationSpec = glassSpring(GlassSpringKind.POP),
-        label = "clearDroplet"
+        animationSpec = glassSpring(GlassSpringKind.POP)
     )
     val morph = remember { FloatArray(2) }
     val pressSource = remember { MutableInteractionSource() }
@@ -504,10 +557,14 @@ fun GlassClearDroplet(
             .size(Tokens.Touch.min)
             .liquidPress(pressSource, GlassRole.ICON_BUTTON)
             .graphicsLayer {
-                scaleX = morph[0]
-                scaleY = morph[0]
-                alpha = morph[1]
-                translationX = (1f - morph[0].coerceIn(0f, 1f)) * 10.dp.toPx()
+                if (GlassEnvironment.motionDegraded()) {
+                    alpha = morph[1]
+                } else {
+                    scaleX = morph[0]
+                    scaleY = morph[0]
+                    alpha = morph[1]
+                    translationX = (1f - morph[0].coerceIn(0f, 1f)) * 10.dp.toPx()
+                }
             }
             .clip(CircleShape)
             .glassSurface(role = GlassRole.INPUT, cornerRadiusDp = 999f)
@@ -540,19 +597,20 @@ fun GlassSearchField(
 ) {
     val accent = rememberAccentColor()
     var focused by remember { mutableStateOf(false) }
-    val focusProgress by animateFloatAsState(
+    val focusProgress by rememberGatedFloatAsState(
         targetValue = if (focused) 1f else 0f,
-        animationSpec = glassSpring(GlassSpringKind.TOGGLE),
-        label = "searchFocus"
+        animationSpec = glassSpring(GlassSpringKind.TOGGLE)
     )
     Row(
         modifier
             .fillMaxWidth()
             .heightIn(min = Tokens.Touch.comfortable)
             .graphicsLayer {
-                val s = GlassMorphMath.searchLayerScale(focusProgress, 1)
-                scaleX = s
-                scaleY = s
+                if (!GlassEnvironment.motionDegraded()) {
+                    val s = GlassMorphMath.searchLayerScale(focusProgress, 1)
+                    scaleX = s
+                    scaleY = s
+                }
             }
             .clip(RoundedCornerShape(Tokens.Radius.pill))
             .glassSurface(
@@ -567,9 +625,11 @@ fun GlassSearchField(
             Modifier
                 .size(34.dp)
                 .graphicsLayer {
-                    val s = GlassMorphMath.searchLayerScale(focusProgress, 0)
-                    scaleX = s
-                    scaleY = s
+                    if (!GlassEnvironment.motionDegraded()) {
+                        val s = GlassMorphMath.searchLayerScale(focusProgress, 0)
+                        scaleX = s
+                        scaleY = s
+                    }
                 }
                 .clip(CircleShape)
                 .glassSurface(
@@ -645,6 +705,7 @@ fun GlassTextInput(
     trailing: (@Composable () -> Unit)? = null
 ) {
     val accent = rememberAccentColor()
+    val material = rememberGlassMaterial()
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
@@ -694,8 +755,12 @@ fun GlassTextInput(
         colors = OutlinedTextFieldDefaults.colors(
             focusedTextColor = LabColors.TextPrimary,
             unfocusedTextColor = LabColors.TextPrimary,
-            focusedContainerColor = Tokens.Colors.SurfaceVariant.copy(alpha = 0.55f),
-            unfocusedContainerColor = Tokens.Colors.SurfaceVariant.copy(alpha = 0.40f),
+            focusedContainerColor = Tokens.Colors.SurfaceVariant.copy(
+                alpha = if (material.flat) 1f else 0.55f
+            ),
+            unfocusedContainerColor = Tokens.Colors.SurfaceVariant.copy(
+                alpha = if (material.flat) 1f else 0.40f
+            ),
             focusedBorderColor = accent.copy(alpha = 0.85f),
             unfocusedBorderColor = LabColors.Outline,
             focusedLabelColor = accent,

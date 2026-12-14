@@ -6,8 +6,6 @@ import com.circuitlab.app.ui.glass.engine.GlassSpringKind
 import com.circuitlab.app.ui.perf.FrameRateManager
 
 import android.app.Activity
-import android.content.Context
-import android.os.PowerManager
 import android.provider.Settings
 import android.view.animation.LinearInterpolator
 import android.view.Choreographer
@@ -15,6 +13,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import kotlin.math.abs
 
@@ -54,7 +53,7 @@ private fun applyToButtons(view: View) {
 }
 
 /** 单个 View 的按压弹簧状态（横纵独立速度，非等比形变）。 */
-private class PressSpringState {
+private class PressSpringState(view: View) {
     var targetX = 1f
     var targetY = 1f
     var velocityX = 0f
@@ -62,7 +61,17 @@ private class PressSpringState {
     var running = false
     var lastFrameNanos = 0L
     val out = FloatArray(2)
+    // 帧回调复用一份（此前每帧新建 FrameCallback lambda）；
+    // 弱引用 View 不妨碍 WeakHashMap 回收。
+    private val viewRef = WeakReference(view)
+    val frameCallback = Choreographer.FrameCallback { frameNanos ->
+        val v = viewRef.get()
+        if (v != null) stepPressSpring(v, this, frameNanos)
+        else running = false
+    }
 }
+
+private val linearInterpolator = LinearInterpolator()
 
 /**
  * 按压弹簧状态表：WeakHashMap 避免 View 泄漏；只在主线程触摸/
@@ -78,33 +87,30 @@ private val pressSprings = WeakHashMap<View, PressSpringState>()
  */
 fun View.springPressTo(targetX: Float, targetY: Float = targetX) {
     animate().cancel()
-    val state = pressSprings.getOrPut(this) { PressSpringState() }
+    val state = pressSprings.getOrPut(this) { PressSpringState(this) }
     state.targetX = targetX
     state.targetY = targetY
-    if (reducedMotionEnabled() || powerSaveEnabled()) {
-        // 移除动画/省电：120ms 线性等比过渡，无弹簧形变
+    GlassEnvironment.refreshIfStale(context)
+    if (GlassEnvironment.motionDegraded()) {
+        // 关闭/省电/移除动画：不膨胀变形，直接回中性（与 Compose 一致）
         state.running = false
         state.velocityX = 0f
         state.velocityY = 0f
-        animate().scaleX(targetX).scaleY(targetY)
-            .setDuration(120L).setInterpolator(LinearInterpolator()).start()
+        animate().scaleX(1f).scaleY(1f)
+            .setDuration(120L).setInterpolator(linearInterpolator).start()
         return
     }
     if (state.running) return
     state.running = true
     state.lastFrameNanos = 0L
-    Choreographer.getInstance().postFrameCallback { frameNanos ->
-        stepPressSpring(this, state, frameNanos)
-    }
+    Choreographer.getInstance().postFrameCallback(state.frameCallback)
 }
 
 private fun stepPressSpring(view: View, state: PressSpringState, frameNanos: Long) {
     if (!state.running) return
     // 自由帧率帧门：没到目标间隔跳过，弹簧按真实 dt 推进
     if (!FrameRateManager.tryAcquireFrame(state, frameNanos)) {
-        Choreographer.getInstance().postFrameCallback { nextNanos ->
-            stepPressSpring(view, state, nextNanos)
-        }
+        Choreographer.getInstance().postFrameCallback(state.frameCallback)
         return
     }
     if (!view.isAttachedToWindow) {
@@ -123,13 +129,14 @@ private fun stepPressSpring(view: View, state: PressSpringState, frameNanos: Lon
     state.lastFrameNanos = frameNanos
     val settings = AppSettings.current
     val pressing = state.targetX > 1f || state.targetY > 1f
+    val degraded = GlassEnvironment.motionDegraded(settings)
     val specX = GlassEngine.spring(
         if (pressing) GlassSpringKind.PRESS_IN else GlassSpringKind.PRESS_OUT,
-        settings
+        settings, degraded = degraded
     )
     val specY = GlassEngine.springY(
         if (pressing) GlassSpringKind.PRESS_IN else GlassSpringKind.PRESS_OUT,
-        settings
+        settings, degraded = degraded
     )
     LiquidGlassMath.springStep(
         view.scaleX, state.velocityX, state.targetX,
@@ -156,19 +163,6 @@ private fun stepPressSpring(view: View, state: PressSpringState, frameNanos: Lon
         view.scaleY = state.targetY
         return
     }
-    Choreographer.getInstance().postFrameCallback { nextNanos ->
-        stepPressSpring(view, state, nextNanos)
-    }
+    Choreographer.getInstance().postFrameCallback(state.frameCallback)
 }
 
-/** 省电模式判定（120ms 线性无形变用）。 */
-private fun View.powerSaveEnabled(): Boolean = runCatching {
-    (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)
-        ?.isPowerSaveMode == true
-}.getOrDefault(false)
-
-/** 系统移除动画（动画时长缩放为 0）时走 120ms 线性。 */
-private fun View.reducedMotionEnabled(): Boolean = runCatching {
-    Settings.Global.getFloat(
-        context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
-}.getOrDefault(false)

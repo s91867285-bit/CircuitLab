@@ -11,11 +11,12 @@ import android.speech.SpeechRecognizer
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -63,7 +64,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -709,7 +710,7 @@ fun LabAiChatOverlay(
         }
     }
 
-    val accentInt by AppSettings.accentColors.collectAsState()
+    val accentInt by AppSettings.accentColors.collectAsStateWithLifecycle()
     val accent = Color(accentInt)
     // 画布底距窗口底的高度（底部操作栏 64dp，含可能的导航栏差异）：
     // 静止时实测，键盘动画期间不更新（窗口不缩放时恒定），
@@ -776,11 +777,16 @@ fun LabAiChatOverlay(
                 .graphicsLayer {
                     val p = progress.value
                     alpha = p.coerceIn(0f, 1f)
-                    // 自左下角弹性展开：缩放微过冲 + 上移入场
-                    val scale = 0.82f + 0.18f * p
+                    // 自左下角弹性展开：缩放微过冲 + 上移入场；
+                    // 降级（关闭/省电/移除动画）只淡入淡出，不形变
+                    val degraded =
+                        com.circuitlab.app.ui.glass.GlassEnvironment
+                            .motionDegraded()
+                    val scale = if (degraded) 1f else 0.82f + 0.18f * p
                     scaleX = scale
                     scaleY = scale
-                    translationY = (1f - p) * 28.dp.toPx()
+                    translationY =
+                        if (degraded) 0f else (1f - p) * 28.dp.toPx()
                     transformOrigin = TransformOrigin(0f, 1f)
                 }
                 .clip(shape)
@@ -826,7 +832,17 @@ fun LabAiChatOverlay(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (messages.isNotEmpty()) {
+                    AnimatedVisibility(
+                        visible = messages.isNotEmpty(),
+                        enter = scaleIn(
+                            glassSpring(GlassSpringKind.POP),
+                            initialScale = 0.8f
+                        ) + fadeIn(glassSpring(GlassSpringKind.POP)),
+                        exit = scaleOut(
+                            glassSpring(GlassSpringKind.SETTLE),
+                            targetScale = 0.8f
+                        ) + fadeOut(glassSpring(GlassSpringKind.SETTLE))
+                    ) {
                         GlassIconButton(
                             icon = Icons.Filled.DeleteOutline,
                             contentDescription = "清空对话",
@@ -930,14 +946,7 @@ fun LabAiChatOverlay(
                                     color = LabColors.TextSecondary
                                 )
                                 if (configState is LabAiConfigState.Ready) {
-                                    listOf(
-                                        "这个电路是串联还是并联？为什么？",
-                                        "把电源电压改成 3V",
-                                        "滑片移到最左端",
-                                        "加一个 20Ω 电阻",
-                                        "换成横排排版",
-                                        "撤销上一步"
-                                    ).forEach { suggestion ->
+                                    AiChatSuggestions.forEach { suggestion ->
                                         LabAiChip(suggestion, accent = accent) {
                                             LabAiChatSession.draft = suggestion
                                             sendDraft()
@@ -948,12 +957,26 @@ fun LabAiChatOverlay(
                         }
                     }
                     items(messages, key = { it.id}) { msg ->
-                        LabAiMessageBubble(
-                            msg = msg,
-                            accent = accent,
-                            retryEnabled =!sending,
-                            onRetry = { retry(msg)}
-                        )
+                        Box(
+                            Modifier.animateItem(
+                                fadeInSpec = glassSpring(
+                                    GlassSpringKind.POP
+                                ),
+                                placementSpec = glassSpring(
+                                    GlassSpringKind.POP
+                                ),
+                                fadeOutSpec = glassSpring(
+                                    GlassSpringKind.SETTLE
+                                )
+                            )
+                        ) {
+                            LabAiMessageBubble(
+                                msg = msg,
+                                accent = accent,
+                                retryEnabled =!sending,
+                                onRetry = { retry(msg)}
+                            )
+                        }
                     }
                     if (sending) {
                         item(key = "sending") {
@@ -1022,19 +1045,25 @@ fun LabAiChatOverlay(
                     )
                     // 语音开关：点按开始说话转文字填入输入框，再点停止；
                     // 识别中麦克风呼吸脉动。无识别服务/无权限只提示不闪退。
-                    val micTransition = rememberInfiniteTransition(
-                        label = "micPulse"
-                    )
-                    val micPulseRaw = micTransition.animateFloat(
-                        initialValue = 1f,
-                        targetValue = 1.18f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(450),
-                            repeatMode = RepeatMode.Reverse
-                        ),
-                        label = "micPulseScale"
-                    ).value
-                    val micPulse = if (listening) micPulseRaw else 1f
+                    // 脉动只在录音时跑且过帧门：此前 infiniteTransition
+                    // 面板挂载期间常驻、组合期读值，整个对话窗逐帧
+                    // 重组（未录音也一样）。状态只在 graphicsLayer 读。
+                    val micPulse = remember { Animatable(1f) }
+                    LaunchedEffect(listening) {
+                        if (listening &&
+                            !com.circuitlab.app.ui.glass.GlassEnvironment
+                                .motionDegraded()
+                        ) {
+                            FrameRateManager.gated {
+                                while (true) {
+                                    micPulse.animateTo(1.18f, tween(450))
+                                    micPulse.animateTo(1f, tween(450))
+                                }
+                            }
+                        } else {
+                            micPulse.snapTo(1f)
+                        }
+                    }
                     GlassIconButton(
                         icon = Icons.Filled.Mic,
                         contentDescription = if (listening) {
@@ -1044,8 +1073,8 @@ fun LabAiChatOverlay(
                         containerColor = if (listening) LabColors.Danger else null,
                         sizeDp = 48,
                         modifier = Modifier.graphicsLayer {
-                            scaleX = micPulse
-                            scaleY = micPulse
+                            scaleX = micPulse.value
+                            scaleY = micPulse.value
                         },
                         onClick = { onMicClick() }
                     )
@@ -1219,6 +1248,16 @@ internal const val LAB_AI_SYSTEM_PROMPT: String =
 "搭完整电路时把加元件和 connect 都写全。删除和清空照常发指令，App 直接执行、不再让学生确认。" +
 "不要在回答里声称已经改好（执行结果由 App 确认），不要把指令 JSON 写进正文；" +
 "只是提问、没有要求改动时不要附指令块。"
+
+/** 空状态建议问题静态表（每重组新建列表是纯分配）。 */
+private val AiChatSuggestions = listOf(
+    "这个电路是串联还是并联？为什么？",
+    "把电源电压改成 3V",
+    "滑片移到最左端",
+    "加一个 20Ω 电阻",
+    "换成横排排版",
+    "撤销上一步"
+)
 
 /** 语音常见误识纠正（电路术语），只改无歧义的同音错词。 */
 internal fun correctCircuitTerms(spoken: String): String {

@@ -1,10 +1,12 @@
 package com.circuitlab.app.ui.lab
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
 import com.circuitlab.app.ui.perf.FrameRateManager
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -60,7 +62,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -145,6 +147,7 @@ import com.circuitlab.app.ui.editor.connectionWarning
 import com.circuitlab.app.ui.editor.hasWireBetween
 import com.circuitlab.app.ui.editor.terminalSideName
 import com.circuitlab.app.ui.glass.GlassActionBar
+import com.circuitlab.app.ui.glass.components.rememberGatedFloatAsState
 import com.circuitlab.app.ui.glass.components.GlassCheckbox
 import com.circuitlab.app.ui.glass.components.GlassChip
 import com.circuitlab.app.ui.glass.components.GlassIconButton
@@ -232,6 +235,26 @@ private const val TOOLBOX_MAX_FRACTION = 0.82f
 private val ToolboxSnapFractions = listOf(
     TOOLBOX_MIN_FRACTION, TOOLBOX_HALF_FRACTION, TOOLBOX_MAX_FRACTION
 )
+
+// 静态表顶层化：此前工具箱/详情/速度/读数表头每重组新建列表。
+private val ToolboxCommonTypes = listOf(
+    ComponentType.POWER_SOURCE, ComponentType.SWITCH, ComponentType.RESISTOR,
+    ComponentType.LAMP, ComponentType.RHEOSTAT, ComponentType.AMMETER,
+    ComponentType.VOLTMETER
+)
+private val ToolboxMoreTypes = listOf(
+    ComponentType.MOTOR, ComponentType.LED, ComponentType.BELL,
+    ComponentType.SPDT_SWITCH, ComponentType.BATTERY_PACK,
+    ComponentType.RESISTANCE_BOX
+)
+private val ToolboxGroups = listOf(
+    "常用元件" to ToolboxCommonTypes,
+    "更多元件（九年级常见）" to ToolboxMoreTypes
+)
+private val DetailsTabLabels = listOf("读数", "说明", "运行")
+private val AnimSpeedLabels = listOf("0.5×", "1×", "1.75×")
+private val AnimSpeedValues = listOf(0.5f, 1f, 1.75f)
+private val ReadingsHeadLabels = listOf("电压（V）", "电流（A）", "功率（W）")
 
 /** 工具箱高度持久化 key（与 lab_guide_seen 同一 SharedPreferences）。 */
 private const val TOOLBOX_FRACTION_PREF = "toolbox_height_fraction"
@@ -394,16 +417,30 @@ fun LabScreen(
     var changedSignal by remember { mutableIntStateOf(0) }
     var deletingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var deletingWireIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var canvasRootPos by remember { mutableStateOf(Offset.Zero) }
-    var canvasSizePx by remember { mutableStateOf(IntSize.Zero) }
+    // 画布几何只在回调/落点换算时读：普通持有者而非快照状态，
+    // onGloballyPositioned 写入不触发整页重组（同 canvasCamera）。
+    val canvasGeometry = remember {
+        object {
+            var rootPos = Offset.Zero
+            var sizePx = IntSize.Zero
+        }
+    }
     // 画布相机变换持有者（scale to panPx）：只在工具箱拖放落点换算时读，
     // 不在组合期读取，相机平移/缩放高频回调不触发整页重组。
     val canvasCamera = remember { mutableStateOf(1f to Offset.Zero) }
     var dragHistoryFor by remember { mutableStateOf<String?>(null) }
     // V16 工具箱拖入串线预览：手指画布内坐标（传画布算候选高亮/振动）
     // 与画布回报的候选导线（松手放置时据此串入）；拖动结束清掉。
-    var toolboxDragPoint by remember { mutableStateOf<Offset?>(null) }
-    var toolboxDragCandidate by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    // 拖动点以 State 传画布（画布 snapshotFlow 收集），Lab 组合
+    // 只读 derived 布尔：拖动每 MOVE 不再重组整个 LabScreen。
+    val toolboxDragPointState = remember { mutableStateOf<Offset?>(null) }
+    val toolboxDragging by remember {
+        derivedStateOf { toolboxDragPointState.value != null }
+    }
+    // 候选只在松手放置时读：普通持有者，画布回报不触发重组。
+    val toolboxDragCandidate = remember {
+        object { var value: Pair<String, Boolean>? = null }
+    }
     var lastParamKey by remember { mutableStateOf<String?>(null) }
     var lastParamAt by remember { mutableLongStateOf(0L) }
     var snackText by remember { mutableStateOf<String?>(null) }
@@ -718,11 +755,11 @@ fun LabScreen(
     ): Pair<Float, Float> {
         val px = if (preferredX.isFinite()) preferredX else 0.5f
         val py = if (preferredY.isFinite()) preferredY else 0.5f
-        if (canvasSizePx.width <= 0 || canvasSizePx.height <= 0 || density <= 0f) {
+        if (canvasGeometry.sizePx.width <= 0 || canvasGeometry.sizePx.height <= 0 || density <= 0f) {
             return px.coerceIn(0f, 1f) to py.coerceIn(0f, 1f)
         }
-        val vpW = canvasSizePx.width / density
-        val vpH = canvasSizePx.height / density
+        val vpW = canvasGeometry.sizePx.width / density
+        val vpH = canvasGeometry.sizePx.height / density
         val halfW = 36f
         val halfH = 24f
         val cx = if (halfW * 2f < vpW) {
@@ -998,14 +1035,14 @@ fun LabScreen(
                     // 真透镜：按下透镜扩大、点按弹性弹跳、松手立即
                     // 触发），78×50dp 触控。
                     GlassIconCapsule(
-                        segments = listOf(
+                        segments = remember(topBarCompact) { listOf(
                             GlassIconSegment(
                                 icon = GlassActionIcon.EXIT,
                                 contentDescription = "退出实验室",
                                 label = "退出",
                                 widthDp = if (topBarCompact) 64 else 78
                             )
-                        ),
+                        ) },
                         onSelect = {
                             runCatching { onExit() }
                                 .onFailure {
@@ -1067,9 +1104,9 @@ fun LabScreen(
                 }
                 val diagBadge = diagnosticsBadgeState(diagnosticIssues)
                 val diagColor = diagnosticsSeverityColor(diagBadge.worstSeverity)
-                val accentInt by AppSettings.accentColors.collectAsState()
+                val accentInt by AppSettings.accentColors.collectAsStateWithLifecycle()
                 GlassIconCapsule(
-                    segments = listOf(
+                    segments = remember(canUndo, canRedo, diagBadge, diagnosticsOpen, diagColor, aiChatOpen, accentInt, showMoreMenu) { listOf(
                         GlassIconSegment(
                             icon = GlassActionIcon.UNDO,
                             contentDescription = "撤销",
@@ -1109,7 +1146,7 @@ fun LabScreen(
                             contentDescription = "更多",
                             active = showMoreMenu
                         )
-                    ),
+                    ) },
                     onSelect = { index ->
                         // 松手立即触发（胶囊 performClick），异常只记
                         // CrashLog 不闪退；三个覆盖层互斥打开防叠窗。
@@ -1182,15 +1219,17 @@ fun LabScreen(
                 Modifier.fillMaxWidth().weight(1f)
                     .padding(horizontal = 8.dp)
                     .onGloballyPositioned {
-                        canvasRootPos = it.positionInRoot()
-                        canvasSizePx = it.size
+                        canvasGeometry.rootPos = it.positionInRoot()
+                        canvasGeometry.sizePx = it.size
                     }
             ) {
                 CircuitCanvas(
                     circuit = circuit,
                     solution = solution,
                     positions = positions,
-                    highlightedIds = uncertainIds + diagnosticHighlightIds,
+                    highlightedIds = remember(uncertainIds, diagnosticHighlightIds) {
+                        uncertainIds + diagnosticHighlightIds
+                    },
                     selectedId = selectedId,
                     showValues = showValues,
                     showLabels = showLabels,
@@ -1295,13 +1334,13 @@ fun LabScreen(
                             addComponentAt(type, pos.x, pos.y, wireId, flip)
                         }
                     },
-                    insertPreviewEligible = toolboxDragPoint != null ||
+                    insertPreviewEligible = toolboxDragging ||
                         (placingType != null &&
                             placingType != ComponentType.SPDT_SWITCH &&
                             placingType != ComponentType.WIRE),
-                    externalInsertPoint = toolboxDragPoint,
+                    externalInsertPointState = toolboxDragPointState,
                     onExternalInsertCandidate = { wireId, flip ->
-                        toolboxDragCandidate = wireId?.let { it to flip }
+                        toolboxDragCandidate.value = wireId?.let { it to flip }
                     },
                     onRheostatDrag = { id, value ->
                         if (dragHistoryFor != id) {
@@ -1375,8 +1414,12 @@ fun LabScreen(
                     // 全限定调用：Column→Box 嵌套内 ColumnScope 扩展会抢占重载
                     androidx.compose.animation.AnimatedVisibility(
                         visible = hintState != null,
-                        enter = fadeIn(tween(200)),
-                        exit = fadeOut(tween(300))
+                        enter = scaleIn(
+                            glassSpring(GlassSpringKind.POP), initialScale = 0.92f
+                        ) + fadeIn(glassSpring(GlassSpringKind.POP)),
+                        exit = scaleOut(
+                            glassSpring(GlassSpringKind.SETTLE), targetScale = 0.92f
+                        ) + fadeOut(glassSpring(GlassSpringKind.SETTLE))
                     ) {
                         val shape = RoundedCornerShape(999.dp)
                         Box(
@@ -1404,7 +1447,16 @@ fun LabScreen(
                     val topology = remember(circuit) {
                         DynamicAnalyzer.classifyTopology(circuit)
                     }
-                    if (topology.kind != CircuitTopology.NONE) {
+                    AnimatedVisibility(
+                        visible = topology.kind != CircuitTopology.NONE,
+                        enter = scaleIn(
+                            glassSpring(GlassSpringKind.POP), initialScale = 0.92f
+                        ) + fadeIn(glassSpring(GlassSpringKind.POP)),
+                        exit = scaleOut(
+                            glassSpring(GlassSpringKind.SETTLE), targetScale = 0.92f
+                        ) + fadeOut(glassSpring(GlassSpringKind.SETTLE)),
+                        modifier = Modifier.align(Alignment.TopStart)
+                    ) {
                         val topoColor = when (topology.kind) {
                             CircuitTopology.SERIES -> LabColors.Primary
                             CircuitTopology.PARALLEL -> LabColors.Secondary
@@ -1415,8 +1467,7 @@ fun LabScreen(
                             .joinToString("；") { it.joinToString("、") }
                         val shape = RoundedCornerShape(999.dp)
                         Row(
-                            Modifier.align(Alignment.TopStart)
-                                .padding(start = 10.dp, top = 50.dp)
+                            Modifier.padding(start = 10.dp, top = 50.dp)
                                 .widthIn(max = 210.dp)
                                 .clip(shape)
                                 .background(
@@ -1448,7 +1499,7 @@ fun LabScreen(
                 // 扩大、松手缩回、点按弹性弹跳、松手立即触发），
                 // 每段 44×50dp；网格开启时段高亮。
                 GlassIconCapsule(
-                    segments = listOf(
+                    segments = remember(showGrid) { listOf(
                         GlassIconSegment(
                             icon = GlassActionIcon.FIT,
                             contentDescription = "显示完整电路"
@@ -1458,7 +1509,7 @@ fun LabScreen(
                             contentDescription = "网格",
                             active = showGrid
                         )
-                    ),
+                    ) },
                     onSelect = { index ->
                         runCatching {
                             if (index == 0) fitSignal++ else showGrid = !showGrid
@@ -1501,7 +1552,7 @@ fun LabScreen(
             // 主胶囊 92dp 预留由 MainActivity 外层统一处理，此处不重复。
             // 抽屉打开时近不透明玻璃抽屉贴底完整覆盖本栏（见下方覆盖层），
             // 本栏不透出、不可点，无幽灵图标。
-            val labBarSegments = buildList {
+            val labBarSegments = remember(sheet, wiringMode, animRunning) { buildList {
                 add(
                     GlassActionSegment(
                         label = "工具箱", icon = GlassActionIcon.TOOLBOX,
@@ -1547,7 +1598,7 @@ fun LabScreen(
                         active = sheet == LabSheet.DETAILS
                     )
                 )
-            }
+            } }
             Box(
                 Modifier.fillMaxWidth().height(64.dp)
                     .padding(horizontal = 12.dp, vertical = 4.dp)
@@ -1714,12 +1765,12 @@ fun LabScreen(
                             }
                         },
                         onDropType = { type, rootPos ->
-                            val inCanvas = canvasSizePx.width > 0 &&
-                                canvasSizePx.height > 0 &&
-                                rootPos.x >= canvasRootPos.x &&
-                                rootPos.x <= canvasRootPos.x + canvasSizePx.width &&
-                                rootPos.y >= canvasRootPos.y &&
-                                rootPos.y <= canvasRootPos.y + canvasSizePx.height
+                            val inCanvas = canvasGeometry.sizePx.width > 0 &&
+                                canvasGeometry.sizePx.height > 0 &&
+                                rootPos.x >= canvasGeometry.rootPos.x &&
+                                rootPos.x <= canvasGeometry.rootPos.x + canvasGeometry.sizePx.width &&
+                                rootPos.y >= canvasGeometry.rootPos.y &&
+                                rootPos.y <= canvasGeometry.rootPos.y + canvasGeometry.sizePx.height
                             if (inCanvas) {
                                 // 手指根坐标 -> 画布内屏幕坐标 -> 经相机逆变换
                                 // （scale/pan）到归一化世界坐标；漏掉相机时
@@ -1727,16 +1778,16 @@ fun LabScreen(
                                 val (camScale, camPan) = canvasCamera.value
                                 val normalized = CanvasCoordinates.screenToNormalized(
                                     CanvasVec(
-                                        rootPos.x - canvasRootPos.x,
-                                        rootPos.y - canvasRootPos.y
+                                        rootPos.x - canvasGeometry.rootPos.x,
+                                        rootPos.y - canvasGeometry.rootPos.y
                                     ),
-                                    canvasSizePx.width.toFloat(),
-                                    canvasSizePx.height.toFloat(),
+                                    canvasGeometry.sizePx.width.toFloat(),
+                                    canvasGeometry.sizePx.height.toFloat(),
                                     camScale,
                                     CanvasVec(camPan.x, camPan.y)
                                 )
                                 // V16：拖动中预览候选的导线（24dp 内）则串入
-                                val candidate = toolboxDragCandidate
+                                val candidate = toolboxDragCandidate.value
                                 addComponentAt(
                                     type, normalized.x, normalized.y,
                                     insertWireId = candidate?.first,
@@ -1753,20 +1804,20 @@ fun LabScreen(
                             // 24dp 边距）时把画布内坐标传画布算候选；
                             // 其余情况清预览（单刀双掷不串入）。
                             val margin = 24f * density
-                            toolboxDragPoint = if (rootPos != null &&
+                            toolboxDragPointState.value = if (rootPos != null &&
                                 type != ComponentType.SPDT_SWITCH &&
                                 type != ComponentType.WIRE &&
-                                canvasSizePx.width > 0 && canvasSizePx.height > 0 &&
-                                rootPos.x >= canvasRootPos.x - margin &&
-                                rootPos.x <= canvasRootPos.x + canvasSizePx.width + margin &&
-                                rootPos.y >= canvasRootPos.y - margin &&
-                                rootPos.y <= canvasRootPos.y + canvasSizePx.height + margin
+                                canvasGeometry.sizePx.width > 0 && canvasGeometry.sizePx.height > 0 &&
+                                rootPos.x >= canvasGeometry.rootPos.x - margin &&
+                                rootPos.x <= canvasGeometry.rootPos.x + canvasGeometry.sizePx.width + margin &&
+                                rootPos.y >= canvasGeometry.rootPos.y - margin &&
+                                rootPos.y <= canvasGeometry.rootPos.y + canvasGeometry.sizePx.height + margin
                             ) {
-                                rootPos - canvasRootPos
+                                rootPos - canvasGeometry.rootPos
                             } else {
                                 null
                             }
-                            if (toolboxDragPoint == null) toolboxDragCandidate = null
+                            if (toolboxDragPointState.value == null) toolboxDragCandidate.value = null
                         }
                     )
                     LabSheet.PARAM -> {
@@ -1937,7 +1988,9 @@ fun LabScreen(
             enter = slideInVertically(
                 glassSpring(GlassSpringKind.POP)
             ) { it / 2 } + fadeIn(tween(180)),
-            exit = fadeOut(tween(200)),
+            exit = slideOutVertically(
+                glassSpring(GlassSpringKind.SETTLE)
+            ) { it / 2 } + fadeOut(glassSpring(GlassSpringKind.SETTLE)),
             modifier = Modifier.align(Alignment.BottomCenter)
                 .padding(horizontal = 16.dp, vertical = 68.dp)
         ) {
@@ -1978,7 +2031,8 @@ fun LabScreen(
         AnimatedVisibility(
             visible = showMoreMenu,
             enter = fadeIn(tween(140)),
-            exit = fadeOut(tween(160))
+            // 退出与菜单缩回同弹簧时长，不再 160ms 截断长出收回
+            exit = fadeOut(glassSpring(GlassSpringKind.SETTLE))
         ) {
             Box(
                 Modifier.fillMaxSize()
@@ -2545,20 +2599,7 @@ private fun ToolboxContent(
         )
         WiringToolRow(active = wiringMode) { onPickType(ComponentType.WIRE) }
         // 元件分两组（工具箱可滚动，元件增多不挤压画布）：常用 + 九年级常见
-        val commonTypes = listOf(
-            ComponentType.POWER_SOURCE, ComponentType.SWITCH, ComponentType.RESISTOR,
-            ComponentType.LAMP, ComponentType.RHEOSTAT, ComponentType.AMMETER,
-            ComponentType.VOLTMETER
-        )
-        val moreTypes = listOf(
-            ComponentType.MOTOR, ComponentType.LED, ComponentType.BELL,
-            ComponentType.SPDT_SWITCH, ComponentType.BATTERY_PACK,
-            ComponentType.RESISTANCE_BOX
-        )
-        for ((groupTitle, groupTypes) in listOf(
-            "常用元件" to commonTypes,
-            "更多元件（九年级常见）" to moreTypes
-        )) {
+        for ((groupTitle, groupTypes) in ToolboxGroups) {
             Text(
                 groupTitle,
                 color = LabColors.TextTertiary,
@@ -2591,7 +2632,7 @@ private fun ToolboxContent(
 /** 工具箱「工具」行：连线模式开关（点选进/出连线模式，不拖放）。 */
 @Composable
 private fun WiringToolRow(active: Boolean, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(Tokens.Radius.md)
+    val shape = remember { RoundedCornerShape(Tokens.Radius.md) }
     val accent = typeAccent(ComponentType.WIRE)
     Row(
         Modifier.fillMaxWidth().heightIn(min = 64.dp)
@@ -2700,7 +2741,7 @@ private fun DetailsContent(
             }
             Spacer(Modifier.height(10.dp))
             SegmentedRow(
-                labels = listOf("读数", "说明", "运行"),
+                labels = DetailsTabLabels,
                 selected = tab,
                 onSelect = onTab,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
@@ -2761,14 +2802,14 @@ private fun DetailsContent(
                             )
                             Spacer(Modifier.height(6.dp))
                             SegmentedRow(
-                                labels = listOf("0.5×", "1×", "1.75×"),
+                                labels = AnimSpeedLabels,
                                 selected = when (animSpeed) {
                                     0.5f -> 0
                                     1.75f -> 2
                                     else -> 1
                                 },
                                 onSelect = { i ->
-                                    onSpeed(listOf(0.5f, 1f, 1.75f)[i.coerceIn(0, 2)])
+                                    onSpeed(AnimSpeedValues[i.coerceIn(0, 2)])
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -2873,7 +2914,7 @@ private fun ReadingsTable(
                         softWrap = false,
                         modifier = Modifier.weight(1.7f)
                     )
-                    for (head in listOf("电压（V）", "电流（A）", "功率（W）")) {
+                    for (head in ReadingsHeadLabels) {
                         Text(
                             head,
                             color = LabColors.TextTertiary,
@@ -3215,13 +3256,13 @@ private fun LabOverflowMenu(
                 modifier = Modifier.width(40.dp)
             )
             SegmentedRow(
-                labels = listOf("0.5×", "1×", "1.75×"),
+                labels = AnimSpeedLabels,
                 selected = when (animSpeed) {
                     0.5f -> 0
                     1.75f -> 2
                     else -> 1
                 },
-                onSelect = { i -> onSpeed(listOf(0.5f, 1f, 1.75f)[i.coerceIn(0, 2)]) },
+                onSelect = { i -> onSpeed(AnimSpeedValues[i.coerceIn(0, 2)]) },
                 modifier = Modifier.weight(1f)
             )
         }
@@ -3482,12 +3523,26 @@ private fun CoachMarkOverlay(
                 .size(width = def.ringWidthDp.dp, height = def.ringHeightDp.dp)
                 .border(2.dp, Tokens.Colors.Selected, RoundedCornerShape(Tokens.Radius.md))
         )
+        AnimatedContent(
+            targetState = step,
+            transitionSpec = {
+                val dir = if (targetState > initialState) 1 else -1
+                (slideInVertically(glassSpring(GlassSpringKind.POP)) {
+                    dir * it / 6
+                } + fadeIn(glassSpring(GlassSpringKind.POP))) togetherWith
+                    (slideOutVertically(glassSpring(GlassSpringKind.SETTLE)) {
+                        -dir * it / 8
+                    } + fadeOut(glassSpring(GlassSpringKind.SETTLE)))
+            },
+            label = "coachStep",
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) { shownStep ->
+        val shownDef = COACH_STEPS[shownStep]
         Column(
-            Modifier.align(Alignment.BottomCenter)
+            Modifier
                 .fillMaxWidth().padding(horizontal = 20.dp, vertical = 76.dp)
                 .clip(RoundedCornerShape(Tokens.Radius.lg))
-                .background(Tokens.Colors.CardSurface)
-                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(Tokens.Radius.lg))
+                .glassSurface(role = GlassRole.DIALOG, cornerRadiusDp = 28f)
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -3496,7 +3551,7 @@ private fun CoachMarkOverlay(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    def.title,
+                    shownDef.title,
                     style = MaterialTheme.typography.titleMedium,
                     color = LabColors.TextPrimary,
                     fontWeight = FontWeight.Bold,
@@ -3505,7 +3560,7 @@ private fun CoachMarkOverlay(
                 LabChip("跳过") { onSkip() }
             }
             Text(
-                def.body,
+                shownDef.body,
                 color = LabColors.TextSecondary,
                 style = MaterialTheme.typography.bodyMedium
             )
@@ -3530,6 +3585,7 @@ private fun CoachMarkOverlay(
                     onNext()
                 }
             }
+        }
         }
     }
 }
@@ -4286,11 +4342,17 @@ private fun LabSlider(
     val latestOnValueChange by androidx.compose.runtime.rememberUpdatedState(onValueChange)
     // 按压态驱动拇指弹簧放大（Material You 手感）；只重组本 Canvas
     var pressed by remember { mutableStateOf(false) }
-    val thumbScale by animateFloatAsState(
+    // 过帧门且只在 Canvas 绘制期读：按压弹簧逐帧不重组滑杆。
+    val thumbScaleState = rememberGatedFloatAsState(
         targetValue = if (pressed) 28f / 24f else 1f,
-        animationSpec = glassSpring(GlassSpringKind.PRESS_IN),
-        label = "labSliderThumb"
+        animationSpec = glassSpring(
+            if (pressed) GlassSpringKind.PRESS_IN
+            else GlassSpringKind.PRESS_OUT
+        )
     )
+    val lensOut = remember { FloatArray(2) }
+    val sliderMaterial =
+        com.circuitlab.app.ui.glass.components.rememberGlassMaterial()
     Canvas(
         modifier.pointerInput(Unit) {
             val thumbR = 12.dp.toPx()
@@ -4319,6 +4381,7 @@ private fun LabSlider(
             }
         }
     ) {
+        val thumbScale = thumbScaleState.value
         val thumbR = 12.dp.toPx() * thumbScale // 拇指直径 24dp，按住弹簧放大
         val trackH = 6.dp.toPx()  // 轨道 6dp 全圆
         val cy = size.height / 2f
@@ -4355,14 +4418,20 @@ private fun LabSlider(
             }
         }
         // 宽透镜拇指：按下打开成宽透镜（引擎形态），轨道在透镜下弯折
-        val pressFraction = ((thumbScale - 1f) / (28f / 24f - 1f)).coerceIn(0f, 1f)
-        val lensOut = FloatArray(2)
-        GlassMorphMath.sliderThumbLens(pressFraction, 0f, out = lensOut)
+        val pressFraction = if (sliderMaterial.reducedMotion) 0f
+            else ((thumbScale - 1f) / (28f / 24f - 1f)).coerceIn(0f, 1f)
+        GlassMorphMath.sliderThumbLens(
+            pressFraction, 0f,
+            openScale = 1f + 0.72f * sliderMaterial.simulationStrength,
+            out = lensOut
+        )
         val lensW = thumbR * 2f * lensOut[0]
         val lensH = thumbR * 2f * lensOut[1]
-        if (thumbScale > 1.01f) {
+        if (!sliderMaterial.flat && thumbScale > 1.01f) {
             drawRoundRect(
-                Tokens.Colors.Selected.copy(alpha = 0.22f),
+                Tokens.Colors.Selected.copy(
+                    alpha = 0.22f * sliderMaterial.simulationStrength
+                ),
                 Offset(thumbX - lensW / 2f - 6.dp.toPx(), cy - lensH / 2f - 6.dp.toPx()),
                 Size(lensW + 12.dp.toPx(), lensH + 12.dp.toPx()),
                 CornerRadius(lensH / 2f, lensH / 2f)
@@ -4403,8 +4472,14 @@ private fun ToolItem(
     onDragAtRoot: (Offset?) -> Unit = {}
 ) {
     val density = LocalDensity.current
-    var rootTopLeft by remember { mutableStateOf(Offset.Zero) }
-    var itemSize by remember { mutableStateOf(IntSize.Zero) }
+    // 几何只在拖动回调/graphicsLayer 读：普通持有者，工具箱
+    // 滚动时 onGloballyPositioned 写入不触发每项重组。
+    val itemGeometry = remember {
+        object {
+            var rootTopLeft = Offset.Zero
+            var itemSize = IntSize.Zero
+        }
+    }
     // 抓取点在元件项内的偏移：拖动幽灵中心对准手指、落点按手指位置算，
     // 修复前按项中心落点，抓边缘时落点偏离手指达半个项宽。
     var grabOffset by remember { mutableStateOf(Offset.Zero) }
@@ -4423,20 +4498,24 @@ private fun ToolItem(
     Column(
         modifier
             .onGloballyPositioned {
-                rootTopLeft = it.positionInRoot()
-                itemSize = it.size
+                itemGeometry.rootTopLeft = it.positionInRoot()
+                itemGeometry.itemSize = it.size
             }
             .graphicsLayer {
                 // 幽灵中心对准手指：平移 = 手指位移 + 抓取偏移 - 项中心偏移
-                val centerOffset = Offset(itemSize.width / 2f, itemSize.height / 2f)
+                val centerOffset = Offset(itemGeometry.itemSize.width / 2f, itemGeometry.itemSize.height / 2f)
                 translationX = if (dragging) {
                     dragTotal.x + grabOffset.x - centerOffset.x
                 } else 0f
                 translationY = if (dragging) {
                     dragTotal.y + grabOffset.y - centerOffset.y
                 } else 0f
-                val s = if (dragging) {
+                val s = if (dragging &&
+                    !com.circuitlab.app.ui.glass.GlassEnvironment
+                        .motionDegraded()) {
                     1.08f
+                } else if (dragging) {
+                    1f
                 } else {
 GlassMorphMath.swellScale(toolPressFraction.value, chipPressScale)
                 }
@@ -4468,11 +4547,11 @@ GlassMorphMath.swellScale(toolPressFraction.value, chipPressScale)
                             dragging = true
                             dragTotal = Offset.Zero
                             grabOffset = offset
-                            runCatching { onDragAtRoot(rootTopLeft + offset) }
+                            runCatching { onDragAtRoot(itemGeometry.rootTopLeft + offset) }
                         },
                         onDragEnd = {
                             val total = dragTotal
-                            val fingerRoot = rootTopLeft + grabOffset + total
+                            val fingerRoot = itemGeometry.rootTopLeft + grabOffset + total
                             dragging = false
                             dragTotal = Offset.Zero
                             val threshold = with(density) { 36.dp.toPx() }
@@ -4492,7 +4571,7 @@ GlassMorphMath.swellScale(toolPressFraction.value, chipPressScale)
                             change.consume()
                             dragTotal += dragAmount
                             runCatching {
-                                onDragAtRoot(rootTopLeft + grabOffset + dragTotal)
+                                onDragAtRoot(itemGeometry.rootTopLeft + grabOffset + dragTotal)
                             }
                         }
                     )

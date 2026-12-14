@@ -1,7 +1,13 @@
 package com.circuitlab.app.ui.records
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import com.circuitlab.app.ai.AiTextCleaner
 import com.circuitlab.app.ui.perf.FrameRateManager
 import androidx.compose.runtime.LaunchedEffect
@@ -16,6 +22,8 @@ import com.circuitlab.app.ui.glass.components.GlassChip
 import com.circuitlab.app.ui.glass.components.GlassSearchField
 import com.circuitlab.app.ui.glass.components.GlassTabs
 import com.circuitlab.app.ui.glass.components.liquidPress
+import com.circuitlab.app.ui.glass.components.rememberGlassPressFraction
+import com.circuitlab.app.ui.glass.components.glassSurface
 import com.circuitlab.app.ui.glass.engine.GlassRole
 import com.circuitlab.app.ui.glass.engine.GlassSpringKind
 import androidx.compose.foundation.layout.Arrangement
@@ -115,10 +123,11 @@ fun RecordsScreen(
         }
     }
     var reviewing by remember { mutableStateOf<ProblemEntity?>(null) }
+    var reviewClosing by remember { mutableStateOf(false) }
     val accent = rememberAccentColor()
     // 侧滑/系统返回：回看详情先回列表，列表回一级（onBack），不退出 App。
     // 仅对应状态 enabled；与 MainActivity 全局拦截以本页优先（注册更晚）。
-    BackHandler(enabled = reviewing != null) { reviewing = null }
+    BackHandler(enabled = reviewing != null) { reviewClosing = true }
     BackHandler(enabled = reviewing == null && onBack != null) {
         runCatching { onBack?.invoke() }
     }
@@ -126,11 +135,15 @@ fun RecordsScreen(
     val current = reviewing
     if (current != null) {
         // 详情二级页：统一弹性转场入场（与实验室/设置二级页同参数）
-        ElasticSecondaryEnter(pageKey = current.id, direction = 1) {
+        ElasticSecondaryEnter(
+            pageKey = current.id, direction = 1,
+            closing = reviewClosing,
+            onExitFinished = { reviewing = null; reviewClosing = false }
+        ) {
             ProblemReview(
                 problem = current,
                 modifier = modifier,
-                onBack = { reviewing = null },
+                onBack = { reviewClosing = true },
                 onToggleFavorite = { runCatching { onToggleFavorite(current) } }
             )
         }
@@ -166,7 +179,20 @@ fun RecordsScreen(
             placeholder = "搜索题目或知识点"
         )
 
-        when (tab) {
+        AnimatedContent(
+            targetState = tab,
+            transitionSpec = {
+                val dir = if (targetState > initialState) 1 else -1
+                (slideInHorizontally(glassSpring(GlassSpringKind.PAGE_ENTER)) {
+                    dir * it / 6
+                } + fadeIn(glassSpring(GlassSpringKind.PAGE_ENTER))) togetherWith
+                    (slideOutHorizontally(glassSpring(GlassSpringKind.PAGE_EXIT)) {
+                        -dir * it / 8
+                    } + fadeOut(glassSpring(GlassSpringKind.PAGE_EXIT)))
+            },
+            label = "recordsTab"
+        ) { shownTab ->
+        when (shownTab) {
             0 -> ProblemList(
                 problems = shownHistory,
                 emptyTitle = if (query.isNotBlank()) "无匹配题目" else "尚无历史题目",
@@ -227,7 +253,11 @@ fun RecordsScreen(
                             contentType = { _, _ -> "study" }
                         ) { _, record ->
                             GlassCard(
-                                Modifier.fillMaxWidth(),
+                                Modifier.fillMaxWidth().animateItem(
+                                    fadeInSpec = glassSpring(GlassSpringKind.POP),
+                                    fadeOutSpec = glassSpring(GlassSpringKind.SETTLE),
+                                    placementSpec = glassSpring(GlassSpringKind.POP)
+                                ),
                                 onClick = { runCatching { onStudyRecordClick(record) } }
                             ) {
                                 Column {
@@ -244,6 +274,7 @@ fun RecordsScreen(
                     }
                 }
             }
+        }
         }
         }
     }
@@ -277,7 +308,11 @@ private fun ProblemList(
             contentType = { _, _ -> "problem" }
         ) { _, problem ->
             GlassCard(
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth().animateItem(
+                    fadeInSpec = glassSpring(GlassSpringKind.POP),
+                    fadeOutSpec = glassSpring(GlassSpringKind.SETTLE),
+                    placementSpec = glassSpring(GlassSpringKind.POP)
+                ),
                 onClick = { runCatching { onClick(problem) } }
             ) {
                 Column {
@@ -361,12 +396,17 @@ private fun ProblemReview(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             val backPress = remember { MutableInteractionSource() }
+            val backFraction = rememberGlassPressFraction(
+                backPress, GlassRole.BUTTON
+            )
             Box(
                 Modifier.heightIn(min = Tokens.Touch.comfortable).widthIn(min = 104.dp).zIndex(2f)
                     .liquidPress(backPress, GlassRole.BUTTON)
                     .clip(RoundedCornerShape(Tokens.Radius.pill))
-                    .background(Tokens.Colors.SurfaceVariant)
-                    .border(1.dp, Tokens.Colors.Outline, RoundedCornerShape(Tokens.Radius.pill))
+                    .glassSurface(
+                        role = GlassRole.BUTTON, cornerRadiusDp = 999f,
+                        pressFraction = { backFraction.value }
+                    )
                     .clickable(interactionSource = backPress, indication = null, role = Role.Button) { runCatching { onBack() } }
                     .semantics { contentDescription = "返回列表" }
                     .padding(horizontal = 12.dp),
@@ -450,14 +490,22 @@ private fun formatTime(millis: Long): String =
  * （进入阻尼 0.78 微过冲）；进度只在绘制期读，逐帧不重组内容。
  */
 @Composable
-private fun ElasticSecondaryEnter(pageKey: Long, direction: Int, content: @Composable () -> Unit) {
+private fun ElasticSecondaryEnter(
+    pageKey: Long,
+    direction: Int,
+    closing: Boolean = false,
+    onExitFinished: (() -> Unit)? = null,
+    content: @Composable () -> Unit
+) {
     val progress = remember(pageKey) { Animatable(0f) }
-    LaunchedEffect(pageKey) {
+    LaunchedEffect(pageKey, closing) {
         FrameRateManager.gated {
-            progress.animateTo(
-                1f,
-                glassSpring(GlassSpringKind.PAGE_ENTER)
-            )
+            if (closing) {
+                progress.animateTo(0f, glassSpring(GlassSpringKind.PAGE_EXIT))
+                onExitFinished?.invoke()
+            } else {
+                progress.animateTo(1f, glassSpring(GlassSpringKind.PAGE_ENTER))
+            }
         }
     }
     val dir = if (direction < 0) -1 else 1

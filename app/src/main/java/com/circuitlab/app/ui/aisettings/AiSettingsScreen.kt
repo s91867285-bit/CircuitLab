@@ -3,6 +3,11 @@ package com.circuitlab.app.ui.aisettings
 import android.content.Intent
 import android.util.Log
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,6 +21,8 @@ import com.circuitlab.app.ui.glass.components.GlassSlideToConfirm
 import com.circuitlab.app.ui.glass.components.GlassTextInput
 import com.circuitlab.app.ui.glass.components.GlassToast
 import com.circuitlab.app.ui.glass.components.liquidPress
+import com.circuitlab.app.ui.glass.components.rememberGlassPressFraction
+import com.circuitlab.app.ui.glass.components.glassSurface
 import com.circuitlab.app.ui.glass.engine.GlassRole
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -87,7 +94,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.circuitlab.app.ui.glass.components.glassSpring
 import com.circuitlab.app.ui.glass.components.liquidClickable
+import com.circuitlab.app.ui.glass.engine.GlassSpringKind
 
 /**
  * AI 设置页（Compose 版，照搬英语助手 AiSettingsActivity 逻辑）：
@@ -463,12 +472,17 @@ private fun AiSettingsForm(
         if (onBack != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val backPress = remember { MutableInteractionSource() }
+                val backFraction = rememberGlassPressFraction(
+                    backPress, GlassRole.BUTTON
+                )
                 Box(
                     Modifier.heightIn(min = 52.dp).widthIn(min = 88.dp)
                         .liquidPress(backPress, GlassRole.BUTTON)
                         .clip(RoundedCornerShape(Tokens.Radius.pill))
-                        .background(Tokens.Colors.SurfaceVariant)
-                        .border(1.dp, Tokens.Colors.Outline, RoundedCornerShape(Tokens.Radius.pill))
+                        .glassSurface(
+                            role = GlassRole.BUTTON, cornerRadiusDp = 999f,
+                            pressFraction = { backFraction.value }
+                        )
                         .clickable(interactionSource = backPress, indication = null, role = Role.Button) { onBack() }
                         .semantics { contentDescription = "返回" }
                         .padding(horizontal = 14.dp),
@@ -678,14 +692,26 @@ private fun AiSettingsForm(
                 modifier = Modifier.weight(1f)
             )
         }
-        if (dirty) {
+        AnimatedVisibility(
+            visible = dirty,
+            enter = expandVertically(glassSpring(GlassSpringKind.POP)) +
+                fadeIn(glassSpring(GlassSpringKind.POP)),
+            exit = shrinkVertically(glassSpring(GlassSpringKind.SETTLE)) +
+                fadeOut(glassSpring(GlassSpringKind.SETTLE))
+        ) {
             Text(
                 "有未保存的修改",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.tertiary
             )
         }
-        if (resultMessage.isNotBlank()) {
+        AnimatedVisibility(
+            visible = resultMessage.isNotBlank(),
+            enter = expandVertically(glassSpring(GlassSpringKind.POP)) +
+                fadeIn(glassSpring(GlassSpringKind.POP)),
+            exit = shrinkVertically(glassSpring(GlassSpringKind.SETTLE)) +
+                fadeOut(glassSpring(GlassSpringKind.SETTLE))
+        ) {
             GlassCard(Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(

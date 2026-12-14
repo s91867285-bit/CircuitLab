@@ -90,6 +90,7 @@ class LiquidGlassRefraction(private val density: Float) {
         } catch (t: Throwable) {
             // AGSL 编译失败（厂商驱动差异等）：置位后调用方降档。
             shaderFailed = true
+            GlassEnvironment.markShaderFailed()
             null
         }
     }
@@ -113,16 +114,20 @@ class LiquidGlassRefraction(private val density: Float) {
         params: GlassDrawParams,
         backdrop: Bitmap,
         backdropOffsetPx: Float,
-        backdropOffsetYPx: Float = backdropOffsetPx
+        backdropOffsetYPx: Float = backdropOffsetPx,
+        // 背景位图相对视图坐标的缩放（程序化渐变半分辨率时 0.5，
+        // 真采样 1）：采样坐标先加余量再乘缩放，映射不变。
+        backdropScale: Float = 1f
     ): Boolean {
         if (Build.VERSION.SDK_INT < 33) return false
         val runtimeShader = shaderOrNull() ?: return false
         if (backdrop.isRecycled || backdrop.width == 0 || backdrop.height == 0) return false
         return try {
-            bindAndDraw(runtimeShader, canvas, rect, cornerRadius, alpha, params, backdrop, backdropOffsetPx, backdropOffsetYPx)
+            bindAndDraw(runtimeShader, canvas, rect, cornerRadius, alpha, params, backdrop, backdropOffsetPx, backdropOffsetYPx, backdropScale)
             true
         } catch (t: Throwable) {
             shaderFailed = true
+            GlassEnvironment.markShaderFailed()
             false
         }
     }
@@ -137,7 +142,8 @@ class LiquidGlassRefraction(private val density: Float) {
         params: GlassDrawParams,
         backdrop: Bitmap,
         backdropOffsetPx: Float,
-        backdropOffsetYPx: Float
+        backdropOffsetYPx: Float,
+        backdropScale: Float
     ) {
         if (boundBitmap !== backdrop) {
             // BitmapShader CLAMP：采样点弯出位图边缘时钳到边像素不露黑。
@@ -168,6 +174,7 @@ class LiquidGlassRefraction(private val density: Float) {
         runtimeShader.setFloatUniform("backdropOffset", backdropOffsetPx, backdropOffsetYPx)
         runtimeShader.setFloatUniform(
             "backdropSize", backdrop.width.toFloat(), backdrop.height.toFloat())
+        runtimeShader.setFloatUniform("backdropScale", backdropScale)
         paint.shader = runtimeShader
         canvas.drawRoundRect(rect, cornerRadius, cornerRadius, paint)
         paint.shader = null
@@ -203,6 +210,7 @@ class LiquidGlassRefraction(private val density: Float) {
             uniform float alphaScale;
             uniform float2 backdropOffset;
             uniform float2 backdropSize;
+            uniform float backdropScale;
 
             float sdRoundBox(float2 p, float2 b, float r) {
                 float2 q = abs(p) - b + r;
@@ -210,7 +218,8 @@ class LiquidGlassRefraction(private val density: Float) {
             }
 
             half4 sampleBackdrop(float2 coord) {
-                float2 c = clamp(coord + backdropOffset, float2(0.5), backdropSize - 0.5);
+                float2 c = clamp((coord + backdropOffset) * backdropScale,
+                    float2(0.5), backdropSize - 0.5);
                 return backdrop.eval(c);
             }
 

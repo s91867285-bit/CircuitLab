@@ -1,7 +1,6 @@
 package com.circuitlab.app.ui.common
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -33,12 +32,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -56,6 +57,7 @@ import com.circuitlab.app.ui.glass.components.GlassSwitch
 import com.circuitlab.app.ui.glass.components.glassPressScale
 import com.circuitlab.app.ui.glass.components.glassSurface
 import com.circuitlab.app.ui.glass.components.liquidPress
+import com.circuitlab.app.ui.glass.components.rememberGatedFloatAsState
 import com.circuitlab.app.ui.glass.components.rememberGlassPressFraction
 import com.circuitlab.app.ui.glass.engine.GlassMorphMath
 import com.circuitlab.app.ui.glass.engine.GlassRole
@@ -63,8 +65,6 @@ import com.circuitlab.app.ui.glass.engine.GlassSpringKind
 import com.circuitlab.app.ui.theme.LabColors
 import com.circuitlab.app.ui.theme.LabTextFormat
 import com.circuitlab.app.ui.theme.Tokens
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import com.circuitlab.app.ui.glass.components.glassSpring
 
 // 静态复用：GlassCard 在列表里每项一个、重组频繁，
@@ -79,9 +79,10 @@ private val CardShape = RoundedCornerShape(Tokens.Radius.lg)
  */
 @Composable
 fun rememberAccentColor(): Color {
-    val accentInt by remember {
-        AppSettings.settings.map { it.accentColor }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = AppSettings.current.accentColor)
+    // 直接订 AppSettings 已维护的 accentColors 子集流：此前每个
+    // 调用方各建一条 map+distinct 流（全仓几十条），现共用一份。
+    val accentInt by AppSettings.accentColors
+        .collectAsStateWithLifecycle(initialValue = AppSettings.current.accentColor)
     return Color(accentInt)
 }
 
@@ -96,9 +97,19 @@ fun GlassCard(
     content: @Composable () -> Unit
 ) {
     val pressSource = remember { MutableInteractionSource() }
-    val fraction = rememberGlassPressFraction(pressSource, GlassRole.CARD)
-    var m = modifier
-        .glassPressScale(fraction, GlassRole.CARD)
+    // 不可点击卡片不挂按压动画/订阅（列表里大量静态卡）：
+    // 静止零状态与按压进度 0 等价，视觉不变。
+    val fraction: State<Float> = if (onClick != null) {
+        rememberGlassPressFraction(pressSource, GlassRole.CARD)
+    } else {
+        remember { mutableFloatStateOf(0f) }
+    }
+    var m = if (onClick != null) {
+        modifier.glassPressScale(fraction, GlassRole.CARD)
+    } else {
+        modifier
+    }
+    m = m
         .clip(CardShape)
         .glassSurface(
             role = GlassRole.CARD,
@@ -235,10 +246,9 @@ fun ExpandableSection(
                 }
                 Spacer(Modifier.width(Tokens.Spacing.sm))
                 // FlClash 式：箭头随展开弹簧旋转 90°，文案不变
-                val chevronTurn by animateFloatAsState(
+                val chevronTurn = rememberGatedFloatAsState(
                     targetValue = if (expanded) 90f else 0f,
-                    animationSpec = glassSpring(GlassSpringKind.POP),
-                    label = "expandChevron"
+                    animationSpec = glassSpring(GlassSpringKind.POP)
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -253,7 +263,7 @@ fun ExpandableSection(
                         style = Tokens.Type.title,
                         color = accent ?: LabColors.Secondary,
                         maxLines = 1,
-                        modifier = Modifier.rotate(chevronTurn)
+                        modifier = Modifier.graphicsLayer { rotationZ = chevronTurn.value }
                     )
                 }
             }
@@ -307,7 +317,10 @@ fun EntryRow(
             Spacer(Modifier.width(Tokens.Spacing.sm))
             Box(
                 Modifier.size(34.dp).clip(CircleShape)
-                    .background(Tokens.Colors.SurfaceVariant),
+                    .glassSurface(
+                        role = GlassRole.ICON_BUTTON, cornerRadiusDp = 999f,
+                        tint = accent.copy(alpha = 0.35f)
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Text("›", style = Tokens.Type.titleLarge, color = accent)

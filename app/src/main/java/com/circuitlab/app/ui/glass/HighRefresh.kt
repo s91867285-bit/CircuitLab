@@ -257,8 +257,22 @@ object PerfGuard {
 class AnimationHint(private val context: Context, fps: Float) {
 
     /** 目标帧时长：144fps ≈ 6.94ms；低刷设备按其最高帧率放宽。 */
-    private val targetWorkDurationNanos: Long =
+    private var targetWorkDurationNanos: Long =
         (1_000_000_000.0 / fps.coerceAtLeast(30f)).toLong()
+
+    /**
+     * 用户改目标帧率后刷新（胶囊构造时捕获的旧值会让 ADPF
+     * 一直按旧帧时长升频/判慢帧）。活跃会话同步更新目标。
+     */
+    fun updateTargetFps(fps: Float) {
+        val next = (1_000_000_000.0 / fps.coerceAtLeast(30f)).toLong()
+        if (next == targetWorkDurationNanos) return
+        targetWorkDurationNanos = next
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val s = session as? PerformanceHintManager.Session ?: return
+            runCatching { s.updateTargetWorkDuration(next) }
+        }
+    }
 
     private var session: Any? = null
     private var counting = false
