@@ -18,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -3739,14 +3740,14 @@ private fun ParameterPanel(
                 ParamSlider(
                     key = "${c.id}-voltage",
                     title = "电源电压",
-                    valueText = "${fmt(c.voltage)} V",
+                    valueText = "${fmt2(c.voltage)} V",
                     value = c.voltage.toFloat(),
                     range = 0f..24f,
                     step = 0.5f,
                     unit = "V"
                 ) { v ->
                     onParam("${c.id}-voltage") {
-                        it.copy(voltage = roundStep(v, 0.5).coerceIn(0.0, 24.0))
+                        it.copy(voltage = roundStep(v, 0.01).coerceIn(0.0, 24.0))
                     }
                 }
                 Text(
@@ -3761,14 +3762,14 @@ private fun ParameterPanel(
                 ParamSlider(
                     key = "${c.id}-resistance",
                     title = "电阻",
-                    valueText = "${fmt(c.resistance)} Ω",
+                    valueText = "${fmt2(c.resistance)} Ω",
                     value = c.resistance.toFloat(),
                     range = 1f..100f,
                     step = 1f,
                     unit = "Ω"
                 ) { v ->
                     onParam("${c.id}-resistance") {
-                        it.copy(resistance = roundStep(v, 1.0).coerceIn(1.0, 100.0))
+                        it.copy(resistance = roundStep(v, 0.01).coerceIn(1.0, 100.0))
                     }
                 }
                 Text(
@@ -3782,14 +3783,14 @@ private fun ParameterPanel(
                 ParamSlider(
                     key = "${c.id}-ratedVoltage",
                     title = "额定电压",
-                    valueText = "${fmt(c.ratedVoltage)} V",
+                    valueText = "${fmt2(c.ratedVoltage)} V",
                     value = c.ratedVoltage.toFloat(),
                     range = 1f..24f,
                     step = 0.5f,
                     unit = "V"
                 ) { v ->
                     onParam("${c.id}-ratedVoltage") {
-                        val rv = roundStep(v, 0.5).coerceIn(1.0, 24.0)
+                        val rv = roundStep(v, 0.01).coerceIn(1.0, 24.0)
                         it.copy(
                             ratedVoltage = rv,
                             resistance = if (it.ratedPower > 0.01) {
@@ -3801,14 +3802,14 @@ private fun ParameterPanel(
                 ParamSlider(
                     key = "${c.id}-ratedPower",
                     title = "额定功率",
-                    valueText = "${fmt(c.ratedPower)} W",
+                    valueText = "${fmt2(c.ratedPower)} W",
                     value = c.ratedPower.toFloat(),
                     range = 0.5f..25f,
                     step = 0.5f,
                     unit = "W"
                 ) { v ->
                     onParam("${c.id}-ratedPower") {
-                        val rp = roundStep(v, 0.5).coerceIn(0.5, 25.0)
+                        val rp = roundStep(v, 0.01).coerceIn(0.5, 25.0)
                         it.copy(
                             ratedPower = rp,
                             resistance = (it.ratedVoltage * it.ratedVoltage / rp)
@@ -3841,8 +3842,8 @@ private fun ParameterPanel(
                 ParamSlider(
                     key = "${c.id}-slider",
                     title = "滑片位置（也可直接拖动滑片）",
-                    valueText = "${(c.sliderPosition * 100).toInt()}% · " +
-                        "接入电路 ${fmt(c.maxResistance * c.sliderPosition)} Ω",
+                    valueText = "${fmt2(c.sliderPosition * 100)}% · " +
+                        "接入电路 ${fmt2(c.maxResistance * c.sliderPosition)} Ω",
                     value = c.sliderPosition.toFloat(),
                     range = 0f..1f,
                     step = 0.05f,
@@ -3852,22 +3853,22 @@ private fun ParameterPanel(
                     onParam("${c.id}-slider") {
                         it.copy(
                             sliderPosition = kotlin.math.round(
-                                v.toDouble().coerceIn(0.0, 1.0) * 500.0
-                            ) / 500.0
+                                v.toDouble().coerceIn(0.0, 1.0) * 10000.0
+                            ) / 10000.0
                         )
                     }
                 }
                 ParamSlider(
                     key = "${c.id}-maxResistance",
                     title = "滑动变阻器最大电阻",
-                    valueText = "${fmt(c.maxResistance)} Ω",
+                    valueText = "${fmt2(c.maxResistance)} Ω",
                     value = c.maxResistance.toFloat(),
                     range = 5f..100f,
                     step = 1f,
                     unit = "Ω"
                 ) { v ->
                     onParam("${c.id}-maxResistance") {
-                        it.copy(maxResistance = roundStep(v, 1.0).coerceIn(5.0, 100.0))
+                        it.copy(maxResistance = roundStep(v, 0.01).coerceIn(5.0, 100.0))
                     }
                 }
                 Text(
@@ -3910,14 +3911,14 @@ private fun ParameterPanel(
                 ParamSlider(
                     key = "${c.id}-motorResistance",
                     title = "电动机等效电阻",
-                    valueText = "${fmt(c.resistance)} Ω",
+                    valueText = "${fmt2(c.resistance)} Ω",
                     value = c.resistance.toFloat(),
                     range = 1f..100f,
                     step = 1f,
                     unit = "Ω"
                 ) { v ->
                     onParam("${c.id}-motorResistance") {
-                        it.copy(resistance = roundStep(v, 1.0).coerceIn(1.0, 100.0))
+                        it.copy(resistance = roundStep(v, 0.01).coerceIn(1.0, 100.0))
                     }
                 }
                 val i = resultCurrent?.let { abs(it) } ?: 0.0
@@ -3942,7 +3943,7 @@ private fun ParameterPanel(
                 ParamSlider(
                     key = "${c.id}-ledForwardVoltage",
                     title = "正向导通电压（简化模型）",
-                    valueText = "${fmt(c.ledForwardVoltage)} V",
+                    valueText = "${fmt2(c.ledForwardVoltage)} V",
                     value = c.ledForwardVoltage.toFloat(),
                     range = 0.5f..4f,
                     step = 0.1f,
@@ -3950,21 +3951,21 @@ private fun ParameterPanel(
                 ) { v ->
                     onParam("${c.id}-ledForwardVoltage") {
                         it.copy(
-                            ledForwardVoltage = roundStep(v, 0.1).coerceIn(0.5, 4.0)
+                            ledForwardVoltage = roundStep(v, 0.01).coerceIn(0.5, 4.0)
                         )
                     }
                 }
                 ParamSlider(
                     key = "${c.id}-ledResistance",
                     title = "等效电阻",
-                    valueText = "${fmt(c.resistance)} Ω",
+                    valueText = "${fmt2(c.resistance)} Ω",
                     value = c.resistance.toFloat(),
                     range = 1f..100f,
                     step = 1f,
                     unit = "Ω"
                 ) { v ->
                     onParam("${c.id}-ledResistance") {
-                        it.copy(resistance = roundStep(v, 1.0).coerceIn(1.0, 100.0))
+                        it.copy(resistance = roundStep(v, 0.01).coerceIn(1.0, 100.0))
                     }
                 }
                 val i = resultCurrent ?: 0.0
@@ -3986,14 +3987,14 @@ private fun ParameterPanel(
                 ParamSlider(
                     key = "${c.id}-bellResistance",
                     title = "电铃等效电阻",
-                    valueText = "${fmt(c.resistance)} Ω",
+                    valueText = "${fmt2(c.resistance)} Ω",
                     value = c.resistance.toFloat(),
                     range = 1f..100f,
                     step = 1f,
                     unit = "Ω"
                 ) { v ->
                     onParam("${c.id}-bellResistance") {
-                        it.copy(resistance = roundStep(v, 1.0).coerceIn(1.0, 100.0))
+                        it.copy(resistance = roundStep(v, 0.01).coerceIn(1.0, 100.0))
                     }
                 }
                 val i = resultCurrent?.let { abs(it) } ?: 0.0
@@ -4043,11 +4044,12 @@ private fun ParameterPanel(
                 ParamSlider(
                     key = "${c.id}-batteryCells",
                     title = "干电池节数（每节 1.5 V）",
-                    valueText = "${c.batteryCells} 节 · ${fmt(c.batteryCells * 1.5)} V",
+                    valueText = "${c.batteryCells} 节 · ${fmt2(c.batteryCells * 1.5)} V",
                     value = c.batteryCells.toFloat(),
                     range = 1f..8f,
                     step = 1f,
-                    unit = "节"
+                    unit = "节",
+                    fineAdjustable = false
                 ) { v ->
                     onParam("${c.id}-batteryCells") {
                         val cells = roundStep(v, 1.0).toInt().coerceIn(1, 8)
@@ -4065,7 +4067,7 @@ private fun ParameterPanel(
             ComponentType.RESISTANCE_BOX -> {
                 // 档位步进：×1000/×100/×10/×1 四档旋钮式增减（0–9999Ω）
                 Text(
-                    "当前阻值 ${fmt(c.resistance)} Ω（档位 0–9999 Ω）",
+                    "当前阻值 ${fmt2(c.resistance)} Ω（档位 0–9999 Ω）",
                     color = LabColors.Primary,
                     style = MaterialTheme.typography.bodyLarge
                 )
@@ -4096,6 +4098,29 @@ private fun ParameterPanel(
                                 it.copy(
                                     resistance = (it.resistance + stepValue)
                                         .coerceIn(0.0, 9999.0)
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "精细",
+                        color = LabColors.TextSecondary,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    for (fine in listOf(-0.1, -0.01, 0.01, 0.1)) {
+                        LabChip(if (fine > 0) "+${fmt2(fine)}" else fmt2(fine)) {
+                            onParam("${c.id}-resistanceBox") {
+                                it.copy(
+                                    resistance = (kotlin.math.round(
+                                        (it.resistance + fine) * 100.0
+                                    ) / 100.0).coerceIn(0.0, 9999.0)
                                 )
                             }
                         }
@@ -4262,18 +4287,29 @@ private fun ParamSlider(
     step: Float? = null,
     unit: String = "",
     displayScale: Float = 1f,
+    /** 连续量可切 0.01/0.1/1 步进；整数（电池节数）关掉。 */
+    fineAdjustable: Boolean = true,
     onValueChange: (Float) -> Unit
 ) {
     val safeValue = value.let {
         if (it.isFinite()) it.coerceIn(range.start, range.endInclusive) else range.start
     }
-    var inputText by remember(key) { mutableStateOf(fmt((safeValue * displayScale).toDouble())) }
+    // 步进档位（显示单位）：0.01 精细 / 0.1 常用 / 1 粗调，滑杆与 ± 钮同档
+    var displayStep by remember(key) { mutableFloatStateOf(0.1f) }
+    val effectiveStep: Float? = when {
+        step == null -> null
+        fineAdjustable -> displayStep / displayScale
+        else -> step
+    }
+    var inputText by remember(key) {
+        mutableStateOf(fmt2((safeValue * displayScale).toDouble()))
+    }
     var inputError by remember(key) { mutableStateOf<String?>(null) }
     // 外部变化（画布拖滑片/步进）同步输入框；正在输入且数值一致时不打扰
     LaunchedEffect(safeValue) {
         val parsed = inputText.toFloatOrNull()?.div(displayScale)
         if (parsed == null || abs(parsed - safeValue) > 0.0001f) {
-            if (inputError == null) inputText = fmt((safeValue * displayScale).toDouble())
+            if (inputError == null) inputText = fmt2((safeValue * displayScale).toDouble())
         }
     }
     Column(Modifier.padding(vertical = 4.dp)) {
@@ -4307,11 +4343,16 @@ private fun ParamSlider(
                         parsed == null || raw == null || !raw.isFinite() ->
                             inputError = "请输入数字"
                         raw < range.start || raw > range.endInclusive ->
-                            inputError = "取值范围 ${fmt((range.start * displayScale).toDouble())}–" +
-                                "${fmt((range.endInclusive * displayScale).toDouble())} $unit"
+                            inputError = "取值范围 ${fmt2((range.start * displayScale).toDouble())}–" +
+                                "${fmt2((range.endInclusive * displayScale).toDouble())} $unit"
                         else -> {
                             inputError = null
-                            runCatching { onValueChange(raw) }
+                            val snapped = if (fineAdjustable) {
+                                (kotlin.math.round(raw * displayScale * 100f) /
+                                    (100f * displayScale))
+                                    .coerceIn(range.start, range.endInclusive)
+                            } else raw
+                            runCatching { onValueChange(snapped) }
                         }
                     }
                 },
@@ -4328,10 +4369,37 @@ private fun ParamSlider(
                 modifier = Modifier.padding(top = 2.dp)
             )
         }
+        if (fineAdjustable && step != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "步进",
+                    color = LabColors.TextSecondary,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                for (choice in listOf(0.01f, 0.1f, 1f)) {
+                    GlassChip(
+                        text = fmt2(choice.toDouble()),
+                        filled = displayStep == choice
+                    ) { displayStep = choice }
+                }
+                Text(
+                    "$unit · 长按 ± 连调",
+                    color = LabColors.TextSecondary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (step != null) {
-                LabChip("−") {
-                    val v = (safeValue - step).coerceIn(range.start, range.endInclusive)
+            if (effectiveStep != null) {
+                StepRepeatButton("−", "减小$title") {
+                    val v = (safeValue - effectiveStep)
+                        .coerceIn(range.start, range.endInclusive)
                     if (v.isFinite()) runCatching { onValueChange(v) }
                 }
                 Spacer(Modifier.width(6.dp))
@@ -4339,20 +4407,70 @@ private fun ParamSlider(
             LabSlider(
                 value = safeValue,
                 range = range,
-                step = step,
+                step = effectiveStep,
                 onValueChange = { v ->
                     if (v.isFinite()) runCatching { onValueChange(v) }
                 },
                 modifier = Modifier.weight(1f).height(Tokens.Touch.min)
             )
-            if (step != null) {
+            if (effectiveStep != null) {
                 Spacer(Modifier.width(6.dp))
-                LabChip("+") {
-                    val v = (safeValue + step).coerceIn(range.start, range.endInclusive)
+                StepRepeatButton("+", "增大$title") {
+                    val v = (safeValue + effectiveStep)
+                        .coerceIn(range.start, range.endInclusive)
                     if (v.isFinite()) runCatching { onValueChange(v) }
                 }
             }
         }
+    }
+}
+
+/** ± 步进钮：点按一步，长按 400ms 后连调并加速，松手即停。 */
+@Composable
+private fun StepRepeatButton(
+    text: String,
+    description: String,
+    onStep: () -> Unit
+) {
+    val latestOnStep by rememberUpdatedState(onStep)
+    val scope = rememberCoroutineScope()
+    val pressSource = remember { MutableInteractionSource() }
+    Box(
+        Modifier
+            .size(Tokens.Touch.min)
+            .liquidPress(pressSource, GlassRole.CHIP)
+            .clip(RoundedCornerShape(Tokens.Radius.pill))
+            .glassSurface(role = GlassRole.CHIP, cornerRadiusDp = 999f)
+            .semantics { contentDescription = description }
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = {
+                        latestOnStep()
+                        val job = scope.launch {
+                            delay(400)
+                            var interval = 120L
+                            while (true) {
+                                latestOnStep()
+                                delay(interval)
+                                if (interval > 40L) interval -= 10L
+                            }
+                        }
+                        try {
+                            tryAwaitRelease()
+                        } finally {
+                            job.cancel()
+                        }
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text,
+            color = LabColors.TextPrimary,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold
+        )
     }
 }
 
@@ -5109,6 +5227,12 @@ private fun nextId(existing: List<String>, prefix: String): String {
 private fun roundStep(v: Float, step: Double): Double {
     if (!v.isFinite() || step <= 0.0) return 0.0
     return kotlin.math.round(v.toDouble() / step) * step
+}
+
+/** 参数数值固定两位小数（6.00 / 0.01），精细调节时看得清变化。 */
+private fun fmt2(v: Double): String {
+    if (!v.isFinite()) return "—"
+    return String.format(Locale.US, "%.2f", v)
 }
 
 private fun fmt(v: Double): String {
