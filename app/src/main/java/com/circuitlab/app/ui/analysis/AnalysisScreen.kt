@@ -20,6 +20,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -530,6 +531,7 @@ fun AnalysisScreen(
     Box(modifier.fillMaxSize()) {
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                .statusBarsPadding()
                 .padding(horizontal = Tokens.Spacing.page, vertical = Tokens.Spacing.lg),
             verticalArrangement = Arrangement.spacedBy(Tokens.Spacing.card)
         ) {
@@ -1583,12 +1585,14 @@ private fun ModeSelector(
                 color = LabColors.TextPrimary,
                 fontWeight = FontWeight.Bold
             )
-            Row(
+            // V31：三卡纵排全宽（此前三列挤压标题截断成「..」、
+            // 按压膨胀互相重叠错位）
+            Column(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 ModeOption(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                     title = "识别题目",
                     description = "有题干和电路图：提取已知与所求，再识别电路。",
                     selected = mode == RecognitionMode.PROBLEM,
@@ -1596,7 +1600,7 @@ private fun ModeSelector(
                     onClick = { onSelect(RecognitionMode.PROBLEM) }
                 )
                 ModeOption(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                     title = "只识别电路图",
                     description = "只有电路图符号：识别元件、连接和数值。",
                     selected = mode == RecognitionMode.CIRCUIT_ONLY,
@@ -1604,7 +1608,7 @@ private fun ModeSelector(
                     onClick = { onSelect(RecognitionMode.CIRCUIT_ONLY) }
                 )
                 ModeOption(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                     title = "识别实物图",
                     description = "实物接线图：认接线柱、电表量程与导线连接。",
                     selected = mode == RecognitionMode.PHYSICAL,
@@ -1646,17 +1650,8 @@ private fun ModeOption(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                title,
-                style = MaterialTheme.typography.titleMedium,
-                color = LabColors.TextPrimary,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
             GlassCheckbox(
                 checked = selected,
                 onCheckedChange = if (enabled) ({ onClick() }) else null,
@@ -1664,12 +1659,24 @@ private fun ModeOption(
                 round = true,
                 contentDescription = if (selected) "已选" else "未选"
             )
+            Column(
+                Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = LabColors.TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+                Text(
+                    description,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = LabColors.TextSecondary
+                )
+            }
         }
-        Text(
-            description,
-            style = MaterialTheme.typography.bodyMedium,
-            color = LabColors.TextSecondary
-        )
     }
 }
 

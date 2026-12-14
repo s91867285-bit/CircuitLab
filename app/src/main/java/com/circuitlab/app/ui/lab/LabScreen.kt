@@ -982,7 +982,25 @@ fun LabScreen(
     }
 
     fun openSheet(target: LabSheet, tier: Int = 1) {
-        sheet = if (sheet == target) LabSheet.NONE else target
+        // V31 一点展开：同步写 displayedSheet，不等 LaunchedEffect
+        // 下一帧才挂内容（此前首点像没展开、要点第二下）；工具箱
+        // 打开即至少半屏档，不停在上次拖小的最小档冒充没展开。
+        if (sheet == target) {
+            sheet = LabSheet.NONE
+        } else {
+            displayedSheet = target
+            sheet = target
+            if (target == LabSheet.TOOLBOX &&
+                toolboxFractionState.floatValue < TOOLBOX_HALF_FRACTION
+            ) {
+                toolboxFractionState.floatValue = TOOLBOX_HALF_FRACTION
+                runCatching {
+                    context.getSharedPreferences("circuit_lab", 0).edit()
+                        .putFloat(TOOLBOX_FRACTION_PREF, TOOLBOX_HALF_FRACTION)
+                        .apply()
+                }
+            }
+        }
         sheetTier = tier
     }
 
