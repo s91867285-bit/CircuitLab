@@ -1443,11 +1443,12 @@ fun LabScreen(
                 // 串并联标识（V15，V16 改小）：画布左上、状态胶囊下方
                 // 的紧凑小胶囊，只一行标题（并联/混联附并联组标号），
                 // 不再带说明文字，避免遮电路；拓扑变化实时更新。
+                // 全限定调用：外层 ColumnScope 扩展会抢占重载（同上提示胶囊）
                 run {
                     val topology = remember(circuit) {
                         DynamicAnalyzer.classifyTopology(circuit)
                     }
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = topology.kind != CircuitTopology.NONE,
                         enter = scaleIn(
                             glassSpring(GlassSpringKind.POP), initialScale = 0.92f

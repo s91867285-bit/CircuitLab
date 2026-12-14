@@ -13,6 +13,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,7 +79,7 @@ fun rememberGatedFloatAsState(
         is SpringSpec<*> -> "spring:${animationSpec.stiffness}:" +
             "${animationSpec.dampingRatio}:${animationSpec.visibilityThreshold}"
         is TweenSpec<*> -> "tween:${animationSpec.durationMillis}:" +
-            "${animationSpec.delayMillis}:${animationSpec.easing.hashCode()}"
+            "${animationSpec.easing.hashCode()}"
         else -> "spec:${animationSpec.hashCode()}"
     }
     LaunchedEffect(targetValue, specKey) {
@@ -88,7 +89,8 @@ fun rememberGatedFloatAsState(
             }
         }
     }
-    return animatable
+    // Animatable 非 State（asState 在当前 BOM 不可用），派生包装
+    return remember { derivedStateOf { animatable.value } }
 }
 
 /**

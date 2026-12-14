@@ -42,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -109,7 +110,8 @@ fun rememberGlassGrowProgress(visible: Boolean): State<Float> {
             )
         }
     }
-    return progress // Animatable 本身即 State<Float>
+    // Animatable 非 State，派生包装（绘制期读值仍逐帧失效）
+    return remember { derivedStateOf { progress.value } }
 }
 
 /** 从锚点长出的 transform：原点在锚点侧，纵向滞后拉颈。 */
