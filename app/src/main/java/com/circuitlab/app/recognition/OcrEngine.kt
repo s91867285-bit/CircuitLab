@@ -18,6 +18,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * ML Kit 中文 OCR（离线、设备端）：Bitmap -> 文字。
@@ -499,8 +500,14 @@ object OcrEngine {
         }
     }
 
+    /** 单次 ML Kit 识别超时：无超时时回调不来会让 UI busy 永久卡死、所有按钮禁用没反应。 */
+    private const val PROCESS_TIMEOUT_MS = 15_000L
+
     private suspend fun process(image: InputImage): com.google.mlkit.vision.text.Text =
         // client() 首次初始化（模型加载）也在 Default，不占主线程。
+        // 超时抛可展示异常由调用方降级（方向探针返回空样本、OCR 提示可直接 AI 识别），
+        // 绝不无限等待。withTimeoutOrNull 对外部取消仍正常传播。
+        withTimeoutOrNull(PROCESS_TIMEOUT_MS) {
         withContext(Dispatchers.Default) {
             suspendCancellableCoroutine { cont ->
             try {
@@ -522,6 +529,7 @@ object OcrEngine {
             }
             }
         }
+        } ?: throw IllegalStateException("本地文字识别超时，可直接点击 AI 识别按钮")
 
     fun close() {
         synchronized(this) {

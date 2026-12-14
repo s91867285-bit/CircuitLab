@@ -2,6 +2,7 @@ package com.circuitlab.app.recognition
 
 import com.circuitlab.app.domain.model.CircuitComponent
 import com.circuitlab.app.domain.model.ComponentType
+import com.circuitlab.app.domain.model.isSource
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.round
@@ -63,6 +64,10 @@ object CircuitValidator {
         comps = dedupe(comps, uncertainties)
         comps = removeSelfLoops(comps, uncertainties)
         comps = fixLabels(comps, uncertainties)
+        // 实物图字段净化（量程合法性/接线柱截断/变阻器特殊接法）在数值
+        // 补齐之前：接 C、D 两上柱 slider=0 是接错的真实状态，不能被
+        // 下面的「滑片缺失暂按中间」改掉。
+        comps = sanitizePhysicalFields(comps, uncertainties)
         // 数值先补齐：0Ω 电阻会让后面的短路检测误报零电阻通路。
         val text = normalizeText((knownConditions + problemText).joinToString("；"))
         comps = fillMissingValues(comps, text, uncertainties)
@@ -82,10 +87,90 @@ object CircuitValidator {
                 it.nodeA == ground || it.nodeB == ground
             })
         ) {
-            ground = comps.firstOrNull { it.type == ComponentType.POWER_SOURCE }?.nodeB
+            ground = comps.firstOrNull { it.type.isSource }?.nodeB
                 ?: comps.first().nodeA
         }
         return Result(comps, ground, uncertainties.distinct())
+    }
+
+    // ==================== 实物图字段净化 ====================
+
+    /**
+     * 实物图识别字段的确定性净化（解析层已做一遍，这里兜底直构元件）：
+     * - 量程只认合法档位（电流表 0.6/3A、电压表 3/15V，容差 0.01 并吸附
+     *   到档位值）；非法量程清 0（未识别）并点名请核对接线柱，压低
+     *   confidence；非电表的 meterRange 无意义，清 0 不提示；
+     * - terminals 折叠空白、截断 60 字符防超长；
+     * - 滑动变阻器按 terminals 的接法校正 sliderPosition 口径（接入段
+     *   占电阻丝总长比例）：接 A、B 两下柱 = 满阻定值电阻，slider 置 1
+     *   并提示滑片不起作用；接 C、D 两上柱 = 只接金属杆相当于导线，
+     *   slider 置 0 并明确提示接错（应一上一下）。一上一下的正常接法
+     *   不动 slider（接入段比例由识别给出）。
+     * terminals 里恰好出现两个 A–D 字母才判定接法（如「接C和B，滑片P」），
+     * 提到三个以上接线柱的说明不猜。
+     */
+    private fun sanitizePhysicalFields(
+        components: List<CircuitComponent>,
+        uncertainties: MutableList<String>
+    ): List<CircuitComponent> = components.map { c ->
+        var out = c.copy(
+            terminals = c.terminals.replace(Regex("\\s+"), " ").trim().take(60)
+        )
+        when (out.type) {
+            ComponentType.AMMETER, ComponentType.VOLTMETER -> {
+                val allowed = if (out.type == ComponentType.AMMETER) {
+                    listOf(0.6, 3.0)
+                } else {
+                    listOf(3.0, 15.0)
+                }
+                val legal = allowed.firstOrNull {
+                    abs(it - out.meterRange) <= 0.01
+                }
+                out = when {
+                    legal != null -> out.copy(meterRange = legal)
+                    out.meterRange == 0.0 -> out // 未识别，不报错
+                    else -> {
+                        uncertainties += if (out.type == ComponentType.AMMETER) {
+                            "「${displayName(out)}」量程识别为${fmt(out.meterRange)}A，" +
+                                "不是电流表的常用量程（0.6A或3A），已暂不填量程，" +
+                                "请核对它接的是哪两个接线柱"
+                        } else {
+                            "「${displayName(out)}」量程识别为${fmt(out.meterRange)}V，" +
+                                "不是电压表的常用量程（3V或15V），已暂不填量程，" +
+                                "请核对它接的是哪两个接线柱"
+                        }
+                        out.copy(
+                            meterRange = 0.0,
+                            confidence = min(out.confidence, FILLED_CONFIDENCE_CAP)
+                        )
+                    }
+                }
+            }
+            ComponentType.RHEOSTAT -> {
+                if (out.meterRange != 0.0) out = out.copy(meterRange = 0.0)
+                val posts = Regex("[A-D]").findAll(out.terminals.uppercase())
+                    .map { it.value }.toSet()
+                out = when (posts) {
+                    setOf("A", "B") -> {
+                        uncertainties += "「${displayName(out)}」接A、B两个下接线柱，" +
+                            "相当于定值电阻（满阻），滑片移动不起变阻作用，请核对接法"
+                        out.copy(sliderPosition = 1.0)
+                    }
+                    setOf("C", "D") -> {
+                        uncertainties += "「${displayName(out)}」接C、D两个上接线柱，" +
+                            "只接了金属杆、相当于一根导线，这样接错了，" +
+                            "应一上一下各接一个接线柱，请核对接法"
+                        out.copy(
+                            sliderPosition = 0.0,
+                            confidence = min(out.confidence, FILLED_CONFIDENCE_CAP)
+                        )
+                    }
+                    else -> out
+                }
+            }
+            else -> if (out.meterRange != 0.0) out = out.copy(meterRange = 0.0)
+        }
+        out
     }
 
     // ==================== 去重 / 自环 ====================
@@ -464,8 +549,12 @@ object CircuitValidator {
                     }
                 }
                 // 滑片 0 既可能是真在端点，也可能是旧提示词「未知填 0」；
-                // 识别场景按未标出处理，暂按中间位置并提示可改。
-                if (slider <= 0.0 || slider > 1.0 || slider.isNaN()) {
+                // 无接线柱说明时按未标出处理，暂按中间位置并提示可改。
+                // 实物图有 terminals 说明时显式 0 是真实状态（滑片在接入段
+                // 端点、或接 C/D 两上柱已在净化时提示接错），保留不改。
+                if (slider.isNaN() || slider < 0.0 || slider > 1.0 ||
+                    (slider == 0.0 && c.terminals.isBlank())
+                ) {
                     slider = DEFAULT_SLIDER
                     notes += "滑片在中间位置（接入${fmt(maxR * slider)}Ω）"
                 }
@@ -737,14 +826,14 @@ object CircuitValidator {
         for (id in voltmeterIds) {
             val v = comps.firstOrNull { it.id == id } ?: continue
             if (v.nodeA == v.nodeB) continue
-            val powers = comps.filter { it.type == ComponentType.POWER_SOURCE }
+            val powers = comps.filter { it.type.isSource }
             if (powers.isEmpty()) break
             if (powers.any { setOf(it.nodeA, it.nodeB) == setOf(v.nodeA, v.nodeB) }) continue
             val deg = degrees(comps)
             val degA = deg[v.nodeA] ?: 0
             val degB = deg[v.nodeB] ?: 0
             val backbone = comps.filter {
-                it.type != ComponentType.VOLTMETER && it.type != ComponentType.POWER_SOURCE
+                it.type != ComponentType.VOLTMETER && !it.type.isSource
             }
             val sideA = reachable(backbone, v.nodeA)
             if (v.nodeB in sideA) continue // 两端另有通路：并联在某元件/网络两端，合法
@@ -825,7 +914,7 @@ object CircuitValidator {
         components: List<CircuitComponent>,
         uncertainties: MutableList<String>
     ): List<CircuitComponent> {
-        val powers = components.filter { it.type == ComponentType.POWER_SOURCE }
+        val powers = components.filter { it.type.isSource }
         val loads = components.filter {
             it.type == ComponentType.RESISTOR ||
                 it.type == ComponentType.LAMP ||
@@ -863,7 +952,7 @@ object CircuitValidator {
                 it.type == ComponentType.LAMP ||
                 it.type == ComponentType.RHEOSTAT
         }
-        val powers = components.filter { it.type == ComponentType.POWER_SOURCE }
+        val powers = components.filter { it.type.isSource }
         for (a in components.filter { it.type == ComponentType.AMMETER }) {
             val nodes = setOf(a.nodeA, a.nodeB)
             val load = loads.firstOrNull { setOf(it.nodeA, it.nodeB) == nodes }
@@ -894,12 +983,12 @@ object CircuitValidator {
         uncertainties: MutableList<String>
     ) {
         val zero = components.filter { c ->
-            c.type != ComponentType.POWER_SOURCE &&
+            !c.type.isSource &&
                 c.type != ComponentType.VOLTMETER &&
                 c.effectiveResistance() == 0.0
         }
         val reported = mutableSetOf<List<String>>()
-        for (power in components.filter { it.type == ComponentType.POWER_SOURCE }) {
+        for (power in components.filter { it.type.isSource }) {
             val path = zeroPath(zero, power.nodeA, power.nodeB) ?: continue
             if (path.any { it.id in flaggedAmmeters }) continue
             if (!reported.add(path.map { it.id })) continue
@@ -965,9 +1054,9 @@ object CircuitValidator {
         }
         // 主回路闭合性：电源正负极经非电压表元件（开关断开也算已连接）是否连通。
         val backbone = components.filter {
-            it.type != ComponentType.VOLTMETER && it.type != ComponentType.POWER_SOURCE
+            it.type != ComponentType.VOLTMETER && !it.type.isSource
         }
-        val powers = components.filter { it.type == ComponentType.POWER_SOURCE }
+        val powers = components.filter { it.type.isSource }
         if (powers.any { it.nodeB !in reachable(backbone, it.nodeA) }) {
             uncertainties += "电源正极到负极没有连成闭合回路，请检查各元件连接是否完整"
         }

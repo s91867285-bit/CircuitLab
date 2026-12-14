@@ -41,6 +41,9 @@ object CircuitJson {
                     put("spdtPosition", c.spdtPosition)
                     put("batteryCells", c.batteryCells)
                     put("ledForwardVoltage", c.ledForwardVoltage)
+                    // 实物图量程/接线柱透传（旧版解码忽略未知字段，向后兼容）
+                    put("meterRange", c.meterRange.takeIf { it.isFinite() } ?: 0.0)
+                    put("terminals", c.terminals.take(60))
                 })
             }
         })
@@ -89,7 +92,11 @@ object CircuitJson {
                     nodeC = o.optString("nodeC").takeIf { it.isNotBlank() },
                     spdtPosition = o.optInt("spdtPosition", 0),
                     batteryCells = o.optInt("batteryCells", 4),
-                    ledForwardVoltage = o.optDouble("ledForwardVoltage", 2.0)
+                    ledForwardVoltage = o.optDouble("ledForwardVoltage", 2.0),
+                    // 旧 JSON 无此二字段：量程 0（未识别）、接线柱空串
+                    meterRange = o.optDouble("meterRange", 0.0)
+                        .takeIf { it.isFinite() && it > 0.0 } ?: 0.0,
+                    terminals = o.optString("terminals").trim().take(60)
                 )
                 // 元件引用的节点若未声明，补入节点表（保持连接关系原样）
                 if (nodes.none { it.id == a }) nodes += CircuitNode(a)
@@ -100,8 +107,11 @@ object CircuitJson {
                 }
             }
             val ground = root.optString("groundNodeId").ifBlank {
-                components.firstOrNull { it.type == ComponentType.POWER_SOURCE }?.nodeB
-                    ?: nodes.firstOrNull()?.id ?: return null
+                // 电源类含电池组（实物图常只有电池组，无 POWER_SOURCE）
+                components.firstOrNull {
+                    it.type == ComponentType.POWER_SOURCE ||
+                        it.type == ComponentType.BATTERY_PACK
+                }?.nodeB ?: nodes.firstOrNull()?.id ?: return null
             }
             if (nodes.none { it.id == ground }) nodes += CircuitNode(ground)
             Circuit(nodes, components, ground)

@@ -59,6 +59,13 @@ data class CircuitNode(
  * @param spdtPosition 单刀双掷位置：0 = 公共端 A 接通 B，1 = 接通 C
  * @param batteryCells 电池组节数（每节 1.5V，仅电池组）
  * @param ledForwardVoltage LED 正向导通电压 V（简化模型，约 2V，仅 LED）
+ * @param meterRange 电表所选量程（实物图按实际接的量程接线柱定：电流表
+ *        0.6 或 3，单位 A；电压表 3 或 15，单位 V）；0.0 = 未识别/非电表，
+ *        不参与引擎计算，只供显示量程与核对正负接法。非法量程在解析层清 0。
+ * @param terminals 实际接线柱说明（实物图识别）：如电压表 "-/3"、电流表
+ *        "-/0.6"、滑动变阻器 "接C和B，滑片P在中间"；空串 = 未识别/符号图。
+ *        电表约定 nodeA 为量程柱（+）所接节点、nodeB 为 "-" 柱所接节点，
+ *        正负接反时电流方向为负并在 uncertainties 中提示，不靠改节点掩盖。
  */
 data class CircuitComponent(
     val id: String,
@@ -83,7 +90,11 @@ data class CircuitComponent(
     val imageX: Double? = null,
     val imageY: Double? = null,
     /** 原图中符号是否竖直放置（两端上下）；null 表示未给出。 */
-    val imageVertical: Boolean? = null
+    val imageVertical: Boolean? = null,
+    /** 电表所选量程（电流表 0.6/3 A、电压表 3/15 V）；0.0 = 未识别/非电表。放末尾保既有位置构造兼容。 */
+    val meterRange: Double = 0.0,
+    /** 实际接线柱说明（实物图），如 "-/3"、"接C和B，滑片P在中间"；空串 = 未识别。 */
+    val terminals: String = ""
 ) {
     /** 电源类元件的输出电压：电池组 = 节数 × 1.5V，电源用 [voltage]。 */
     fun sourceVoltage(): Double = when (type) {

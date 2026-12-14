@@ -277,6 +277,9 @@ private fun AppRoot() {
     var visitedMask by remember { mutableIntStateOf(1) }
     /** 分析页刷新代次：记录页打开新题时递增，强制以新初始电路重建。 */
     var analysisSeed by remember { mutableIntStateOf(0) }
+    // 首页拍照/相册直达分析页自动拉起（1=拍照 2=相册，nonce 防重复触发）
+    var analysisLaunchKind by remember { mutableIntStateOf(0) }
+    var analysisLaunchNonce by remember { mutableIntStateOf(0) }
     val capsuleLabels = remember { listOf("首页", "实验室", "分析", "AI设置", "我的") }
     /** DB 写入统一入口：异常只记录不闪退；取消异常照常上抛。 */
     fun launchDb(tag: String, block: suspend (AppDatabase) -> Unit) {
@@ -618,7 +621,16 @@ private fun AppRoot() {
                     0 -> HomeScreen { entry ->
                         when (entry) {
                             HomeEntry.LAB -> openLab(0)
-                            HomeEntry.CAMERA, HomeEntry.ALBUM -> goTab(2)
+                            HomeEntry.CAMERA -> {
+                                analysisLaunchKind = 1
+                                analysisLaunchNonce++
+                                goTab(2)
+                            }
+                            HomeEntry.ALBUM -> {
+                                analysisLaunchKind = 2
+                                analysisLaunchNonce++
+                                goTab(2)
+                            }
                             HomeEntry.HISTORY -> openRecords(0)
                             HomeEntry.FAVORITES -> openRecords(1)
                             HomeEntry.RECORDS -> openRecords(2)
@@ -643,7 +655,10 @@ private fun AppRoot() {
                             },
                             onFavorite = { title, text, circuit, steps ->
                                 saveProblem(title, text, circuit, steps, favorite = true)
-                            }
+                            },
+                            autoLaunchKind = analysisLaunchKind,
+                            autoLaunchNonce = analysisLaunchNonce,
+                            onOpenAiSettings = { goTab(AI_SETTINGS_TAB) }
                         )
                     }
                     // AI设置一级页（下标 3）：onBack=null 走内嵌 Tab 标题，

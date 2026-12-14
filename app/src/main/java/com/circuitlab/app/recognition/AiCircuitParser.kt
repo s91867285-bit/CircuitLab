@@ -56,12 +56,27 @@ object AiCircuitParser {
      * 分模式系统提示词。共同部分强化实机翻车点：先数元件再追踪导线定节点、
      * 电压表并联支路与串联主回路严格区分、未知数值省略绝不填 0（旧提示词
      * 要求填 0 是数值全 0 短路的根因）、输出前自检。
+     * 三种模式都先判断图片是电路图符号图还是实物连接图（用户选错模式也
+     * 不按错的图种硬认）：判为实物图（或 PHYSICAL 模式）时追加
+     * [PHYSICAL_PROMPT] 的实物外形/接线柱/量程规则；题干取舍仍按模式——
+     * CIRCUIT_ONLY 恒空，PROBLEM/PHYSICAL 保留题干/已知/所求。
      */
     internal fun systemPromptFor(mode: RecognitionMode): String {
+        val judge = """
+先判断图片是哪一种（三种模式都要先判断，不要默认）：
+- 电路图符号图：元件是符号（圆圈内 A/V、矩形电阻、折线变阻器、电池长短线），
+  导线是横平竖直的直线；按符号图规则识别。
+- 实物连接图：画的是实物外形（干电池、刀闸开关、带 A/B/C/D 接线柱和滑片 P 的
+  滑动变阻器、带表盘和 -/0.6/3 或 -/3/15 接线柱的电流表/电压表、灯座上的小灯泡），
+  导线是连接实物接线柱的曲线。判为实物连接图时，必须按后面「实物连接图规则」
+  认实物外形、逐根追踪导线到接线柱，并输出 meterRange 与 terminals；
+  不要把实物外形硬套成符号图猜连接。
+"""
         val head = when (mode) {
             RecognitionMode.PROBLEM -> """
 你是初中物理电路题结构识别器。图片是带题干的电路题：提取题目文字、已知条件、
 所求量，并识别电路结构。不解题、不计算。
+$judge
 严格只输出一个 JSON 对象，不要 Markdown 代码块，不要解释文字。格式：
 {
   "problemText": "题目原文（依据 OCR 文字修正，无法辨认处用□占位）",
@@ -77,6 +92,7 @@ object AiCircuitParser {
             RecognitionMode.CIRCUIT_ONLY -> """
 你是初中物理电路图结构识别器。图片只有电路图、没有题目文字：只识别元件、
 连接关系与图中标出的数值，不需要题干，不要编造已知条件和所求量。
+$judge
 严格只输出一个 JSON 对象，不要 Markdown 代码块，不要解释文字。格式：
 {
   "problemText": "",
@@ -87,10 +103,32 @@ object AiCircuitParser {
   "uncertainties": ["识别不确定项，如 R2 电阻值无法辨认，请核对"]
 }
 uncertainties 只写元件、连接、数值方面的不确定，不要写未提供题目文字、
-缺少已知条件之类的话。
+缺少已知条件之类的话。即使判为实物连接图，problemText/knownConditions/asked
+也恒为空，只认实物连接与量程。
+"""
+            RecognitionMode.PHYSICAL -> """
+你是初中物理实物连接图结构识别器。图片是实物连接图（常见于测小灯泡额定功率、
+伏安法测电阻等实验题）：按实物外形认元件、逐根追踪导线到实际接线柱，
+识别电路结构、量程与滑片接入段；同时提取题目文字、已知条件、所求量。
+不解题、不计算。
+$judge
+严格只输出一个 JSON 对象，不要 Markdown 代码块，不要解释文字。格式：
+{
+  "problemText": "题目原文（依据 OCR 文字修正，无法辨认处用□占位）",
+  "knownConditions": ["已知条件，如 小灯泡额定电压2.5V、电源电压3V"],
+  "asked": ["所求量，如 小灯泡的额定功率"],
+  "groundNodeId": "电源负极端连接位置名称",
+  "components": [ 元件对象，见下 ],
+  "uncertainties": ["识别不确定项，如 电流表量程接线柱无法辨认，请核对"]
+}
+题干里给出的数值必须同时填进对应元件的数值字段，不能只写进
+knownConditions：如题干说小灯泡额定电压 2.5V，灯泡元件填 ratedVoltage 2.5，
+并在 knownConditions 写「小灯泡额定电压2.5V」；额定功率未给出就省略
+ratedPower，不要猜。图中没有题干文字时 problemText 填 ""、knownConditions
+与 asked 填 []，不要编造，但实物连接与量程照常识别。
 """
         }
-        return head + COMMON_PROMPT
+        return head + COMMON_PROMPT + PHYSICAL_PROMPT
     }
 
     private const val COMMON_PROMPT = """
@@ -192,6 +230,90 @@ uncertainties 直接面向九年级学生：表述准确简洁，术语规范，
 说明无法辨认之处与需核对内容，不得推测。
 """
 
+    /**
+     * 实物连接图规则（三模式共用：PHYSICAL 模式必用，其他模式自动判为
+     * 实物图时同样生效；判为符号图时本节实物外形规则不适用）。
+     * 口径要点：量程由实际接的两个接线柱定、变阻器 sliderPosition 是
+     * 接入段占电阻丝总长的比例（接入电阻 = maxResistance × sliderPosition）、
+     * position 为实物中心原位置、电表 nodeA=量程柱端 nodeB="-"柱端。
+     */
+    private const val PHYSICAL_PROMPT = """
+实物连接图规则（判为实物连接图时必须执行；符号图忽略本节）：
+1. 认实物外形，不要套符号：逐个清点实物——干电池（数清节数）、刀闸开关、
+   滑动变阻器（瓷筒/电阻丝 + 金属杆 + 滑片 P + 四个接线柱）、电流表/电压表
+   （方形表壳、表盘、表盘字母 A 或 V、底部接线柱）、灯座上的小灯泡、导线。
+   标号按图中标注原样抄（如变阻器标 R、灯泡标 L），没标号用 A/V/S/L/R 等
+   暂记名且不重复。
+2. 电池：数清干电池节数，每节 1.5V。2 节及以上串联填 type BATTERY_PACK、
+   batteryCells 填节数、voltage 填节数×1.5（如 2 节填 batteryCells 2、
+   voltage 3）；1 节填 POWER_SOURCE、voltage 1.5。凸起的一端是正极，
+   nodeA 为正极端节点、nodeB 为负极端节点，groundNodeId 填负极端节点名；
+   terminals 可填「2节串联，正极在左」之类简短说明。正负极看不清时降低
+   confidence 并写入 uncertainties，不要猜。
+3. 开关：看刀闸——刀闸抬起、与触点有明显间隙 = 断开，closed 填 false；
+   刀闸落下接触 = 闭合，closed 填 true。必须输出 closed，不许省略。
+4. 滑动变阻器接线柱：下方两个接线柱 A、B 接电阻丝两端，上方两个接线柱
+   C、D 接金属杆两端，滑片 P 在金属杆上滑动并与电阻丝接触。先看清
+   哪两个接线柱接了导线、滑片 P 在什么位置，再填：
+   - terminals 填实际接法，如「接C和B，滑片P在中间」「接D和A，滑片P偏左」；
+   - sliderPosition 是接入电路的电阻丝段占电阻丝总长（A 到 B）的比例，
+     接入电阻 = maxResistance × sliderPosition。只接一上一下两个柱时，
+     接入段是滑片 P 到所接下接线柱之间的那一段：如接 C 和 B，接入段为
+     P 到 B 段，sliderPosition = P-B 段长度 / A-B 总长（P 在中间填 0.5，
+     P 靠近 B 填小数值、靠近 A 填大数值）；接 D 和 A（或 C 和 A）接入段
+     为 P 到 A 段，sliderPosition = P-A 段长度 / A-B 总长；接 D 和 B
+     同理按 P-B 段。不要只看滑片左右位置就填，要按所接下接线柱算接入段。
+   - 接 A、B 两个下接线柱：整个电阻丝全部接入，相当于定值电阻（满阻），
+     sliderPosition 填 1，terminals 填「接A和B两个下接线柱」，并在
+     uncertainties 说明这样接滑片移动不起变阻作用，请核对接法。
+   - 接 C、D 两个上接线柱：只接了金属杆，相当于一根导线，电阻约为 0，
+     sliderPosition 填 0，terminals 填「接C和D两个上接线柱」，并在
+     uncertainties 明确提示接错了（应一上一下各接一个接线柱）。
+   - 接了三个及以上接线柱或接法看不清：terminals 如实写看到的接法，
+     sliderPosition 按接入段估，uncertainties 说明请核对，不要编造。
+   - maxResistance 填铭牌最大阻值（如标有「20Ω 1A」填 20）；铭牌看不清
+     或未标出就省略该字段，不要猜，并在 uncertainties 说明。
+5. 电流表/电压表：先看表盘字母（A 是电流表、V 是电压表），再看底部
+   接线柱哪两个接了导线定量程与正负：电流表接线柱为 -、0.6、3，
+   电压表接线柱为 -、3、15；「-」是公共负接线柱，另一个接了导线的
+   接线柱数字就是所选量程。
+   - meterRange 填所选量程纯数字：电流表填 0.6 或 3（单位 A），
+     电压表填 3 或 15（单位 V）；terminals 填实际接的两个柱，
+     如电流表「-/0.6」、电压表「-/3」。量程接线柱看不清时省略
+     meterRange（不要填 0、不要猜），terminals 如实写能看清的部分，
+     并在 uncertainties 说明量程无法辨认请核对。
+   - nodeA 填量程柱（正接线柱）所接的节点，nodeB 填「-」柱所接的节点，
+     按实际接线填、不要为了凑正负正确而对调节点。电流应从量程柱流入、
+     从「-」柱流出：若导线实际接法使电流从「-」柱流入（正负接反），
+     节点照实填，并在 uncertainties 明确提示该表正负接反、指针会反偏。
+   - 量程明显不合适也要写入 uncertainties 提示核对：如被测电压接近或
+     超过所选量程（有烧表风险）、或电源只有 3V 却用电压表 15V 量程、
+     小灯泡额定电流明显小于 0.6A 却用电流表 3A 量程（读数不精确）。
+     只提示，不要擅自改量程数值，meterRange 仍按实际接线柱填。
+   - 电流表串联在被测支路中、电压表并联在被测元件两端，判定方法同
+     符号图规则；实物图中电压表两根导线分别接到灯泡两端，就是并联灯泡。
+6. 小灯泡：灯座上的玻璃泡是灯泡，type 填 LAMP。题干或铭牌给出的额定
+   电压填 ratedVoltage（如额定 2.5V 填 2.5），并写进 knownConditions；
+   额定功率未给出就省略 ratedPower，不要猜；灯泡电阻未标出就省略
+   resistance，不要填 0。
+7. 导线逐根追踪：沿每根导线从一个实物接线柱追到另一个实物接线柱，
+   两端接在同一接线柱上的导线属于同一节点（同一接线柱接多根导线是
+   分叉点，共用一个节点名）；导线在空中交叉、只是压在一起不算连接，
+   只有接到同一接线柱或明确绞接才算连接。逐根追完再填 nodeA/nodeB，
+   不要凭实物摆放位置猜连接。
+8. position 填实物中心在整幅图中的原位置（归一化坐标规则同前），
+   orientation 按实物两端接线柱的连线方向填 horizontal 或 vertical；
+   左右上下次序与原图一致，重建图要能与实物图对照。
+9. 输出前按实物图再自检一遍：电池节数与电压对得上（节数×1.5）；
+   开关 closed 与刀闸开合一致；变阻器 terminals 与 sliderPosition
+   的接入段口径一致（接 C/B 时按 P-B 段）；每只电表都有 meterRange
+   与 terminals 且量程是实际接的接线柱（电流表 0.6/3、电压表 3/15）；
+   电压表并联、电流表串联；每根导线两端都追到了接线柱。
+实物图元件对象示例（只是格式示例，数值与坐标按图填写、勿照抄）：
+{"id":"A","type":"AMMETER","nodeA":"n2","nodeB":"n3","label":"A","meterRange":0.6,"terminals":"-/0.6","position":{"x":0.30,"y":0.70},"orientation":"horizontal","confidence":0.9}
+{"id":"R","type":"RHEOSTAT","nodeA":"n4","nodeB":"gnd","label":"R","maxResistance":20,"sliderPosition":0.5,"terminals":"接C和B，滑片P在中间","position":{"x":0.70,"y":0.72},"orientation":"horizontal","confidence":0.9}
+"""
+
     /** 分模式用户提示词（OCR 文字在只认电路模式下仅供辨认标号与标称数值）。 */
     internal fun userPromptFor(mode: RecognitionMode, ocrText: String): String =
         buildString {
@@ -200,9 +322,11 @@ uncertainties 直接面向九年级学生：表述准确简洁，术语规范，
                     appendLine("请识别图片中初中物理电路题的题干、已知条件、所求量与电路结构，按系统要求只输出 JSON。")
                 RecognitionMode.CIRCUIT_ONLY ->
                     appendLine("图片只有电路图，请只识别元件、连接与图中标出的数值，不要整理题干、已知条件和所求量，按系统要求只输出 JSON。")
+                RecognitionMode.PHYSICAL ->
+                    appendLine("图片是实物连接图，请按实物外形认元件、逐根追踪导线到接线柱，识别电路结构、量程与滑片接入段，并提取题干、已知条件和所求量，按系统要求只输出 JSON。")
             }
             if (ocrText.isNotBlank()) {
-                if (mode == RecognitionMode.PROBLEM) {
+                if (mode != RecognitionMode.CIRCUIT_ONLY) {
                     appendLine("本地 OCR 识别的题目文字（可能有误，请对照图片修正）：")
                 } else {
                     appendLine("本地 OCR 识别的图中文字（可能有误，仅供辨认元件标号与标称数值）：")
@@ -333,6 +457,13 @@ uncertainties 直接面向九年级学生：表述准确简洁，术语规范，
      * [RecognitionMode.CIRCUIT_ONLY] 时题干/已知/所求恒为空，AI 返回的
      * 「未提供题目文字」类 uncertainties 被过滤（其已知/题干文本仍可作
      * 数值提取来源，如图中标号数值被 AI 写进了 knownConditions）。
+     * [RecognitionMode.PHYSICAL] 按有题干处理：题干/已知/所求保留、
+     * 题干类 uncertainties 不过滤（与 PROBLEM 同）。
+     * 实物图字段：meterRange（别名 range/量程 等，容忍 "0.6A"/"0~3V"/
+     * "-/3" 字符串）按电表类型校验合法量程（电流表 0.6/3、电压表 3/15），
+     * 非法值清 0 并提示核对，缺失时可由 terminals 的 "-/0.6" 式说明推导；
+     * terminals（别名 terminal/接线柱 等）截断防超长。非电表的
+     * meterRange 无意义，清 0 不提示。
      */
     fun parseJson(
         raw: String,
@@ -418,6 +549,50 @@ uncertainties 直接面向九年级学生：表述准确简洁，术语规范，
                     "已暂按接通一侧，请对照原图核对"
                 confidence = minOf(confidence, 0.65)
             }
+            // 实物图字段：接线柱说明 + 电表量程。量程只认合法档位
+            // （电流表 0.6/3A、电压表 3/15V），非法值清 0 并点名请核对，
+            // 绝不把误读的量程（如电流表 15）留给 UI 当识别值展示；
+            // 量程缺失时可由 terminals 的「-/0.6」式说明推导。
+            // PHYSICAL 模式下电表量程缺失也点名（实物图本应能定量程），
+            // 符号图模式电表常无量程，不打扰。
+            val terminals = terminalsText(o)
+            var meterRange = 0.0
+            if (type == ComponentType.AMMETER || type == ComponentType.VOLTMETER) {
+                val rawRange = meterRangeValue(
+                    o.opt("meterRange") ?: o.opt("range") ?: o.opt("量程")
+                        ?: o.opt("量程值") ?: o.opt("selectedRange")
+                ) ?: rangeFromTerminals(terminals)
+                val legal = rawRange?.let { legalMeterRange(type, it) }
+                when {
+                    legal != null -> meterRange = legal
+                    rawRange != null -> {
+                        uncertainties += illegalMeterRangeMessage(type, label, rawRange)
+                        confidence = minOf(confidence, 0.65)
+                    }
+                    mode == RecognitionMode.PHYSICAL -> {
+                        uncertainties += "「$label」量程未识别，请核对它接的是哪两个" +
+                            "接线柱（" + if (type == ComponentType.AMMETER) {
+                                "电流表接-/0.6或-/3）"
+                            } else {
+                                "电压表接-/3或-/15）"
+                            }
+                        confidence = minOf(confidence, 0.65)
+                    }
+                }
+            }
+            val voltageValue = numberValue(
+                o.opt("voltage") ?: o.opt("voltageV") ?: o.opt("电压"), 0.0
+            )
+            // 电池组节数缺失时由电压推导（3V -> 2 节）：旧默认 4 节会把
+            // 2 节干电池的实物图误报成 6V；电压也缺失才用模型默认 4 节。
+            val cellsRaw = o.opt("batteryCells") ?: o.opt("节数") ?: o.opt("cells")
+            val batteryCells = if (cellsRaw != null && cellsRaw != JSONObject.NULL) {
+                numberValue(cellsRaw, 4.0).toInt().coerceIn(1, 16)
+            } else if (type == ComponentType.BATTERY_PACK && voltageValue > 0.0) {
+                kotlin.math.round(voltageValue / 1.5).toInt().coerceIn(1, 16)
+            } else {
+                4
+            }
             components += CircuitComponent(
                 id = id,
                 type = type,
@@ -427,9 +602,7 @@ uncertainties 直接面向九年级学生：表述准确简洁，术语规范，
                 resistance = numberValue(
                     o.opt("resistance") ?: o.opt("resistanceOhm") ?: o.opt("阻值"), 0.0
                 ),
-                voltage = numberValue(
-                    o.opt("voltage") ?: o.opt("voltageV") ?: o.opt("电压"), 0.0
-                ),
+                voltage = voltageValue,
                 // 开关缺省暂按断开（见上 closedKnown 处理），不冒充识别值；
                 // 非开关元件 closed 无意义，保持模型默认 true。
                 closed = booleanValue(closedRaw, type != ComponentType.SWITCH),
@@ -447,15 +620,15 @@ uncertainties 直接面向九年级学生：表述准确简洁，术语规范，
                     .takeIf { it.isNotBlank() && type == ComponentType.SPDT_SWITCH },
                 spdtPosition = numberValue(o.opt("spdtPosition"), 0.0).toInt()
                     .coerceIn(0, 1),
-                batteryCells = numberValue(
-                    o.opt("batteryCells") ?: o.opt("节数"), 4.0
-                ).toInt().coerceIn(1, 16),
+                batteryCells = batteryCells,
                 ledForwardVoltage = numberValue(
                     o.opt("ledForwardVoltage") ?: o.opt("导通电压"), 2.0
                 ),
                 imageX = imagePosition(o)?.first,
                 imageY = imagePosition(o)?.second,
-                imageVertical = imageOrientation(o)
+                imageVertical = imageOrientation(o),
+                meterRange = meterRange,
+                terminals = terminals
             )
             nodeIds += a; nodeIds += b
             components.last().nodeC?.let { nodeIds += it }
@@ -481,8 +654,11 @@ uncertainties 直接面向九年级学生：表述准确简洁，术语规范，
             val ground0 = firstString(
                 obj, "groundNodeId", "groundNode", "ground", "负极节点"
             ).ifBlank {
-                components.firstOrNull { it.type == ComponentType.POWER_SOURCE }?.nodeB
-                    ?: nodeIds.first()
+                // 电源类含电池组（实物图常只有电池组）
+                components.firstOrNull {
+                    it.type == ComponentType.POWER_SOURCE ||
+                        it.type == ComponentType.BATTERY_PACK
+                }?.nodeB ?: nodeIds.first()
             }
             // 校验/修正：数值提取与默认、电压表误串联改接、短路/孤立/悬空点名。
             // 提取来源含 OCR 文字（图中标号数值常只出现在 OCR 里）；
@@ -500,7 +676,8 @@ uncertainties 直接面向九年级学生：表述准确简洁，术语规范，
                 null
             } else {
                 if (validated.components.none {
-                        it.type == ComponentType.POWER_SOURCE
+                        it.type == ComponentType.POWER_SOURCE ||
+                            it.type == ComponentType.BATTERY_PACK
                     }
                 ) {
                     uncertainties += "未识别出电源，请确认图中是否有电源，如无请手动添加"
@@ -663,6 +840,119 @@ uncertainties 直接面向九年级学生：表述准确简洁，术语规范，
     private fun sliderValue(o: JSONObject): Double {
         val raw = o.opt("sliderPosition") ?: o.opt("slider")
         return if (raw == null || raw == JSONObject.NULL) -1.0 else ratioValue(raw, -1.0)
+    }
+
+    /** 接线柱说明截断上限（字符）：防模型把整段解释塞进 terminals。 */
+    internal const val TERMINALS_MAX_CHARS = 60
+
+    /**
+     * 接线柱说明容错：terminals/terminal/接线柱/接线/接线说明 字符串，
+     * 或字符串数组（如 ["-","0.6"] 拼成 "-/0.6"）。注意 terminals 数组
+     * 旧义是节点对（见 [nodePair]）：元件没有显式 nodeA/nodeB 时数组
+     * 按节点对理解、不当说明，避免把节点名写进接线柱说明。
+     * 结果折叠空白并截断到 [TERMINALS_MAX_CHARS]。
+     */
+    internal fun terminalsText(o: JSONObject): String {
+        val hasExplicitNodes =
+            firstString(o, "nodeA", "a", "from", "start", "node1", "terminalA", "一端")
+                .isNotBlank() &&
+                firstString(o, "nodeB", "b", "to", "end", "node2", "terminalB", "另一端")
+                    .isNotBlank()
+        for (key in listOf(
+            "terminals", "terminal", "接线柱", "接线", "接线说明", "terminalInfo"
+        )) {
+            when (val v = o.opt(key)) {
+                is String -> cleanTerminals(v).takeIf { it.isNotEmpty() }
+                    ?.let { return it }
+                is JSONArray -> if (hasExplicitNodes) {
+                    val parts = buildList {
+                        for (i in 0 until v.length()) {
+                            v.optString(i).trim()
+                                .takeIf { it.isNotEmpty() && it != "null" }
+                                ?.let { add(it) }
+                        }
+                    }
+                    cleanTerminals(parts.joinToString("/"))
+                        .takeIf { it.isNotEmpty() }?.let { return it }
+                }
+                else -> Unit
+            }
+        }
+        return ""
+    }
+
+    private fun cleanTerminals(s: String): String =
+        s.replace(Regex("\\s+"), " ").trim().take(TERMINALS_MAX_CHARS)
+
+    /**
+     * 量程原始值容错：数字原样；字符串 "0.6A"/"3V" 取数值、"600mA" 换算
+     * 0.6、"0~0.6A"/"0-3V" 取上限、"-/3" 取斜杠后数值。缺失/无数字/
+     * 填 0（旧提示词「未知填 0」）返回 null 表示未识别，不当非法量程报错。
+     */
+    internal fun meterRangeValue(raw: Any?): Double? {
+        val v = when (raw) {
+            null, JSONObject.NULL -> return null
+            is Number -> raw.toDouble()
+            is String -> {
+                val s = raw.trim()
+                if (s.isEmpty() || s == "null") return null
+                val numbers = Regex("""\d+(?:\.\d+)?""").findAll(s)
+                    .mapNotNull { it.value.toDoubleOrNull() }.toList()
+                if (numbers.isEmpty()) return null
+                when {
+                    s.contains("mA") || s.contains("毫安") -> numbers.first() / 1000.0
+                    s.contains("mV") || s.contains("毫伏") -> numbers.first() / 1000.0
+                    // "-/0.6" 取斜杠后；"0~0.6A" 首数为 0 取上限
+                    s.contains('/') || numbers.first() == 0.0 -> numbers.last()
+                    else -> numbers.first()
+                }
+            }
+            else -> return null
+        }
+        return if (v.isFinite() && v != 0.0) v else null
+    }
+
+    /** 合法量程吸附：电流表只认 0.6/3（A）、电压表只认 3/15（V），容差 0.01；非法返回 null。 */
+    internal fun legalMeterRange(type: ComponentType, value: Double): Double? {
+        val allowed = when (type) {
+            ComponentType.AMMETER -> listOf(0.6, 3.0)
+            ComponentType.VOLTMETER -> listOf(3.0, 15.0)
+            else -> return null
+        }
+        return allowed.firstOrNull { kotlin.math.abs(it - value) <= 0.01 }
+    }
+
+    /** 非法量程提示文案（与 CircuitValidator 同口径，解析层已清 0 故不重复报）。 */
+    internal fun illegalMeterRangeMessage(
+        type: ComponentType, label: String, value: Double
+    ): String {
+        val shown = if (value == value.toLong().toDouble()) {
+            value.toLong().toString()
+        } else {
+            value.toString()
+        }
+        return if (type == ComponentType.AMMETER) {
+            "「$label」量程识别为${shown}A，不是电流表的常用量程（0.6A或3A），" +
+                "已暂不填量程，请核对它接的是哪两个接线柱"
+        } else {
+            "「$label」量程识别为${shown}V，不是电压表的常用量程（3V或15V），" +
+                "已暂不填量程，请核对它接的是哪两个接线柱"
+        }
+    }
+
+    /**
+     * 由接线柱说明推导量程（meterRange 缺失时）：「-/0.6」「接-/3」取
+     * 斜杠后数值；「接-和3」「量程3V」取对应数值。推不出返回 null，
+     * 推导值仍须过 [legalMeterRange] 校验。
+     */
+    internal fun rangeFromTerminals(terminals: String): Double? {
+        if (terminals.isBlank()) return null
+        Regex("""/\s*(\d+(?:\.\d+)?)""").find(terminals)
+            ?.groupValues?.get(1)?.toDoubleOrNull()?.let { return it }
+        Regex("""(?:和|量程)\s*(\d+(?:\.\d+)?)""").find(terminals)
+            ?.groupValues?.get(1)?.toDoubleOrNull()?.let { return it }
+        return Regex("""(\d+(?:\.\d+)?)\s*(?:A|V|安|伏)""").find(terminals)
+            ?.groupValues?.get(1)?.toDoubleOrNull()
     }
 
     /**

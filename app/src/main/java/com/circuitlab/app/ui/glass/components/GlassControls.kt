@@ -99,12 +99,15 @@ fun GlassButton(
     role: GlassRole = GlassRole.BUTTON
 ) {
     val pressSource = remember { MutableInteractionSource() }
-    val fraction = rememberGlassPressFraction(pressSource, role)
+    // disabled 点按半幅膨胀（clickable enabled=false 不发按压交互）
+    val disabledTouch = remember { mutableStateOf(false) }
+    val fraction = rememberGlassPressFraction(pressSource, role, disabledTouch)
     Box(
         modifier
             .heightIn(min = Tokens.Touch.comfortable)
             .widthIn(min = Tokens.Touch.comfortable)
             .glassPressScale(fraction, role)
+            .liquidDisabledTouch(enabled, disabledTouch)
             .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
             .clip(RoundedCornerShape(Tokens.Radius.pill))
             .glassSurface(
@@ -148,7 +151,10 @@ fun GlassActionButton(
     contentColor: Color = LabColors.TextPrimary
 ) {
     val pressSource = remember { MutableInteractionSource() }
-    val fraction = rememberGlassPressFraction(pressSource, GlassRole.ACTION_BUTTON)
+    val disabledTouch = remember { mutableStateOf(false) }
+    val fraction = rememberGlassPressFraction(
+        pressSource, GlassRole.ACTION_BUTTON, disabledTouch
+    )
     val melt by rememberGatedFloatAsState(
         targetValue = if (done) 1f else 0f,
         animationSpec = glassSpring(GlassSpringKind.POP)
@@ -159,6 +165,7 @@ fun GlassActionButton(
         modifier
             .heightIn(min = Tokens.Touch.comfortable)
             .glassPressScale(fraction, GlassRole.ACTION_BUTTON)
+            .liquidDisabledTouch(enabled, disabledTouch)
             .graphicsLayer {
                 alpha = if (enabled) 1f else 0.45f
                 if (!degraded) {
@@ -250,12 +257,16 @@ fun GlassChip(
         else -> null
     }
     val pressSource = remember { MutableInteractionSource() }
-    val fraction = rememberGlassPressFraction(pressSource, GlassRole.CHIP)
+    val disabledTouch = remember { mutableStateOf(false) }
+    val fraction = rememberGlassPressFraction(
+        pressSource, GlassRole.CHIP, disabledTouch
+    )
     Box(
         modifier
             .heightIn(min = Tokens.Touch.min)
             .widthIn(min = Tokens.Touch.min)
             .glassPressScale(fraction, GlassRole.CHIP)
+            .liquidDisabledTouch(enabled, disabledTouch)
             .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
             .clip(RoundedCornerShape(Tokens.Radius.pill))
             .glassSurface(
@@ -300,11 +311,15 @@ fun GlassIconButton(
 ) {
     val accent = rememberAccentColor()
     val pressSource = remember { MutableInteractionSource() }
-    val fraction = rememberGlassPressFraction(pressSource, GlassRole.ICON_BUTTON)
+    val disabledTouch = remember { mutableStateOf(false) }
+    val fraction = rememberGlassPressFraction(
+        pressSource, GlassRole.ICON_BUTTON, disabledTouch
+    )
     Box(
         modifier
             .size(sizeDp.dp)
             .glassPressScale(fraction, GlassRole.ICON_BUTTON)
+            .liquidDisabledTouch(enabled, disabledTouch)
             .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
             .clip(CircleShape)
             .glassSurface(
@@ -421,6 +436,10 @@ fun GlassTabs(
         modifier
             .fillMaxWidth()
             .height(if (badges != null) 68.dp else 52.dp)
+            // 整栏按下膨胀（同胶囊栏口径）：点按探测器松手才触发，
+            // 静止按住此前无反馈；被动观察不消费，透镜钳制/松手
+            // 立即选段/拖动擦洗原样，透镜随整栏一起缩放不越界。
+            .liquidTouchPress(GlassRole.CAPSULE_BAR)
             .clip(RoundedCornerShape(Tokens.Radius.pill))
             .glassSurface(role = GlassRole.CAPSULE_BAR, cornerRadiusDp = 999f)
             .padding(4.dp)
@@ -578,6 +597,9 @@ fun GlassSlideToConfirm(
         modifier
             .fillMaxWidth()
             .height(56.dp)
+            // 整轨按下膨胀：点轨道/disabled/已确认此前静默无反馈；
+            // 被动观察不消费，拇指拖动拉伸与松手确认原样。
+            .liquidTouchPress(GlassRole.BUTTON)
             .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
             .clip(RoundedCornerShape(Tokens.Radius.pill))
             .glassSurface(
@@ -737,7 +759,10 @@ fun GlassSwitch(
         modifier
             .size(width = 54.dp, height = Tokens.Touch.min)
             // 整颗开关按下膨胀（旋钮穿越膨胀之外补按压反馈）
-            .liquidPress(pressSource, GlassRole.CHIP)
+            .liquidPress(
+                pressSource, GlassRole.CHIP,
+                enabled = enabled && onCheckedChange != null
+            )
             .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
             .toggleable(
                 value = checked,
@@ -826,7 +851,10 @@ fun GlassCheckbox(
     val themeAccent = rememberAccentColor()
     val tint = accent ?: themeAccent
     val pressSource = remember { MutableInteractionSource() }
-    val fraction = rememberGlassPressFraction(pressSource, GlassRole.CHECKBOX_CAP)
+    val disabledTouch = remember { mutableStateOf(false) }
+    val fraction = rememberGlassPressFraction(
+        pressSource, GlassRole.CHECKBOX_CAP, disabledTouch
+    )
     val checkProgress by rememberGatedFloatAsState(
         targetValue = if (checked) 1f else 0f,
         animationSpec = glassSpring(GlassSpringKind.TOGGLE)
@@ -839,6 +867,11 @@ fun GlassCheckbox(
     Box(
         modifier
             .size(Tokens.Touch.min)
+            // disabled/纯指示（onCheckedChange=null）点按半幅膨胀；
+            // 父行 clickable 已消费的触摸不触发（见 liquidDisabledTouch）
+            .liquidDisabledTouch(
+                enabled && onCheckedChange != null, disabledTouch
+            )
             .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
             .toggleable(
                 value = checked,

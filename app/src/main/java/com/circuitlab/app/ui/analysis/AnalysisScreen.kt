@@ -74,6 +74,7 @@ import com.circuitlab.app.ai.AIService
 import com.circuitlab.app.ai.AiTextCleaner
 import com.circuitlab.app.ai.AiTutorImpl
 import com.circuitlab.app.ai.TeachingStep
+import com.circuitlab.app.ai.VisionSupport
 import com.circuitlab.app.domain.engine.CachingCircuitEngine
 import com.circuitlab.app.domain.engine.MnaCircuitEngine
 import com.circuitlab.app.domain.model.Circuit
@@ -131,7 +132,12 @@ fun AnalysisScreen(
     initialProblemText: String = "",
     onEditCircuit: (Circuit) -> Unit = {},
     onSaveHistory: (String, String, Circuit?, List<TeachingStep>) -> Unit = { _, _, _, _ -> },
-    onFavorite: (String, String, Circuit?, List<TeachingStep>) -> Unit = { _, _, _, _ -> }
+    onFavorite: (String, String, Circuit?, List<TeachingStep>) -> Unit = { _, _, _, _ -> },
+    /** 首页「拍照分析/相册选图」直达请求：1=拍照 2=相册，nonce 变化即执行一次。 */
+    autoLaunchKind: Int = 0,
+    autoLaunchNonce: Int = 0,
+    /** AI 未配置/模型不支持图片时直达 AI 设置页。 */
+    onOpenAiSettings: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -140,7 +146,8 @@ fun AnalysisScreen(
 
     // 识别方式：先选模式再选图；切换时清旧识别结果防串台，图片保留可重识别
     var recognitionMode by remember { mutableStateOf(RecognitionMode.PROBLEM) }
-    val isProblemMode = recognitionMode == RecognitionMode.PROBLEM
+    val isProblemMode = recognitionMode != RecognitionMode.CIRCUIT_ONLY
+    val isPhysicalMode = recognitionMode == RecognitionMode.PHYSICAL
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
     // 图片方向说明（自动翻正/无法判断/手动旋转），显示在预览图下方
     var orientationNote by remember { mutableStateOf("") }
@@ -161,6 +168,11 @@ fun AnalysisScreen(
     var status by remember { mutableStateOf("") }
     val accent = rememberAccentColor()
     var busy by remember { mutableStateOf(false) }
+    // 本地 OCR/方向检测忙碌与 AI 识别忙碌分开：OCR 卡住（已加超时兜底）
+    // 不再连带禁用 AI 识别按钮，用户随时能点且得到明确反馈。
+    var ocrBusy by remember { mutableStateOf(false) }
+    // AI 配置前置提示（未启用/无 Key/纯文本模型）：选图后即查，不等点了识别才报错
+    var aiConfigHint by remember { mutableStateOf<String?>(null) }
     // AI 解析失败的常驻错误卡（Snackbar 3 秒消失，换模型引导必须留得住）
     var parseError by remember { mutableStateOf<String?>(null) }
     // 全分辨率拍照的目标 Uri（MediaStore），回调时取用
@@ -174,7 +186,8 @@ fun AnalysisScreen(
 
     /** 切换识别方式：清旧 recognition/parseError（及由其得出的电路/讲解），保留图片可重新识别。 */
     fun switchMode(mode: RecognitionMode) {
-        if (mode == recognitionMode || busy) return
+        if (mode == recognitionMode) return
+        if (busy || ocrBusy) { showSnack("正在识别中，识别完成后再切换方式。"); return }
         recognitionMode = mode
         if (recognition != null) {
             circuit = null
@@ -185,16 +198,20 @@ fun AnalysisScreen(
         parseError = null
         steps = emptyList(); stepIndex = 0; playing = false
         status = if (bitmap != null) {
-            if (mode == RecognitionMode.PROBLEM) {
-                "已切换为「识别题目」，可直接点击下方按钮用当前图片重新识别。"
-            } else {
-                "已切换为「只识别电路图」，可直接点击下方按钮用当前图片重新识别，不需要题干。"
+            when (mode) {
+                RecognitionMode.PROBLEM ->
+                    "已切换为「识别题目」，可直接点击下方按钮用当前图片重新识别。"
+                RecognitionMode.PHYSICAL ->
+                    "已切换为「识别实物图」，可直接点击下方按钮用当前图片重新识别实物连接。"
+                RecognitionMode.CIRCUIT_ONLY ->
+                    "已切换为「只识别电路图」，可直接点击下方按钮用当前图片重新识别，不需要题干。"
             }
         } else ""
     }
 
     /** 内置离线例题：串联分压，本地引擎求解 + 本地模板六步，无 AI 完整体验。 */
     fun loadOfflineExample() {
+        if (busy) { showSnack("AI 正在识别中，请稍等。"); return }
         recognitionMode = RecognitionMode.PROBLEM // 示例题是完整题目
         parseError = null
         val example = offlineExampleCircuit()
@@ -233,6 +250,9 @@ fun AnalysisScreen(
             "注意：图片分辨率较低（${bmp.width}×${bmp.height}），电路细节可能不清晰，建议从相册选择原图。"
         } else ""
         status = (when {
+            isPhysicalMode ->
+                "实物图已就绪。确认方向无误后点击「AI 识别实物连接」，才会将图片发送给 AI 服务，" +
+                    "识别实物元件、接线柱、量程与导线连接；没标的数值会先给默认值，可在核对区修改。"
             !isProblemMode ->
                 "图片已就绪。确认方向无误后点击「AI 识别电路图」，才会将图片发送给 AI 服务，" +
                     "识别元件、连接和数值；图上没标的数值会先给默认值，可在核对区修改。"
@@ -256,7 +276,7 @@ fun AnalysisScreen(
         steps = emptyList(); stepIndex = 0; playing = false
         status = "正在本地判断图片方向并识别文字（OCR，图片不上传）…"
         scope.launch {
-            busy = true
+            ocrBusy = true
             try {
                 // 内容方向检测：EXIF 正常但画面横置/倒置（截图、转发图）
                 // 时四方向 OCR 评分自动翻正；无文字/把握不足不误转，
@@ -297,7 +317,7 @@ fun AnalysisScreen(
                     "图上文字读取失败，不影响识别电路图，可直接点击「AI 识别电路图」。"
                 }
             } finally {
-                busy = false
+                ocrBusy = false
             }
         }
     }
@@ -309,9 +329,9 @@ fun AnalysisScreen(
      */
     fun manualRotate(degreesClockwise: Int) {
         val bmp = bitmap ?: return
-        if (busy) return
+        if (busy || ocrBusy) { showSnack("正在识别中，请稍等。"); return }
         scope.launch {
-            busy = true
+            ocrBusy = true
             try {
                 val rotated = withContext(Dispatchers.Default) {
                     OcrEngine.rotateBitmap(bmp, degreesClockwise)
@@ -336,7 +356,7 @@ fun AnalysisScreen(
             } catch (e: Throwable) {
                 status = "旋转后文字识别失败，可直接点击 AI 识别按钮重试。"
             } finally {
-                busy = false
+                ocrBusy = false
             }
         }
     }
@@ -392,6 +412,7 @@ fun AnalysisScreen(
     }
 
     fun launchCamera() {
+        if (busy) { showSnack("AI 正在识别中，请稍等或等识别完成再拍照。"); return }
         val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching {
                 val values = ContentValues().apply {
@@ -447,6 +468,34 @@ fun AnalysisScreen(
         }
     }
 
+    // 首页「拍照分析/相册选图」直达：切到本页后自动打开相机/相册，
+    // 不再只是切页让用户再点一次（旧版点首页拍照像没反应）。
+    LaunchedEffect(autoLaunchNonce) {
+        if (autoLaunchNonce <= 0) return@LaunchedEffect
+        delay(400) // 等切页过渡基本完成再拉起系统界面
+        when (autoLaunchKind) {
+            1 -> launchCamera()
+            2 -> runCatching { albumLauncher.launch("image/*") }
+                .onFailure { showSnack("无法打开相册，请重试。") }
+        }
+    }
+
+    // 选图后前置检查 AI 配置：未启用/无 Key/模型不支持图片时立刻给出
+    // 常驻提示卡（去 AI 设置 / 手动搭建），不等用户点了识别才发现。
+    LaunchedEffect(bitmap) {
+        if (bitmap == null) { aiConfigHint = null; return@LaunchedEffect }
+        aiConfigHint = withContext(Dispatchers.Default) {
+            val cfg = runCatching { AIService.config() }.getOrNull()
+            when {
+                cfg == null -> "AI 尚未配置完成：请先在「AI 设置」中配置支持图片输入的模型，或手动搭建电路。"
+                !cfg.enabled -> "AI 未启用：请在「AI 设置」中开启并填写 Key，或手动搭建电路。"
+                cfg.apiKey.isBlank() -> "AI 还没填写 Key：请在「AI 设置」中补全，或手动搭建电路。"
+                cfg.model.isBlank() -> "AI 还没填写模型：请在「AI 设置」中补全，或手动搭建电路。"
+                else -> VisionSupport.blockMessage(cfg.provider, cfg.model, cfg.baseUrl)
+            }
+        }
+    }
+
     // 播放/上下步时展开卡跟随当前步；手动折叠不影响高亮步
     LaunchedEffect(stepIndex) { expandedStep = stepIndex }
     LaunchedEffect(playing, stepIndex, steps) {
@@ -478,17 +527,24 @@ fun AnalysisScreen(
             verticalArrangement = Arrangement.spacedBy(Tokens.Spacing.card)
         ) {
             PageTitle(
-                if (isProblemMode) "题目分析" else "电路图分析",
-                if (isProblemMode) {
-                    "选识别方式 → 拍照/相册 → 提取已知与所求、识别电路 → 核对 → 针对所求讲解"
-                } else {
-                    "选识别方式 → 拍照/相册 → 识别元件、连接和数值 → 核对改值 → 电路讲解"
+                when {
+                    isPhysicalMode -> "实物图分析"
+                    isProblemMode -> "题目分析"
+                    else -> "电路图分析"
+                },
+                when {
+                    isPhysicalMode ->
+                        "选识别方式 → 拍照/相册 → 识别实物、接线柱、量程与导线 → 核对 → 电路讲解"
+                    isProblemMode ->
+                        "选识别方式 → 拍照/相册 → 提取已知与所求、识别电路 → 核对 → 针对所求讲解"
+                    else ->
+                        "选识别方式 → 拍照/相册 → 识别元件、连接和数值 → 核对改值 → 电路讲解"
                 }
             )
             StepBar(stage = stage)
             ModeSelector(
                 mode = recognitionMode,
-                enabled = !busy,
+                enabled = true,
                 onSelect = { switchMode(it) }
             )
 
@@ -497,18 +553,26 @@ fun AnalysisScreen(
                 GlassCard(Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            if (isProblemMode) "从电路题开始" else "从电路图开始",
+                            when {
+                                isPhysicalMode -> "从实物连接图开始"
+                                isProblemMode -> "从电路题开始"
+                                else -> "从电路图开始"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             color = LabColors.TextPrimary,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            if (isProblemMode) {
-                                "拍照或从相册选择带题干的电路题图片，先在本地识别题目文字，不上传；" +
-                                    "也可使用示例题，无需联网完成六步讲解。"
-                            } else {
-                                "拍照或从相册选择只有电路图的图片，不需要题干；" +
-                                    "识别出的元件数值可在核对区直接修改。"
+                            when {
+                                isPhysicalMode ->
+                                    "拍照或从相册选择实物连接图（如测小灯泡额定功率的实物接线），" +
+                                        "识别电源、开关、滑动变阻器接线柱、电表量程与导线连接。"
+                                isProblemMode ->
+                                    "拍照或从相册选择带题干的电路题图片，先在本地识别题目文字，不上传；" +
+                                        "也可使用示例题，无需联网完成六步讲解。"
+                                else ->
+                                    "拍照或从相册选择只有电路图的图片，不需要题干；" +
+                                        "识别出的元件数值可在核对区直接修改。"
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = LabColors.TextSecondary
@@ -518,7 +582,7 @@ fun AnalysisScreen(
                             containerColor = accent,
                             contentColor = Tokens.Colors.Background,
                             onClick = { launchCamera() },
-                            enabled = !busy,
+                            enabled = true,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
                         )
                         Row(
@@ -528,20 +592,21 @@ fun AnalysisScreen(
                             GlassButton(
                                 text = "相册选图",
                                 onClick = {
-                                    runCatching { albumLauncher.launch("image/*") }
+                                    if (busy) showSnack("AI 正在识别中，请稍等。")
+                                    else runCatching { albumLauncher.launch("image/*") }
                                         .onFailure {
                                             showSnack(
                                                 "无法打开相册，请重试。"
                                             )
                                         }
                                 },
-                                enabled = !busy,
+                                enabled = true,
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                             )
                             GlassButton(
                                 text = "示例题（无需联网）",
                                 onClick = { loadOfflineExample() },
-                                enabled = !busy,
+                                enabled = true,
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                             )
                         }
@@ -552,26 +617,27 @@ fun AnalysisScreen(
                     GlassButton(
                         text = "拍照",
                         onClick = { launchCamera() },
-                        enabled = !busy,
+                        enabled = true,
                         modifier = Modifier.weight(1f)
                     )
                     GlassButton(
                         text = "相册选图",
                         onClick = {
-                            runCatching { albumLauncher.launch("image/*") }
+                            if (busy) showSnack("AI 正在识别中，请稍等。")
+                            else runCatching { albumLauncher.launch("image/*") }
                                 .onFailure {
                                     showSnack(
                                         "无法打开相册，请重试。"
                                     )
                                 }
                         },
-                        enabled = !busy,
+                        enabled = true,
                         modifier = Modifier.weight(1f)
                     )
                     GlassButton(
                         text = "示例题",
                         onClick = { loadOfflineExample() },
-                        enabled = !busy,
+                        enabled = true,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -582,14 +648,14 @@ fun AnalysisScreen(
                 GlassCard(Modifier.fillMaxWidth()) {
                     Column {
                         Text(
-                            if (isProblemMode) "题目图片" else "电路图图片",
+                            when { isPhysicalMode -> "实物图图片"; isProblemMode -> "题目图片"; else -> "电路图图片" },
                             style = MaterialTheme.typography.titleMedium,
                             color = LabColors.TextPrimary
                         )
                         Spacer(Modifier.height(8.dp))
                         Image(
                             bitmap = bmp.asImageBitmap(),
-                            contentDescription = if (isProblemMode) "题目图片" else "电路图图片",
+                            contentDescription = when { isPhysicalMode -> "实物图图片"; isProblemMode -> "题目图片"; else -> "电路图图片" },
                             modifier = Modifier.fillMaxWidth().height(240.dp),
                             contentScale = ContentScale.Fit
                         )
@@ -608,13 +674,13 @@ fun AnalysisScreen(
                             GlassButton(
                                 text = "向左旋转90°",
                                 onClick = { manualRotate(270) },
-                                enabled = !busy,
+                                enabled = true,
                                 modifier = Modifier.weight(1f)
                             )
                             GlassButton(
                                 text = "向右旋转90°",
                                 onClick = { manualRotate(90) },
-                                enabled = !busy,
+                                enabled = true,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -622,7 +688,7 @@ fun AnalysisScreen(
                 }
             } else if (circuit == null) {
                 EmptyState(
-                    if (isProblemMode) "尚无题目图片" else "尚无电路图图片",
+                    when { isPhysicalMode -> "尚无实物图图片"; isProblemMode -> "尚无题目图片"; else -> "尚无电路图图片" },
                     if (isProblemMode) {
                         "先选识别方式，再拍照或从相册选择电路题图片；先在本地识别题目文字，不上传。"
                     } else {
@@ -653,9 +719,40 @@ fun AnalysisScreen(
                 )
             }
 
+            aiConfigHint?.let { hint ->
+                GlassCard(Modifier.fillMaxWidth()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "AI 还不能识别图片",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = LabColors.Danger,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(hint, style = MaterialTheme.typography.bodyMedium, color = LabColors.TextSecondary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            GlassButton(
+                                text = "去 AI 设置",
+                                containerColor = accent,
+                                contentColor = Tokens.Colors.Background,
+                                onClick = { onOpenAiSettings() },
+                                modifier = Modifier.weight(1f)
+                            )
+                            GlassButton(
+                                text = "手动搭建电路",
+                                onClick = {
+                                    onEditCircuit(circuit ?: Circuit(emptyList(), emptyList(), "gnd"))
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
             GlassButton(
                 text = when {
-                    busy -> "识别中…"
+                    busy -> "AI 识别中…（请稍等）"
+                    ocrBusy -> "AI 识别（本地读字中，可直接点）"
+                    isPhysicalMode -> "AI 识别实物连接（图片将发送给 AI 服务）"
                     isProblemMode -> "AI 识别题目与电路（图片将发送给 AI 服务）"
                     else -> "AI 识别电路图（图片将发送给 AI 服务）"
                 },
@@ -663,16 +760,23 @@ fun AnalysisScreen(
                 contentColor = Tokens.Colors.Background,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
-                    val img = bitmap ?: return@GlassButton
+                    if (busy) { showSnack("AI 正在识别中，请稍等，不要重复点击。"); return@GlassButton }
+                    val img = bitmap ?: run {
+                        showSnack("还没选图片：先点上方「拍照分析」或「相册选图」，选好图再识别。")
+                        return@GlassButton
+                    }
                     val modeAtStart = recognitionMode
                     scope.launch {
                         busy = true
                         parseError = null
                         try {
-                            status = if (modeAtStart == RecognitionMode.PROBLEM) {
-                                "正在将图片发送给 AI 服务，提取已知条件、所求并识别电路结构…"
-                            } else {
-                                "正在将图片发送给 AI 服务，识别电路图中的元件、连接和数值…"
+                            status = when (modeAtStart) {
+                                RecognitionMode.PROBLEM ->
+                                    "正在将图片发送给 AI 服务，提取已知条件、所求并识别电路结构…"
+                                RecognitionMode.PHYSICAL ->
+                                    "正在将图片发送给 AI 服务，识别实物元件、接线柱、量程与导线连接…"
+                                RecognitionMode.CIRCUIT_ONLY ->
+                                    "正在将图片发送给 AI 服务，识别电路图中的元件、连接和数值…"
                             }
                             AiCircuitParser.parse(img, ocrText, modeAtStart)
                                 .onSuccess { result ->
@@ -722,7 +826,7 @@ fun AnalysisScreen(
                         }
                     }
                 },
-                enabled = bitmap != null && !busy
+                enabled = true
             )
 
             parseError?.let { err ->
@@ -749,6 +853,11 @@ fun AnalysisScreen(
                                         circuit ?: Circuit(emptyList(), emptyList(), "gnd")
                                     )
                                 },
+                                modifier = Modifier.weight(1f)
+                            )
+                            GlassButton(
+                                text = "去 AI 设置",
+                                onClick = { onOpenAiSettings() },
                                 modifier = Modifier.weight(1f)
                             )
                             GlassButton(
@@ -1021,8 +1130,19 @@ fun AnalysisScreen(
                 containerColor = accent,
                 contentColor = Tokens.Colors.Background,
                 onClick = {
-                    val c = circuit ?: return@GlassButton
-                    val s = solution ?: return@GlassButton
+                    if (busy) { showSnack("正在处理中，请稍等。"); return@GlassButton }
+                    val c = circuit ?: run {
+                        showSnack("还没有电路：先拍照识别、手动搭建或打开示例题。")
+                        return@GlassButton
+                    }
+                    if (!uncertainConfirmed) {
+                        showSnack("请先核对识别不确定的元件，再生成讲解。")
+                        return@GlassButton
+                    }
+                    val s = solution ?: run {
+                        showSnack("电路还不能计算，请检查连接后再试。")
+                        return@GlassButton
+                    }
                     scope.launch {
                         busy = true
                         try {
@@ -1060,7 +1180,7 @@ fun AnalysisScreen(
                         }
                     }
                 },
-                enabled = circuit != null && uncertainConfirmed && !busy
+                enabled = true
             )
             if (circuit != null && !uncertainConfirmed) {
                 Text(
@@ -1148,19 +1268,27 @@ fun AnalysisScreen(
                     modifier = Modifier.weight(1f),
                     text = "保存历史",
                     onClick = {
-                        onSaveHistory(saveTitle, saveText, circuit, steps)
-                        showSnack("已保存到历史题目。")
+                        if (circuit == null && saveText.isBlank()) {
+                            showSnack("还没有可保存的内容：先识别或搭建电路。")
+                        } else {
+                            onSaveHistory(saveTitle, saveText, circuit, steps)
+                            showSnack("已保存到历史题目。")
+                        }
                     },
-                    enabled = circuit != null || saveText.isNotBlank()
+                    enabled = true
                 )
                 GlassButton(
                     modifier = Modifier.weight(1f),
                     text = "收藏",
                     onClick = {
-                        onFavorite(saveTitle, saveText, circuit, steps)
-                        showSnack("已加入错题收藏。")
+                        if (circuit == null && saveText.isBlank()) {
+                            showSnack("还没有可收藏的内容：先识别或搭建电路。")
+                        } else {
+                            onFavorite(saveTitle, saveText, circuit, steps)
+                            showSnack("已加入错题收藏。")
+                        }
                     },
-                    enabled = circuit != null || saveText.isNotBlank()
+                    enabled = true
                 )
             }
             Spacer(Modifier.height(24.dp))
@@ -1450,8 +1578,7 @@ private fun ModeSelector(
                 ModeOption(
                     modifier = Modifier.weight(1f),
                     title = "识别题目",
-                    description = "图片里有题干和电路图：先提取已知条件和所求，再识别电路，" +
-                        "讲解对着所求讲。",
+                    description = "有题干和电路图：提取已知与所求，再识别电路。",
                     selected = mode == RecognitionMode.PROBLEM,
                     enabled = enabled,
                     onClick = { onSelect(RecognitionMode.PROBLEM) }
@@ -1459,11 +1586,18 @@ private fun ModeSelector(
                 ModeOption(
                     modifier = Modifier.weight(1f),
                     title = "只识别电路图",
-                    description = "图片里只有电路图：识别元件、连接和数值；图上没标的" +
-                        "先给默认值，可在核对区改，不需要题干。",
+                    description = "只有电路图符号：识别元件、连接和数值。",
                     selected = mode == RecognitionMode.CIRCUIT_ONLY,
                     enabled = enabled,
                     onClick = { onSelect(RecognitionMode.CIRCUIT_ONLY) }
+                )
+                ModeOption(
+                    modifier = Modifier.weight(1f),
+                    title = "识别实物图",
+                    description = "实物接线图：认接线柱、电表量程与导线连接。",
+                    selected = mode == RecognitionMode.PHYSICAL,
+                    enabled = enabled,
+                    onClick = { onSelect(RecognitionMode.PHYSICAL) }
                 )
             }
             Text(
@@ -1531,7 +1665,8 @@ private fun ModeOption(
 private fun CircuitComponent.isValueEditable(): Boolean = when (type) {
     ComponentType.POWER_SOURCE, ComponentType.RESISTOR,
     ComponentType.LAMP, ComponentType.RHEOSTAT,
-    ComponentType.SWITCH -> true
+    ComponentType.SWITCH, ComponentType.AMMETER,
+    ComponentType.VOLTMETER, ComponentType.BATTERY_PACK -> true
     else -> false
 }
 
@@ -1573,7 +1708,14 @@ private fun checklistLines(circuit: Circuit): List<Pair<String, Boolean>> {
                     "阻值 ${AiTutorImpl.fmt(c.resistance)}Ω"
                 ComponentType.RHEOSTAT ->
                     "最大阻值 ${AiTutorImpl.fmt(c.maxResistance)}Ω，" +
-                        "接入 ${AiTutorImpl.fmt(c.maxResistance * c.sliderPosition.coerceIn(0.0, 1.0))}Ω"
+                        "接入 ${AiTutorImpl.fmt(c.maxResistance * c.sliderPosition.coerceIn(0.0, 1.0))}Ω" +
+                        if (c.terminals.isNotBlank()) "，接线柱 ${c.terminals}" else ""
+                ComponentType.AMMETER ->
+                    (if (c.meterRange > 0.0) "量程 0–${AiTutorImpl.fmt(c.meterRange)}A" else "量程未识别") +
+                        if (c.terminals.isNotBlank()) "，接线柱 ${c.terminals}" else ""
+                ComponentType.VOLTMETER ->
+                    (if (c.meterRange > 0.0) "量程 0–${AiTutorImpl.fmt(c.meterRange)}V" else "量程未识别") +
+                        if (c.terminals.isNotBlank()) "，接线柱 ${c.terminals}" else ""
                 ComponentType.LAMP ->
                     "额定 ${AiTutorImpl.fmt(c.ratedVoltage)}V " +
                         "${AiTutorImpl.fmt(c.ratedPower)}W"
@@ -1736,6 +1878,36 @@ private fun VerifyValueFields(
                         }
                     )
                 }
+                ComponentType.AMMETER, ComponentType.VOLTMETER -> VerifyValueField(
+                    fieldKey = "$keyPrefix:${c.id}:meterRange",
+                    title = verifyTitle(c) +
+                        if (c.terminals.isNotBlank()) "（接线柱 ${c.terminals}）" else "",
+                    label = if (c.type == ComponentType.AMMETER) {
+                        "电流表量程（0.6 或 3）"
+                    } else {
+                        "电压表量程（3 或 15）"
+                    },
+                    unit = if (c.type == ComponentType.AMMETER) "A" else "V",
+                    value = c.meterRange,
+                    maxValue = 100.0,
+                    needCheck = needCheck || c.meterRange <= 0.0,
+                    onValidChange = { v -> update(c.id) { it.copy(meterRange = v) } }
+                )
+                ComponentType.BATTERY_PACK -> VerifyValueField(
+                    fieldKey = "$keyPrefix:${c.id}:batteryCells",
+                    title = verifyTitle(c),
+                    label = "干电池节数（每节 1.5V）",
+                    unit = "节",
+                    value = c.batteryCells.toDouble(),
+                    maxValue = 16.0,
+                    needCheck = needCheck,
+                    onValidChange = { v ->
+                        update(c.id) {
+                            val cells = v.toInt().coerceIn(1, 16)
+                            it.copy(batteryCells = cells, voltage = cells * 1.5)
+                        }
+                    }
+                )
                 else -> Unit
             }
         }

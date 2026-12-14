@@ -40,7 +40,11 @@ data class PlacedComponent(
     /** LED 正向导通电压 V（简化模型，约 2V）。 */
     val ledForwardVoltage: Double = 2.0,
     /** 符号是否竖直放置（识别原图朝向/矩形整理结果）；旧存档缺失为横向。 */
-    val vertical: Boolean = false
+    val vertical: Boolean = false,
+    /** 电表所选量程（电流表 0.6/3 A、电压表 3/15 V，实物图识别）；0.0 = 未识别/非电表。放末尾保既有构造兼容。 */
+    val meterRange: Double = 0.0,
+    /** 实际接线柱说明（实物图识别），如 "-/3"、"接C和B，滑片P在中间"；空串 = 未识别。 */
+    val terminals: String = ""
 ) {
     /** 端子数：单刀双掷 3 个（A 公共/B/C 触点），其余 2 个。 */
     val terminalCount: Int get() = if (type == ComponentType.SPDT_SWITCH) 3 else 2
@@ -67,7 +71,10 @@ data class PlacedComponent(
         confidence = confidence.finiteOr(1.0).coerceIn(0.0, 1.0),
         spdtPosition = spdtPosition.coerceIn(0, 1),
         batteryCells = batteryCells.coerceIn(1, 16),
-        ledForwardVoltage = ledForwardVoltage.finiteOr(2.0).coerceIn(0.0, 10.0)
+        ledForwardVoltage = ledForwardVoltage.finiteOr(2.0).coerceIn(0.0, 10.0),
+        // 量程合法性（0.6/3、3/15）由识别解析层把关，这里只防非有限/负数/超长说明
+        meterRange = meterRange.finiteOr(0.0).coerceIn(0.0, 1000.0),
+        terminals = terminals.trim().take(60)
     ).let { c ->
         // 电池组电压与节数同步（显示/旧字段一致）；电阻箱阻值钳到档位范围 0–9999Ω
         when (c.type) {
@@ -351,7 +358,9 @@ data class EditorState(
                 batteryCells = c.batteryCells,
                 ledForwardVoltage = c.ledForwardVoltage,
                 imageX = c.x.toDouble(), imageY = c.y.toDouble(),
-                imageVertical = c.vertical
+                imageVertical = c.vertical,
+                meterRange = c.meterRange,
+                terminals = c.terminals
             )
         }
         val nodeIds = circuitComponents
@@ -392,6 +401,8 @@ data class EditorState(
             sb.append(",\"batteryCells\":").append(c.batteryCells)
             sb.append(",\"ledForwardVoltage\":").append(c.ledForwardVoltage)
             sb.append(",\"vertical\":").append(c.vertical)
+            sb.append(",\"meterRange\":").append(c.meterRange)
+            sb.append(",\"terminals\":").append(jsonString(c.terminals))
             sb.append('}')
         }
         sb.append("],\"wires\":[")
@@ -454,7 +465,9 @@ data class EditorState(
                     spdtPosition = c.spdtPosition,
                     batteryCells = c.batteryCells,
                     ledForwardVoltage = c.ledForwardVoltage,
-                    vertical = c.imageVertical ?: false
+                    vertical = c.imageVertical ?: false,
+                    meterRange = c.meterRange,
+                    terminals = c.terminals
                 ).sanitized()
             }
             // 同一节点的端子链式连线：第一个端子依次连其余端子（含单刀双掷 C 端）
@@ -512,7 +525,10 @@ data class EditorState(
                     spdtPosition = m.num("spdtPosition", 0.0).toInt(),
                     batteryCells = m.num("batteryCells", 4.0).toInt(),
                     ledForwardVoltage = m.num("ledForwardVoltage", 2.0),
-                    vertical = m["vertical"] as? Boolean ?: false
+                    vertical = m["vertical"] as? Boolean ?: false,
+                    // 旧存档无量程/接线柱：0（未识别）/空串
+                    meterRange = m.num("meterRange", 0.0),
+                    terminals = m["terminals"] as? String ?: ""
                 ).sanitized()
             }.distinctBy { it.id }.take(MAX_COMPONENTS)
             val wireItems = (root["wires"] as? List<*>) ?: emptyList<Any>()
