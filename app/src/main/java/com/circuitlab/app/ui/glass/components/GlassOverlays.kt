@@ -774,9 +774,9 @@ fun GlassTextInput(
 }
 
 /**
- * Sweep 扫掠波带（转场）：色彩波横扫屏幕、新页在波后显现。
- * 只绘制不拦截触摸；[progress] 0..1 由转场进度驱动，
- * 波带色取主题色（语义色不参与转场）。
+ * 转场柔光（原 Sweep 硬玻璃波带已去掉）：只一层极淡宽幅
+ * 高光随进度缓扫，无折射亮线/色散边，不抢页面淡入。
+ * 只绘制不拦截触摸；[progress] 0..1 由转场进度驱动。
  */
 @Composable
 fun GlassSweepOverlay(
@@ -793,40 +793,20 @@ fun GlassSweepOverlay(
         if (p <= 0.001f || p >= 0.999f) return@Canvas
         GlassMorphMath.sweepWave(p, morph)
         val centerX = morph[0] * size.width
-        val band = size.width * 0.5f
-        val alpha = morph[1] * 0.35f * material.simulationStrength
+        val band = size.width * 1.15f
+        val alpha = morph[1] * 0.07f * material.simulationStrength
         drawRect(
             brush = Brush.horizontalGradient(
                 listOf(
                     Color.Transparent,
-                    themeAccent.copy(alpha = alpha),
-                    Color.White.copy(alpha = alpha * 0.7f),
-                    themeAccent.copy(alpha = alpha),
+                    themeAccent.copy(alpha = alpha * 0.55f),
+                    Color.White.copy(alpha = alpha),
+                    themeAccent.copy(alpha = alpha * 0.55f),
                     Color.Transparent
                 ),
                 startX = centerX - band / 2f,
                 endX = centerX + band / 2f
             )
-        )
-        // 波前折射亮线（色散边模拟：红/蓝双线微偏移）
-        val lineAlpha = morph[1] * 0.55f * material.simulationStrength
-        drawLine(
-            color = Color(0xFFFF6B6B).copy(alpha = lineAlpha * 0.6f),
-            start = Offset(centerX - 2f, 0f),
-            end = Offset(centerX - 2f, size.height),
-            strokeWidth = 2f
-        )
-        drawLine(
-            color = Color.White.copy(alpha = lineAlpha),
-            start = Offset(centerX, 0f),
-            end = Offset(centerX, size.height),
-            strokeWidth = 3f
-        )
-        drawLine(
-            color = Color(0xFF6BB8FF).copy(alpha = lineAlpha * 0.6f),
-            start = Offset(centerX + 2f, 0f),
-            end = Offset(centerX + 2f, size.height),
-            strokeWidth = 2f
         )
     }
 }

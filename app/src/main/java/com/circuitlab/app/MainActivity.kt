@@ -753,7 +753,7 @@ private fun AppRoot() {
             onSettleFinished = { onSettleFinished(it) },
             onScrubInterrupted = { onScrubInterrupted() }
         )
-        // Sweep 转场：点按切页与实验室进出时色彩波横扫（scrub 擦洗
+        // 转场柔光：点按切页与实验室进出时极淡高光缓扫（scrub 擦洗
         // 期不叠加，避免与透镜 scrub 打架）；只绘制不拦截触摸。
         // Sweep 只在转场进行中挂载：静止时不常驻全屏 Canvas 与
         // 材质/主题色订阅（进度在 0/1 两端本就不绘制）。
@@ -847,8 +847,8 @@ private fun SecondaryPageHost(
                 val p = progress.value
                 val clamped = p.coerceIn(0f, 1f)
                 alpha = clamped
-                translationX = dir * (1f - p) * size.width * 0.16f
-                val scale = 0.965f + 0.035f * p
+                translationX = dir * (1f - p) * size.width * 0.06f
+                val scale = 0.985f + 0.015f * p
                 scaleX = scale
                 scaleY = scale
             }
@@ -867,9 +867,9 @@ private fun SecondaryPageHost(
             Modifier.fillMaxSize().graphicsLayer {
                 // 内容错峰：滞后相位，页面落定后内容才完全到位
                 val q = ((progress.value - 0.15f) / 0.85f).coerceIn(0f, 1f)
-                alpha = 0.25f + 0.75f * q
-                translationX = dir * (1f - q) * size.width * 0.035f
-                translationY = (1f - q) * 10f * density
+                alpha = 0.55f + 0.45f * q
+                translationX = dir * (1f - q) * size.width * 0.015f
+                translationY = (1f - q) * 6f * density
             }
         ) {
             content()
@@ -895,7 +895,7 @@ private fun SecondaryPageHost(pageKey: Int, direction: Int, content: @Composable
 }
 
 /** 点按 fade-through 总时长（ms）：旧出 90 / 新延迟 60 后入 160。 */
-private const val TAP_TOTAL_MS = 220
+private const val TAP_TOTAL_MS = 300
 
 /** 降级（省电/移除动画）总时长（ms）：旧出 50 / 新延迟 30 后入 70。 */
 private const val TAP_DEGRADED_TOTAL_MS = 120
@@ -938,9 +938,9 @@ private fun tapAlphas(p: Float, degraded: Boolean, out: FloatArray) {
         out[0] = 1f - (progress / (50f / 120f)).coerceIn(0f, 1f)
         out[1] = ((progress - 30f / 120f) / (70f / 120f)).coerceIn(0f, 1f)
     } else {
-        val outP = TapEasing.transform((progress / (90f / 220f)).coerceIn(0f, 1f))
+        val outP = TapEasing.transform((progress / (120f / 300f)).coerceIn(0f, 1f))
         val inP = TapEasing.transform(
-            ((progress - 60f / 220f) / (160f / 220f)).coerceIn(0f, 1f)
+            ((progress - 70f / 300f) / (230f / 300f)).coerceIn(0f, 1f)
         )
         out[0] = 1f - outP
         out[1] = inP
@@ -976,7 +976,7 @@ private fun PageHost(
     val density = LocalDensity.current.density
     val tapAlphaTmp = remember { FloatArray(2) }
     val shiftPx = 28f * density // 英语助手 pageShiftPx
-    val tapInShiftPx = 10f * density
+    val tapInShiftPx = 14f * density
     val tapOutShiftPx = 8f * density
     // 页对（low*10+high，-1 无擦洗）：位置逐帧变、页对不变时不重组
     val pairCode by remember(scrubActive) {
@@ -1054,7 +1054,7 @@ private fun PageHost(
                                                     else tapDirection * tapInShiftPx *
                                                         (1f - inAlpha)
                                                 val scale = if (tapDegraded) 1f
-                                                    else 0.992f + 0.008f * inAlpha
+                                                    else 0.988f + 0.012f * inAlpha
                                                 scaleX = scale; scaleY = scale
                                             }
                                             else -> alpha = 0f

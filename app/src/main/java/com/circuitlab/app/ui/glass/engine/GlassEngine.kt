@@ -522,11 +522,11 @@ object GlassEngine {
         )
         GlassRole.SWEEP -> GlassRoleRecipe(
             pressScaleX = 1f, pressScaleY = 1f,
-            refractionScale = 1.2f, edgeBandScale = 1.4f, blurScale = 0.4f,
-            dispersionScale = 1.3f, fillWhite = 0f,
-            rimWidthDp = 1.5f, rimStrengthScale = 1.2f,
-            magnifyFromSettings = false, saturation = 1.45f, brightness = 0.04f,
-            suppressBase = 0.40f, surfaceAlpha = 0.35f
+            refractionScale = 0.3f, edgeBandScale = 0.5f, blurScale = 0.8f,
+            dispersionScale = 0f, fillWhite = 0f,
+            rimWidthDp = 0.5f, rimStrengthScale = 0.3f,
+            magnifyFromSettings = false, saturation = 1.05f, brightness = 0.01f,
+            suppressBase = 0.70f, surfaceAlpha = 0.07f
         )
     }
 
