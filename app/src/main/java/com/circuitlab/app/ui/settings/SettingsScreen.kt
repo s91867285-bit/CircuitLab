@@ -134,7 +134,7 @@ fun SettingsScreen(
     // 「我的·AI」打开完整 AI 设置；未接线时在本页内以二级页打开（功能不丢）。
     onOpenAiSettings: (() -> Unit)? = null
 ) {
-    var page by remember { mutableIntStateOf(0) } // 0 我的 1 应用外观 2 玻璃效果 3 AI 设置 4 动画与性能
+    var page by remember { mutableIntStateOf(0) } // 0 我的 1 应用外观 2 玻璃效果 3 AI 设置 4 动画与性能 5 知识卡片
     // 二级页侧滑/系统返回回一级，不退出 App；一级时不拦截（交给全局）。
     // 与 MainActivity 全局拦截的关系：本 handler 仅二级页 enabled，
     // 且注册晚于根部，按 dispatcher LIFO 优先；A 路全局应只管一级页。
@@ -164,6 +164,7 @@ fun SettingsScreen(
             2 -> GlassPage(onBack = { page = 0 })
             3 -> AiSettingsScreen(onBack = { page = 0 })
             4 -> AnimationPerformancePage(onBack = { page = 0 }, visible = visible)
+            5 -> KnowledgeCardsPage(onBack = { page = 0 })
             else -> SettingsHome(
                 onOpen = { page = it },
                 onOpenRecords = onOpenRecords,
@@ -211,6 +212,10 @@ private fun SettingsHome(
             }
         }
 
+        // 区块：知识卡片（九年级电学公式与知识点速查）
+        SectionTitle("知识卡片", accent = accent)
+        EntryRow("电学公式与知识点", "欧姆定律 · 串并联 · 电功率 · 焦耳定律 · 安全用电", accent) { onOpen(5) }
+
         // 区块二：AI（默认折叠，掩码显示 Key）
         SectionTitle("AI", accent = accent)
         AiSummarySection(accent = accent, onOpenAiSettings = {
@@ -235,7 +240,7 @@ private fun SettingsHome(
                 Text("关于", style = MaterialTheme.typography.titleMedium, color = LabColors.TextPrimary)
                 Spacer(Modifier.height(Tokens.Spacing.xs))
                 Text(
-                    "电路实验室 V23 · 九年级物理电路学习工具",
+                    "电路实验室 V30 · 九年级物理电路学习工具",
                     style = MaterialTheme.typography.bodyMedium,
                     color = LabColors.TextSecondary,
                     maxLines = 2
