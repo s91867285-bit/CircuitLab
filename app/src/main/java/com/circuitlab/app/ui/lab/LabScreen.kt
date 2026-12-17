@@ -103,6 +103,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
@@ -296,6 +297,18 @@ fun LabScreen(
     var pendingTerminal by remember { mutableStateOf<Pair<String, Int>?>(null) }
     var placingType by remember { mutableStateOf<ComponentType?>(null) }
     var wiringMode by remember { mutableStateOf(false) }
+    // 实物模拟模式（V32）：与符号模式共用 EditorState/引擎/自动保存，
+    // 只换画布呈现与器材入口；模式选择持久化，下次进实验室保持。
+    var physicalMode by remember {
+        mutableStateOf(
+            runCatching {
+                context.getSharedPreferences("circuit_lab", 0)
+                    .getBoolean("lab_physical_mode", false)
+            }.getOrDefault(false)
+        )
+    }
+    var physicalDrawerOpen by remember { mutableStateOf(false) }
+    var placingItem by remember { mutableStateOf<PhysicalItem?>(null) }
     // 画布顶部单行提示（L09）：带作用域/属主，过期立即清（见 LabHint.kt）
     var hintState by remember { mutableStateOf<LabHint?>(null) }
     var hintToken by remember { mutableLongStateOf(0L) }
@@ -845,6 +858,52 @@ fun LabScreen(
         )
     }
 
+    /** 实物器材放置：落点即手指松开处（addComponentAt 严格落点）；
+     *  干电池放置后电压改 1.5V；导线条目进入连线模式。 */
+    fun addPhysicalAt(item: PhysicalItem, preferredX: Float, preferredY: Float) {
+        if (item.type == ComponentType.WIRE) {
+            wiringMode = true
+            physicalDrawerOpen = false
+            placingItem = null
+            showHint("连线中：点两个接线柱", LabHintScope.WIRING)
+            return
+        }
+        addComponentAt(item.type, preferredX, preferredY)
+        if (item.dryCell) {
+            val placedId = selectedId
+            val placed = placedId?.let { editorState.value.component(it) }
+            if (placed != null && placed.type == ComponentType.POWER_SOURCE) {
+                editorState.value = editorState.value.withComponent(
+                    placed.copy(voltage = 1.5)
+                )
+                showHint("已添加干电池 ${placed.label} · 1.5 V")
+            }
+        }
+        placingItem = null
+        physicalDrawerOpen = false
+    }
+
+    /** 实物模式点按开关开合 / 双掷切换（详情长按打开）。 */
+    fun togglePhysicalSwitch(id: String) {
+        val comp = editorState.value.component(id) ?: return
+        when (comp.type) {
+            ComponentType.SWITCH -> {
+                updateParam(id, "switch-$id") { it.copy(closed = !it.closed) }
+                showHint(
+                    "${comp.label} ${if (!comp.closed) "已闭合" else "已断开"}"
+                )
+            }
+            ComponentType.SPDT_SWITCH -> {
+                val next = if (comp.spdtPosition == 0) 1 else 0
+                updateParam(id, "spdt-$id") { it.copy(spdtPosition = next) }
+                showHint(
+                    "${comp.label} ${if (next == 0) "接右上端" else "接右下端"}"
+                )
+            }
+            else -> Unit
+        }
+    }
+
     /**
      * V16 已有未接线元件拖到导线上松手：串入该导线（断开原线、两端接
      * 元件左右端）。与本次拖动移动同一手势：移动已入历史则不重复入栈，
@@ -973,9 +1032,13 @@ fun LabScreen(
 
     // 二级页内返回分层：抽屉/菜单/引导打开时先关它们，
     // 都关了才由上层退出实验室（边缘滑动同效，不直接退 App）
-    BackHandler(enabled = sheet != LabSheet.NONE || showMoreMenu || coachStep != null) {
+    BackHandler(
+        enabled = sheet != LabSheet.NONE || showMoreMenu || coachStep != null ||
+            physicalDrawerOpen
+    ) {
         when {
             coachStep != null -> finishCoach()
+            physicalDrawerOpen -> physicalDrawerOpen = false
             showMoreMenu -> showMoreMenu = false
             else -> { sheet = LabSheet.NONE; clearSelectionHints() }
         }
@@ -1266,7 +1329,128 @@ fun LabScreen(
                         canvasGeometry.sizePx = it.size
                     }
             ) {
-                CircuitCanvas(
+                if (physicalMode) {
+                    PhysicalLabCanvas(
+                        editor = editor,
+                        solution = solution,
+                        orientations = orientations,
+                        selectedId = selectedId,
+                        selectedWireId = selectedWireId,
+                        pendingTerminal = pendingTerminal,
+                        showGrid = showGrid,
+                        showLabels = showLabels,
+                        showValues = showValues,
+                        animationEnabled = animEnabled,
+                        animationRunning = animRunning,
+                        animationSpeed = animSpeed,
+                        modifier = Modifier.fillMaxSize(),
+                        onComponentTap = { id ->
+                            selectedId = id
+                            selectedWireId = null
+                            sheetTier = 1
+                            displayedSheet = LabSheet.PARAM
+                            sheet = LabSheet.PARAM
+                            val c = editorState.value.component(id)
+                            showHint(
+                                "已选中 ${c?.label ?: id}",
+                                LabHintScope.SELECTION, id
+                            )
+                        },
+                        onComponentLongPress = { id ->
+                            selectedId = id
+                            selectedWireId = null
+                            sheetTier = 1
+                            displayedSheet = LabSheet.PARAM
+                            sheet = LabSheet.PARAM
+                        },
+                        onToggleSwitch = { id -> togglePhysicalSwitch(id) },
+                        onTerminalTap = { id, index -> onTerminalTap(id, index) },
+                        onTerminalDragConnect = { fromId, fromIndex, toId, toIndex ->
+                            connectTerminals(fromId, fromIndex, toId, toIndex)
+                        },
+                        onComponentDrag = { id, pos ->
+                            if (dragHistoryFor != id) {
+                                pushHistory()
+                                dragHistoryFor = id
+                            }
+                            if (currentLayoutForm != null) currentLayoutForm = null
+                            val cur = editorState.value.component(id)
+                            if (cur != null && pos.x.isFinite() && pos.y.isFinite()) {
+                                val nx = pos.x.coerceIn(0.02f, 0.98f)
+                                val ny = pos.y.coerceIn(0.02f, 0.98f)
+                                if (nx != cur.x || ny != cur.y) {
+                                    editorState.value =
+                                        editorState.value.withComponent(
+                                            cur.copy(x = nx, y = ny)
+                                        )
+                                }
+                            }
+                        },
+                        onComponentDragEnd = { dragHistoryFor = null },
+                        onRheostatDrag = { id, value ->
+                            if (dragHistoryFor != id) {
+                                pushHistory()
+                                dragHistoryFor = id
+                            }
+                            val cur = editorState.value.component(id)
+                            if (cur != null && value.isFinite()) {
+                                val quantized = (kotlin.math.round(
+                                    value.coerceIn(0.0, 1.0) * 500.0
+                                ) / 500.0)
+                                if (quantized != cur.sliderPosition) {
+                                    editorState.value =
+                                        editorState.value.withComponent(
+                                            cur.copy(sliderPosition = quantized)
+                                        )
+                                    changedId = id
+                                    changedSignal++
+                                }
+                                if (selectedId != id) selectedId = id
+                            }
+                        },
+                        onWireTap = { id ->
+                            selectedWireId = id
+                            selectedId = null
+                            sheetTier = 0
+                            displayedSheet = LabSheet.WIRE
+                            sheet = LabSheet.WIRE
+                            val w = editorState.value.wires
+                                .firstOrNull { it.id == id }
+                            val fromLabel = w?.let {
+                                editorState.value.component(it.fromComponent)?.label
+                            } ?: ""
+                            val toLabel = w?.let {
+                                editorState.value.component(it.toComponent)?.label
+                            } ?: ""
+                            showHint(
+                                "已选中导线 $fromLabel—$toLabel",
+                                LabHintScope.WIRE_SELECTION, id
+                            )
+                        },
+                        onBackgroundTap = { pos ->
+                            val item = placingItem
+                            when {
+                                item != null -> addPhysicalAt(item, pos.x, pos.y)
+                                physicalDrawerOpen -> physicalDrawerOpen = false
+                                wiringMode -> {
+                                    wiringMode = false
+                                    pendingTerminal = null
+                                    clearHint()
+                                }
+                                else -> {
+                                    selectedId = null
+                                    selectedWireId = null
+                                    pendingTerminal = null
+                                    if (sheet == LabSheet.PARAM ||
+                                        sheet == LabSheet.WIRE
+                                    ) {
+                                        sheet = LabSheet.NONE
+                                    }
+                                }
+                            }
+                        }
+                    )
+                } else CircuitCanvas(
                     circuit = circuit,
                     solution = solution,
                     positions = positions,
@@ -1445,11 +1629,77 @@ fun LabScreen(
                     }
                 )
 
+                // 符号/实物模式切换（画布右上，玻璃胶囊两段）
+                Row(
+                    Modifier.align(Alignment.TopEnd)
+                        .padding(top = 10.dp, end = 10.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Tokens.Colors.Background.copy(alpha = 0.88f))
+                        .border(1.dp, Tokens.Colors.Outline, RoundedCornerShape(999.dp))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    listOf(false to "符号模式", true to "实物模式")
+                        .forEach { (isPhysical, label) ->
+                            val active = physicalMode == isPhysical
+                            Box(
+                                Modifier.clip(RoundedCornerShape(999.dp))
+                                    .background(
+                                        if (active) {
+                                            Tokens.Colors.SelectedContainer
+                                        } else {
+                                            Color.Transparent
+                                        }
+                                    )
+                                    .liquidClickable(GlassRole.CHIP) {
+                                        if (physicalMode != isPhysical) {
+                                            physicalMode = isPhysical
+                                            physicalDrawerOpen = false
+                                            placingItem = null
+                                            placingType = null
+                                            pendingTerminal = null
+                                            runCatching {
+                                                context.getSharedPreferences(
+                                                    "circuit_lab", 0
+                                                ).edit().putBoolean(
+                                                    "lab_physical_mode", isPhysical
+                                                ).apply()
+                                            }
+                                            showHint(
+                                                if (isPhysical) {
+                                                    "实物模式：点工具箱打开器材库"
+                                                } else {
+                                                    "符号模式"
+                                                }
+                                            )
+                                        }
+                                    }
+                                    .semantics {
+                                        contentDescription = label
+                                        role = Role.Button
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    label,
+                                    color = if (active) {
+                                        Tokens.Colors.Selected
+                                    } else {
+                                        LabColors.TextSecondary
+                                    },
+                                    style = Tokens.Type.caption,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                }
+
                 // 画布顶部：状态胶囊 + 右侧单行提示（≤24 字、3 秒淡出，
                 // 永不进入电路区域，L09）。短路等持续状态由胶囊本身承担。
                 Row(
                     Modifier.align(Alignment.TopStart).fillMaxWidth()
-                        .padding(10.dp),
+                        .padding(start = 10.dp, top = 10.dp, end = 176.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -1542,7 +1792,7 @@ fun LabScreen(
                 // GlassCapsuleBar 真透镜（跟手滑动、静止 90% 拖动
                 // 扩大、松手缩回、点按弹性弹跳、松手立即触发），
                 // 每段 44×50dp；网格开启时段高亮。
-                GlassIconCapsule(
+                if (!physicalMode) GlassIconCapsule(
                     segments = remember(showGrid) { listOf(
                         GlassIconSegment(
                             icon = GlassActionIcon.FIT,
@@ -1601,11 +1851,18 @@ fun LabScreen(
             // 主胶囊在实验室二级页隐藏，此处不重复预留。
             // 抽屉打开时近不透明玻璃抽屉贴底完整覆盖本栏（见下方覆盖层），
             // 本栏不透出、不可点，无幽灵图标。
-            val labBarSegments = remember(sheet, wiringMode, animRunning) { buildList {
+            val labBarSegments = remember(
+                sheet, wiringMode, animRunning, physicalMode, physicalDrawerOpen
+            ) { buildList {
                 add(
                     GlassActionSegment(
-                        label = "工具箱", icon = GlassActionIcon.TOOLBOX,
-                        active = sheet == LabSheet.TOOLBOX
+                        label = if (physicalMode) "器材库" else "工具箱",
+                        icon = GlassActionIcon.TOOLBOX,
+                        active = if (physicalMode) {
+                            physicalDrawerOpen
+                        } else {
+                            sheet == LabSheet.TOOLBOX
+                        }
                     )
                 )
                 add(
@@ -1660,6 +1917,11 @@ fun LabScreen(
                     segments = labBarSegments,
                     onSelect = { index ->
                         when {
+                            index == 0 && physicalMode -> {
+                                // 器材库一点展开/再点收起
+                                physicalDrawerOpen = !physicalDrawerOpen
+                                if (physicalDrawerOpen) sheet = LabSheet.NONE
+                            }
                             index == 0 -> openSheet(LabSheet.TOOLBOX, tier = 1)
                             index == 1 -> {
                                 wiringMode = !wiringMode
@@ -1698,6 +1960,43 @@ fun LabScreen(
                     modifier = Modifier.fillMaxSize()
                 )
             }
+
+        // ================= 器材库抽屉（实物模式，覆盖画布底部） =================
+        if (physicalMode) {
+            PhysicalDrawer(
+                visible = physicalDrawerOpen,
+                onPick = { item ->
+                    if (item.type == ComponentType.WIRE) {
+                        addPhysicalAt(item, 0.5f, 0.5f)
+                    } else {
+                        placingItem = item
+                        physicalDrawerOpen = false
+                        showHint(
+                            "放置${item.title}：点击画布",
+                            LabHintScope.PLACING
+                        )
+                    }
+                },
+                onDragOut = { item, rootPos ->
+                    // 拖出落点换算：根坐标 -> 画布归一化，落点即松开处
+                    val sizePx = canvasGeometry.sizePx
+                    if (sizePx.width > 0 && sizePx.height > 0) {
+                        val local = rootPos - canvasGeometry.rootPos
+                        if (local.x in 0f..sizePx.width.toFloat() &&
+                            local.y in 0f..sizePx.height.toFloat()
+                        ) {
+                            addPhysicalAt(
+                                item,
+                                local.x / sizePx.width,
+                                local.y / sizePx.height
+                            )
+                        }
+                    }
+                },
+                onClose = { physicalDrawerOpen = false },
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
+        }
 
         // ================= BottomSheet 覆盖层（不改变画布尺寸） =================
         // 三档高度：弹簧驱动，State 只在 LabBottomSheet 的 layout 阶段

@@ -13,7 +13,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = 32
-        versionName = "31.0-v31"
+        versionName = "32.0-v32"
     }
     buildFeatures { compose = true }
     compileOptions {
